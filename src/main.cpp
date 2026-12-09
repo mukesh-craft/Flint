@@ -51,6 +51,7 @@
 #include <cstdint>
 #include <cmath>
 #include <cassert>
+#include <iomanip>
 #include <iostream>
 #include <thread>
 #include <mutex>
