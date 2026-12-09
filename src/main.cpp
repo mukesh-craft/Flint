@@ -28,6 +28,7 @@
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
+#include "llvm/Config/llvm-config.h"
 #include "llvm/ExecutionEngine/Orc/AbsoluteSymbols.h"
 #include "llvm/Passes/PassBuilder.h"
 #include <dlfcn.h>
@@ -387,7 +388,9 @@ static void stampSafetyPosture(llvm::Module* mod) {
     auto* g = new llvm::GlobalVariable(*mod, c->getType(), true,
                                        llvm::GlobalValue::PrivateLinkage,
                                        c, "__flint_safety_posture");
-    g->setSection(".rodata");
+    // Mach-O section names need segment,section form; ELF uses .rodata.
+    llvm::Triple modTriple(mod->getTargetTriple());
+    g->setSection(modTriple.isOSBinFormatMachO() ? "__TEXT,__const" : ".rodata");
     g->setAlignment(llvm::MaybeAlign(1));
     // Keep it: unreferenced private globals are dropped by --gc-sections.
     llvm::appendToUsed(*mod, {g});
@@ -663,13 +666,21 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
     // symbols the program never uses. Without it every binary carried
     // libsqlite3, libcurl and libopenblas as hard runtime dependencies, so a
     // hello-world would not start on a machine without them.
+#if defined(__APPLE__)
+    // Mach-O linking has no --as-needed/--gc-sections; -dead_strip is the
+    // section-garbage-collection equivalent for Apple ld.
+    args.push_back("-Wl,-dead_strip");
+#else
     args.push_back("-Wl,--as-needed");
+#endif
     // Dead-code elimination at link time. The runtime objects are compiled
     // with -ffunction-sections/-fdata-sections (see build.sh), so the linker
     // can drop every module the program does not use. Without this flag a
     // hello-world carried the whole standard library -- sqlite, http, crypto,
     // png, the Rust stdlib -- 743 KB instead of 8 KB.
+#ifndef __APPLE__
     args.push_back("-Wl,--gc-sections");
+#endif
     // libm is unconditional: the runtime's math builtins (flint_pow, and the
     // tensor/BLAS objects' pow) need it. It used to arrive by accident inside
     // `python3-config --ldflags`, so a machine without Python could not link
@@ -745,9 +756,13 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
             // undefined symbols -- it dropped libopenblas even for a
             // program that wanted the fast path. Measured: n=200 matmul
             // took 14.4 s with the library dropped and ~0.1 s with it.
+#ifndef __APPLE__
             args.push_back("-Wl,--no-as-needed");
+#endif
             args.push_back("-lopenblas");
+#ifndef __APPLE__
             args.push_back("-Wl,--as-needed");
+#endif
         }
     }
 
@@ -807,12 +822,19 @@ static bool emitModuleOutput(llvm::Module* mod, const std::string& outputPath,
     }
 
     initTargets();
-    auto triple = mod->getTargetTriple();
+    llvm::Triple triple(mod->getTargetTriple());
     std::string error;
+#if LLVM_VERSION_MAJOR >= 20
+    auto* target = llvm::TargetRegistry::lookupTarget(triple.str(), error);
+    if (!target) { std::cerr << "target error: " << error << "\n"; return false; }
+    auto* tm = target->createTargetMachine(triple.str(), "generic", "", {}, llvm::Reloc::PIC_,
+        std::nullopt, optLevel);
+#else
     auto* target = llvm::TargetRegistry::lookupTarget(triple, error);
     if (!target) { std::cerr << "target error: " << error << "\n"; return false; }
     auto* tm = target->createTargetMachine(llvm::Triple(triple), "generic", "", {}, llvm::Reloc::PIC_,
         std::nullopt, optLevel);
+#endif
     if (!tm) { std::cerr << "failed to create target machine\n"; return false; }
 
     llvm::legacy::PassManager pm;
@@ -842,13 +864,20 @@ static void runLLVMOptimizations(llvm::Module* mod, llvm::OptimizationLevel leve
     // stayed scalar and 12 % behind C.
     initTargets();
     std::unique_ptr<TargetMachine> tm;
-    Triple triple = mod->getTargetTriple();
+    llvm::Triple triple(mod->getTargetTriple());
     if (!triple.str().empty()) {
         std::string error;
+#if LLVM_VERSION_MAJOR >= 20
+        if (auto* target = TargetRegistry::lookupTarget(triple.str(), error)) {
+            tm.reset(target->createTargetMachine(triple.str(), "generic", "", {},
+                Reloc::PIC_, std::nullopt));
+        }
+#else
         if (auto* target = TargetRegistry::lookupTarget(triple, error)) {
             tm.reset(target->createTargetMachine(llvm::Triple(triple), "generic", "", {},
                 Reloc::PIC_, std::nullopt));
         }
+#endif
     }
     PassBuilder PB(tm.get());
     LoopAnalysisManager LAM;
@@ -6732,25 +6761,49 @@ public:
                 i8Ty(llvm::Type::getInt8Ty(*ctx)),
                 voidTy(llvm::Type::getVoidTy(*ctx)),
                 i8PtrTy(llvm::PointerType::get(*ctx, 0)) {
-        mod->setTargetTriple(llvm::Triple("aarch64-unknown-linux-android24"));
-        // Use the typical aarch64-linux data layout. The exact pointer-ABI
-        // extensions (p270/p271/p272) are not needed at -O0; the layout here
-        // must match ORC JIT's default to avoid enum/struct size mismatches.
-        mod->setDataLayout("e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32");
-        if (!tripleOverride.empty()) {
+        // Effective triple: explicit --target, else the host triple.
+        // (Hardcoding aarch64-android here made AOT emit ELF objects on
+        // every non-aarch64 host, which the host linker then rejects;
+        // and the hardcoded aarch64 data layout mismatches the ORC JIT
+        // default on other hosts. Derive both from the TargetMachine.)
+        std::string effectiveTriple = !tripleOverride.empty()
+            ? tripleOverride : llvm::sys::getDefaultTargetTriple();
+        {
             initTargets();
             std::string err;
-            auto* tgt = llvm::TargetRegistry::lookupTarget(tripleOverride, err);
+#if LLVM_VERSION_MAJOR >= 20
+            auto* tgt = llvm::TargetRegistry::lookupTarget(effectiveTriple, err);
+#else
+            auto* tgt = llvm::TargetRegistry::lookupTarget(llvm::Triple(effectiveTriple), err);
+#endif
             if (!tgt) {
-                std::cerr << "error: --target '" << tripleOverride << "': " << err << "\n";
-                std::exit(1);
+                if (!tripleOverride.empty()) {
+                    std::cerr << "error: --target '" << tripleOverride << "': " << err << "\n";
+                    std::exit(1);
+                }
+                // Host lookup failed (should not happen): keep the
+                // historical Android default triple and layout.
+#if LLVM_VERSION_MAJOR >= 20
+                mod->setTargetTriple("aarch64-unknown-linux-android24");
+#else
+                mod->setTargetTriple(llvm::Triple("aarch64-unknown-linux-android24"));
+#endif
+                mod->setDataLayout("e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32");
+            } else {
+#if LLVM_VERSION_MAJOR >= 20
+                auto* tm = tgt->createTargetMachine(effectiveTriple, "generic", "", {}, llvm::Reloc::PIC_, std::nullopt);
+#else
+                auto* tm = tgt->createTargetMachine(llvm::Triple(effectiveTriple), "generic", "", {}, llvm::Reloc::PIC_, std::nullopt);
+#endif
+                if (!tm) { std::cerr << "error: no TargetMachine for '" << effectiveTriple << "'\n"; std::exit(1); }
+#if LLVM_VERSION_MAJOR >= 20
+                mod->setTargetTriple(effectiveTriple);
+#else
+                mod->setTargetTriple(llvm::Triple(effectiveTriple));
+#endif
+                mod->setDataLayout(tm->createDataLayout());
+                delete tm;
             }
-            auto* tm = tgt->createTargetMachine(llvm::Triple(tripleOverride), "generic", "", {}, llvm::Reloc::PIC_,
-                std::nullopt);
-            if (!tm) { std::cerr << "error: no TargetMachine for '" << tripleOverride << "'\n"; std::exit(1); }
-            mod->setTargetTriple(llvm::Triple(tripleOverride));
-            mod->setDataLayout(tm->createDataLayout());
-            delete tm;
         }
         // Phase 2 / 2A: register the builtins NOW, so the registry of
         // builtin TYPES exists before the parser runs and the parser's
