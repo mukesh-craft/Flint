@@ -1,0 +1,2986 @@
+# aegis_check.fl — pure-Flint port of the AEGIS lease checker.
+#
+# The C++ compiler's static pass (AegisChecker + AegisEffectScanner in
+# src/main.cpp) rejects provable use-after-free / double-free /
+# free-while-borrowed / use-after-move before code runs; the C runtime
+# (runtime/flint_aegis.c) catches everything else dynamically. This tool
+# ports the static pass method-for-method to pure Flint, over the stage2
+# S-expr tree, so the checker itself dogfoods the language and the
+# pipeline. tools/security_audit.fl remains the protocol model checker;
+# this is the source-level checker.
+#
+# Usage: aegis_check <prog.sexp>
+#   (produce the sexp with the stage2 parser: parse.0 file.fl > file.sexp)
+# Exit 0 (prints "aegis-check: OK ...") or 1 with the same first-error
+# format as flintc:  aegis error in '<fn>': <msg>
+# flintc stays authoritative; tests/test_aegis_flint.sh differential-
+# tests every verdict against it.
+#
+# Lease states mirror the C++ enum: 0 Live, 1 MaybeDead, 2 Freed, 3 Moved.
+# A symbol row is a vecp [name, code, aliasOf]; code packs
+# state | borrow<<2 | isLease<<32 | isParam<<33.
+mut SRC: str = ""
+mut POS: i64 = 0
+mut SRC_LATE: i64 = 0
+
+# ---- S-expr cursor reader (mirrors stage3 emitter reader) ----
+fn sc_len() -> i64 {
+    SRC.len()
+}
+
+fn sc_skip() -> i64 {
+    mut go: i64 = 1
+    while go == 1 {
+        if POS < SRC.len() {
+            c = SRC[POS]!
+            if c == 32 || c == 10 || c == 9 || c == 13 {
+                POS = POS + 1
+            } else {
+                go = 0
+            }
+        } else {
+            go = 0
+        }
+    }
+    POS
+}
+
+fn sc_peek() -> i64 {
+    if POS < SRC.len() {
+        SRC[POS]!
+    } else {
+        -1
+    }
+}
+
+fn sc_adv() -> i64 {
+    c = sc_peek()
+    POS = POS + 1
+    c
+}
+
+mut STEPS: i64 = 0
+mut STEP_MAX: i64 = 100000000
+mut EOF_HITS: i64 = 0
+fn sc_word() -> str {
+    STEPS = STEPS + 1
+    if STEPS > STEP_MAX {
+        print("aegis-check: step budget exceeded (input desync?)")
+        exit(2)
+    }
+    sc_skip()
+    if POS >= SRC.len() {
+        EOF_HITS = EOF_HITS + 1
+    }
+    mut sb: ptr = sb_new()
+    mut go: i64 = 1
+    while go == 1 {
+        if POS < SRC.len() {
+            c = SRC[POS]!
+            if c == 32 || c == 10 || c == 9 || c == 13 || c == 40 || c == 41 {
+                go = 0
+            } else {
+                sb_append_char(sb, c)
+                POS = POS + 1
+            }
+        } else {
+            go = 0
+        }
+    }
+    r = sb_build(sb)
+    sb_free(sb)
+    r
+}
+
+# Cursor is just after the word "str" of a (str LEN RAW) node (the "("
+# and "str" are consumed); consume " LEN RAW)" if the digit pattern
+# matches, else rewind to just after "str" (it was a plain atom).
+fn sc_str_tail() -> i64 {
+    save = POS
+    sc_skip()
+    w = sc_word()
+    mut ok: i64 = 1
+    if w.len() == 0 {
+        ok = 0
+    }
+    mut i: i64 = 0
+    while i < w.len() {
+        if byte_is_digit(w[i]!) == 0 {
+            ok = 0
+        }
+        i = i + 1
+    }
+    if ok == 1 {
+        n = str_to_i64(w)
+        # exactly one space separates LEN and RAW
+        POS = POS + 1
+        POS = POS + n
+        if POS < SRC.len() {
+            if SRC[POS]! == 41 {
+                POS = POS + 1
+                return 1
+            }
+        }
+        ok = 0
+    }
+    POS = save
+    0
+}
+
+# Skip one whole node at the cursor (atom or parenthesized form).
+fn sc_skip_node() -> i64 {
+    sc_skip()
+    if sc_peek() == 40 {
+        POS = POS + 1
+        mut depth: i64 = 1
+        mut go: i64 = 1
+        while go == 1 {
+            sc_skip()
+            c = sc_peek()
+            if c == -1 {
+                POS = POS
+                go = 0
+            } else {
+                if c == 40 {
+                    POS = POS + 1
+                    depth = depth + 1
+                } else {
+                    if c == 41 {
+                        POS = POS + 1
+                        depth = depth - 1
+                        if depth == 0 {
+                            go = 0
+                        }
+                    } else {
+                        w = sc_word()
+                        if w == "str" {
+                            if sc_str_tail() == 1 {
+                                depth = depth - 1
+                                if depth == 0 {
+                                    go = 0
+                                }
+                            }
+                        }
+                        sfree(w)
+                    }
+                }
+            }
+        }
+    } else {
+        w = sc_word()
+        sfree(w)
+    }
+    POS
+}
+
+# Skip the remaining children of the node whose "(" + tag were consumed,
+# and consume its closing ")".
+fn sc_skip_rest() -> i64 {
+    mut go: i64 = 1
+    while go == 1 {
+        sc_skip()
+        if sc_peek() == 41 || sc_peek() == -1 {
+            POS = POS + 1
+            go = 0
+        } else {
+            if sc_peek() == -1 {
+                go = 0
+            } else {
+                sc_skip_node()
+            }
+        }
+    }
+    POS
+}
+
+# Tag of the node at the cursor ("" if none); cursor untouched.
+fn sc_peek_tag() -> str {
+    save = POS
+    sc_skip()
+    mut r = ""
+    if sc_peek() == 40 {
+        POS = POS + 1
+        r = sc_word()
+    }
+    POS = save
+    r
+}
+
+# Enter a node: consume "(" and the tag word; return the tag.
+fn sc_enter() -> str {
+    sc_skip()
+    POS = POS + 1
+    sc_word()
+}
+
+# Parse a nonneg decimal int atom; -1 unless the atom is all digits
+# (a trailing "d" float suffix or any non-digit rejects).
+fn sc_num_int() -> i64 {
+    w = sc_word()
+    mut ok: i64 = 1
+    if w.len() == 0 {
+        ok = 0
+    }
+    mut i: i64 = 0
+    while i < w.len() {
+        if byte_is_digit(w[i]!) == 0 {
+            ok = 0
+        }
+        i = i + 1
+    }
+    mut v: i64 = -1
+    if ok == 1 {
+        v = str_to_i64(w)
+    }
+    sfree(w)
+    v
+}
+
+# Guarded free: "" may be a string literal (not heap), never free it.
+fn sfree(s: str) -> void {
+    if s != "" {
+        str_free(s)
+    }
+    return
+}
+
+# ---- symbol rows + scopes ----
+# Row vecp layout: [name:str, code:i64, alias:str].
+# code = state + borrow*4 + isLease*4294967296 + isParam*8589934592.
+fn sym_pack(state: i64, borrow: i64, islease: i64, isparam: i64) -> i64 {
+    state + borrow * 4 + islease * 4294967296 + isparam * 8589934592
+}
+fn sym_state(code: i64) -> i64 {
+    code % 4
+}
+fn sym_borrow(code: i64) -> i64 {
+    (code / 4) % 1073741824
+}
+fn sym_islease(code: i64) -> i64 {
+    (code / 4294967296) % 2
+}
+fn sym_isparam(code: i64) -> i64 {
+    (code / 8589934592) % 2
+}
+fn row_code(row: ptr) -> i64 {
+    ptr_to_int(vecp_get(row, 1))
+}
+fn row_set_code(row: ptr, code: i64) -> void {
+    vecp_set(row, 1, int_to_ptr(code))
+    return
+}
+fn row_name(row: ptr) -> str {
+    vecp_get(row, 0)
+}
+fn row_alias(row: ptr) -> str {
+    vecp_get(row, 2)
+}
+fn row_set_alias(row: ptr, al: str) -> void {
+    vecp_set(row, 2, str_concat(al, ""))
+    return
+}
+fn row_set_state(row: ptr, st: i64) -> void {
+    c = row_code(row)
+    row_set_code(row, sym_pack(st, sym_borrow(c), sym_islease(c), sym_isparam(c)))
+    return
+}
+fn row_set_borrow(row: ptr, b: i64) -> void {
+    c = row_code(row)
+    row_set_code(row, sym_pack(sym_state(c), b, sym_islease(c), sym_isparam(c)))
+    return
+}
+fn row_set_lease(row: ptr, v: i64) -> void {
+    c = row_code(row)
+    row_set_code(row, sym_pack(sym_state(c), sym_borrow(c), v, sym_isparam(c)))
+    return
+}
+fn sym_new(name: str, code: i64, alias: str) -> ptr {
+    r = vecp_new()
+    vecp_push(r, str_concat(name, ""))
+    vecp_push(r, int_to_ptr(code))
+    vecp_push(r, str_concat(alias, ""))
+    r
+}
+fn sym_copy(row: ptr) -> ptr {
+    # Share the name/alias strings: rows own copies that are never freed
+    # (sym_new copies on declare), so sharing cannot dangle and avoids a
+    # leaked allocation per snapshot copy.
+    r = vecp_new()
+    vecp_push(r, row_name(row))
+    vecp_push(r, int_to_ptr(row_code(row)))
+    vecp_push(r, row_alias(row))
+    r
+}
+
+mut SCOPES = vecp_new()
+mut POPPED = vecp_new()
+
+fn scopes_back() -> ptr {
+    vecp_get(SCOPES, vecp_len(SCOPES) - 1)
+}
+fn enter_scope() -> void {
+    vecp_push(SCOPES, vecp_new())
+    return
+}
+fn exit_scope() -> void {
+    if vecp_len(SCOPES) > 0 {
+        vecp_push(POPPED, vecp_pop(SCOPES))
+    }
+    return
+}
+fn scope_find(scope: ptr, name: str) -> ptr {
+    mut found: ptr = int_to_ptr(0)
+    mut i: i64 = 0
+    while i < vecp_len(scope) {
+        row = vecp_get(scope, i)
+        if row_name(row) == name {
+            found = row
+        }
+        i = i + 1
+    }
+    found
+}
+fn scope_find_idx(scope: ptr, name: str) -> i64 {
+    mut at: i64 = -1
+    mut i: i64 = 0
+    while i < vecp_len(scope) {
+        row = vecp_get(scope, i)
+        if row_name(row) == name {
+            at = i
+        }
+        i = i + 1
+    }
+    at
+}
+fn lookup(name: str) -> ptr {
+    mut found: ptr = int_to_ptr(0)
+    mut si: i64 = vecp_len(SCOPES) - 1
+    while si >= 0 {
+        if ptr_to_int(found) == 0 {
+            found = scope_find(vecp_get(SCOPES, si), name)
+        }
+        si = si - 1
+    }
+    found
+}
+fn lookup_local(name: str) -> ptr {
+    mut found: ptr = int_to_ptr(0)
+    if vecp_len(SCOPES) > 0 {
+        found = scope_find(scopes_back(), name)
+    }
+    found
+}
+fn scope_put(scope: ptr, row: ptr) -> void {
+    nm = row_name(row)
+    at = scope_find_idx(scope, nm)
+    if at >= 0 {
+        vecp_set(scope, at, row)
+    } else {
+        vecp_push(scope, row)
+    }
+    return
+}
+fn scope_copy(scope: ptr) -> ptr {
+    cp = vecp_new()
+    mut i: i64 = 0
+    while i < vecp_len(scope) {
+        vecp_push(cp, sym_copy(vecp_get(scope, i)))
+        i = i + 1
+    }
+    cp
+}
+fn scopes_copy(src: ptr) -> ptr {
+    cp = vecp_new()
+    mut i: i64 = 0
+    while i < vecp_len(src) {
+        vecp_push(cp, scope_copy(vecp_get(src, i)))
+        i = i + 1
+    }
+    cp
+}
+fn scopes_equal(a: ptr, b: ptr) -> i64 {
+    mut eq: i64 = 1
+    if vecp_len(a) != vecp_len(b) {
+        eq = 0
+    }
+    mut si: i64 = 0
+    while si < vecp_len(a) {
+        if eq == 1 {
+            sa = vecp_get(a, si)
+            sb2 = vecp_get(b, si)
+            if vecp_len(sa) != vecp_len(sb2) {
+                eq = 0
+            }
+            mut i: i64 = 0
+            while i < vecp_len(sa) {
+                if eq == 1 {
+                    ra = vecp_get(sa, i)
+                    rb = scope_find(sb2, row_name(ra))
+                    if ptr_to_int(rb) == 0 {
+                        eq = 0
+                    } else {
+                        if row_code(ra) != row_code(rb) {
+                            eq = 0
+                        }
+                    }
+                }
+                i = i + 1
+            }
+        }
+        si = si + 1
+    }
+    eq
+}
+
+# owner(): follow aliasOf to the lease-owning row; globals hold results.
+mut OWN_ROW: ptr = int_to_ptr(0)
+mut OWN_ROOT: str = ""
+fn owner_of(name: str) -> void {
+    OWN_ROW = lookup(name)
+    OWN_ROOT = name
+    mut guard: i64 = 0
+    mut go: i64 = 1
+    while go == 1 {
+        if ptr_to_int(OWN_ROW) == 0 {
+            go = 0
+        } else {
+            if sym_islease(row_code(OWN_ROW)) == 0 {
+                go = 0
+            } else {
+                al = row_alias(OWN_ROW)
+                if al == "" {
+                    go = 0
+                } else {
+                    nx = lookup(al)
+                    if ptr_to_int(nx) == 0 {
+                        go = 0
+                    } else {
+                        if sym_islease(row_code(nx)) == 0 {
+                            go = 0
+                        } else {
+                            if guard >= 16 {
+                                go = 0
+                            } else {
+                                OWN_ROW = nx
+                                OWN_ROOT = al
+                                guard = guard + 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return
+}
+
+fn held_borrows(root: str) -> i64 {
+    mut held: i64 = 0
+    mut si: i64 = 0
+    while si < vecp_len(SCOPES) {
+        scope = vecp_get(SCOPES, si)
+        mut i: i64 = 0
+        while i < vecp_len(scope) {
+            row = vecp_get(scope, i)
+            if sym_islease(row_code(row)) == 1 {
+                nm = row_name(row)
+                owner_of(nm)
+                if OWN_ROOT == root {
+                    held = held + sym_borrow(row_code(row))
+                }
+            }
+            i = i + 1
+        }
+        si = si + 1
+    }
+    held
+}
+
+# ---- sets/maps helpers (set = map name->1; erase writes 0) ----
+fn set_has(m: ptr, k: str) -> i64 {
+    mut r: i64 = 0
+    if map_has(m, k) == 1 {
+        if map_get(m, k) == 1 {
+            r = 1
+        }
+    }
+    r
+}
+fn set_add(m: ptr, k: str) -> void {
+    map_set(m, k, 1)
+    return
+}
+fn set_erase(m: ptr, k: str) -> void {
+    map_set(m, k, 0)
+    return
+}
+# flint_map_keys returns keys joined by '\\n' in one string; split it
+# into a vecp of keys (keys are identifiers/projections, never with \\n).
+fn mkeys(m: ptr) -> ptr {
+    out = vecp_new()
+    s = map_keys(m)
+    n = s.len()
+    if n > 0 {
+        mut start: i64 = 0
+        mut i: i64 = 0
+        while i <= n {
+            if i == n {
+                vecp_push(out, str_substring(s, start, i))
+                start = i + 1
+            } else {
+                if s[i]! == 10 {
+                    vecp_push(out, str_substring(s, start, i))
+                    start = i + 1
+                }
+            }
+            i = i + 1
+        }
+    }
+    sfree(s)
+    out
+}
+fn map_copy(m: ptr) -> ptr {
+    cp = map_new()
+    keys = mkeys(m)
+    mut i: i64 = 0
+    while i < vecp_len(keys) {
+        k = vecp_get(keys, i)
+        map_set(cp, k, map_get(m, k))
+        i = i + 1
+    }
+    cp
+}
+fn maps_equal(a: ptr, b: ptr) -> i64 {
+    mut eq: i64 = 1
+    keys = mkeys(a)
+    mut i: i64 = 0
+    while i < vecp_len(keys) {
+        if eq == 1 {
+            k = vecp_get(keys, i)
+            if map_has(b, k) == 0 {
+                eq = 0
+            } else {
+                if map_get(a, k) != map_get(b, k) {
+                    eq = 0
+                }
+            }
+        }
+        i = i + 1
+    }
+    if eq == 1 {
+        keys2 = mkeys(b)
+        if vecp_len(keys) != vecp_len(keys2) {
+            eq = 0
+        }
+    }
+    eq
+}
+# ---- place names on sexp (consuming readers) ----
+fn place_name() -> str {
+    sc_skip()
+    mut r = ""
+    if sc_peek() == 40 {
+        tag = sc_enter()
+        if tag == "var" {
+            r = sc_word()
+            sc_skip_rest()
+        } else {
+            if tag == "field" {
+                base = place_name()
+                fn2 = sc_word()
+                sc_skip_rest()
+                if base != "" {
+                    sb = sb_new()
+                    sb_append(sb, base)
+                    sb_append(sb, ".")
+                    sb_append(sb, fn2)
+                    r = sb_build(sb)
+                    sb_free(sb)
+                }
+                sfree(base)
+                sfree(fn2)
+            } else {
+                if tag == "index" || tag == "index-u" {
+                    base = place_name()
+                    mut idxn: i64 = -1
+                    if sc_peek_tag() == "num" {
+                        sc_enter()
+                        idxn = sc_num_int()
+                        sc_skip_rest()
+                    } else {
+                        sc_skip_node()
+                    }
+                    sc_skip_rest()
+                    if base != "" {
+                        if idxn >= 0 {
+                            sb = sb_new()
+                            sb_append(sb, base)
+                            sb_append(sb, "[")
+                            ds = i64_to_string(idxn)
+                            sb_append(sb, ds)
+                            sfree(ds)
+                            sb_append(sb, "]")
+                            r = sb_build(sb)
+                            sb_free(sb)
+                        }
+                    }
+                    sfree(base)
+                } else {
+                    sc_skip_rest()
+                }
+            }
+        }
+        sfree(tag)
+    } else {
+        w = sc_word()
+        sfree(w)
+    }
+    r
+}
+
+# Base place of an index node at the cursor, non-consuming ("" if the
+# node is not an index or has no placeable base).
+fn peek_index_base() -> str {
+    save = POS
+    sc_skip()
+    mut r = ""
+    if sc_peek() == 40 {
+        tag = sc_peek_tag()
+        if tag == "index" || tag == "index-u" {
+            sc_enter()
+            sfree(tag)
+            r = place_name()
+        }
+    }
+    POS = save
+    r
+}
+
+fn peek_is_index() -> i64 {
+    t = sc_peek_tag()
+    mut r: i64 = 0
+    if t == "index" || t == "index-u" {
+        r = 1
+    }
+    sfree(t)
+    r
+}
+
+# ---- interprocedural summaries ----
+# Packed: freedMask + movedMask*65536 + borrowedMask*2^32 +
+# unborrowedMask*2^48 + returnsLease*2^62 (param indices < 16).
+SUMS = map_new()
+fn sum_pack(f: i64, m: i64, b: i64, u: i64, r: i64) -> i64 {
+    f + m * 65536 + b * 4294967296 + u * 281474976710656 + r * 4611686018427387904
+}
+fn sum_freed(p: i64) -> i64 {
+    p % 65536
+}
+fn sum_moved(p: i64) -> i64 {
+    (p / 65536) % 65536
+}
+fn sum_borrowed(p: i64) -> i64 {
+    (p / 4294967296) % 65536
+}
+fn sum_unborrowed(p: i64) -> i64 {
+    (p / 281474976710656) % 65536
+}
+fn sum_returns(p: i64) -> i64 {
+    (p / 4611686018427387904) % 2
+}
+fn is_producer_name(callee: str) -> i64 {
+    mut r: i64 = 0
+    if callee == "flint_aegis_alloc" || callee == "flint_aegis_move" {
+        r = 1
+    } else {
+        if map_has(SUMS, callee) == 1 {
+            if sum_returns(map_get(SUMS, callee)) == 1 {
+                r = 1
+            }
+        }
+    }
+    r
+}
+fn is_aegis_alloc_name(callee: str) -> i64 {
+    mut r: i64 = 0
+    if callee == "flint_aegis_alloc" {
+        r = 1
+    }
+    r
+}
+
+# Scanner state.
+mut SCAN_PIDX = map_new()
+mut SCAN_ALIAS = map_new()
+mut SCAN_LOCALS = map_new()
+mut SCAN_F: i64 = 0
+mut SCAN_M: i64 = 0
+mut SCAN_B: i64 = 0
+mut SCAN_U: i64 = 0
+mut SCAN_RET: i64 = 0
+
+fn scan_effect(idx: i64, kind: str) -> void {
+    if idx >= 0 {
+        if idx < 16 {
+            bit = 1 << idx
+            if kind == "f" {
+                SCAN_F = SCAN_F | bit
+            } else {
+                if kind == "m" {
+                    SCAN_M = SCAN_M | bit
+                } else {
+                    if kind == "b" {
+                        SCAN_B = SCAN_B | bit
+                    } else {
+                        SCAN_U = SCAN_U | bit
+                    }
+                }
+            }
+        }
+    }
+    return
+}
+
+# Param index of the place at the cursor (consuming): var via
+# alias/param maps, field/index/deref recurse into the base; else -1.
+fn scan_param_of() -> i64 {
+    sc_skip()
+    mut r: i64 = -1
+    if sc_peek() == 40 {
+        tag = sc_enter()
+        if tag == "var" {
+            nm = sc_word()
+            if map_has(SCAN_ALIAS, nm) == 1 {
+                if map_get(SCAN_ALIAS, nm) >= 0 {
+                    r = map_get(SCAN_ALIAS, nm)
+                }
+            }
+            if r < 0 {
+                if map_has(SCAN_PIDX, nm) == 1 {
+                    r = map_get(SCAN_PIDX, nm)
+                }
+            }
+            sfree(nm)
+            sc_skip_rest()
+            sfree(tag)
+            return r
+        }
+        if tag == "field" {
+            r = scan_param_of()
+            fn2 = sc_word()
+            sfree(fn2)
+            sc_skip_rest()
+            sfree(tag)
+            return r
+        }
+        if tag == "index" || tag == "index-u" {
+            r = scan_param_of()
+            sc_skip_node()
+            sc_skip_rest()
+            sfree(tag)
+            return r
+        }
+        if tag == "deref" {
+            r = scan_param_of()
+            sc_skip_rest()
+            sfree(tag)
+            return r
+        }
+        sfree(tag)
+        sc_skip_rest()
+        return -1
+    }
+    w = sc_word()
+    sfree(w)
+    return 0 - 1
+}
+
+# Non-consuming: is the expr at the cursor a lease expr?
+fn scan_is_lease_peek() -> i64 {
+    save = POS
+    mut r: i64 = 0
+    sc_skip()
+    if sc_peek() == 40 {
+        tag = sc_peek_tag()
+        if tag == "var" {
+            sc_enter()
+            sfree(tag)
+            nm = sc_word()
+            if set_has(SCAN_LOCALS, nm) == 1 {
+                r = 1
+            }
+            sfree(nm)
+        } else {
+            if tag == "call" {
+                sc_enter()
+                sfree(tag)
+                callee = sc_word()
+                if is_producer_name(callee) == 1 {
+                    r = 1
+                }
+                sfree(callee)
+            }
+        }
+    }
+    POS = save
+    r
+}
+
+fn scan_generic() -> void {
+    mut go: i64 = 1
+    while go == 1 {
+        sc_skip()
+        if sc_peek() == 41 {
+            POS = POS + 1
+            go = 0
+        } else {
+            if sc_peek() == -1 {
+                go = 0
+            } else {
+                if sc_peek() == 40 {
+                    scan_expr()
+                } else {
+                    w = sc_word()
+                    sfree(w)
+                }
+            }
+        }
+    }
+    return
+}
+
+fn scan_expr() -> void {
+    sc_skip()
+    if sc_peek() != 40 {
+        w = sc_word()
+        sfree(w)
+        return
+    }
+    tag = sc_enter()
+    if tag == "call" {
+        callee = sc_word()
+        if callee == "flint_aegis_free" || callee == "flint_aegis_move" ||
+           callee == "flint_aegis_borrow" || callee == "flint_aegis_unborrow" {
+            mut a0: i64 = -1
+            sc_skip()
+            if sc_peek() != 41 {
+                a0 = scan_param_of()
+            }
+            if callee == "flint_aegis_free" {
+                scan_effect(a0, "f")
+            } else {
+                if callee == "flint_aegis_move" {
+                    scan_effect(a0, "m")
+                } else {
+                    if callee == "flint_aegis_borrow" {
+                        scan_effect(a0, "b")
+                    } else {
+                        scan_effect(a0, "u")
+                    }
+                }
+            }
+            sc_skip_rest()
+            sfree(callee)
+            sfree(tag)
+            return
+        }
+        idxs = vec_new()
+        mut go: i64 = 1
+        while go == 1 {
+            sc_skip()
+            if sc_peek() == 41 || sc_peek() == -1 {
+                POS = POS + 1
+                go = 0
+            } else {
+                save = POS
+                pidx = scan_param_of()
+                POS = save
+                vec_push(idxs, pidx)
+                scan_expr()
+            }
+        }
+        if map_has(SUMS, callee) == 1 {
+            sm = map_get(SUMS, callee)
+            mut i: i64 = 0
+            while i < vec_len(idxs) {
+                idx = vec_get(idxs, i)
+                if idx >= 0 {
+                    if idx < 16 {
+                        bit = 1 << i
+                        if (sum_freed(sm) & bit) != 0 {
+                            scan_effect(idx, "f")
+                        }
+                        if (sum_moved(sm) & bit) != 0 {
+                            scan_effect(idx, "m")
+                        }
+                        if (sum_borrowed(sm) & bit) != 0 {
+                            scan_effect(idx, "b")
+                        }
+                        if (sum_unborrowed(sm) & bit) != 0 {
+                            scan_effect(idx, "u")
+                        }
+                    }
+                }
+                i = i + 1
+            }
+        }
+        sfree(callee)
+        sfree(tag)
+        return
+    }
+    if tag == "decl" {
+        dkind = sc_word()
+        sfree(dkind)
+        nm = sc_word()
+        ty = sc_word()
+        sfree(ty)
+        sc_skip()
+        if sc_peek() == 41 {
+            POS = POS + 1
+            sfree(nm)
+            sfree(tag)
+            return
+        }
+        init_pos = POS
+        mut handled: i64 = 0
+        if sc_peek_tag() == "call" {
+            save = POS
+            sc_enter()
+            ic = sc_word()
+            POS = save
+            sc_skip()
+            if sc_peek() != 41 {
+                mut idx: i64 = -1
+                if ic == "flint_aegis_borrow" || ic == "flint_aegis_move" || ic == "flint_aegis_free" {
+                    sc_enter()
+                    ic2 = sc_word()
+                    sfree(ic2)
+                    idx = scan_param_of()
+                    POS = save
+                }
+                if ic == "flint_aegis_borrow" {
+                    if idx >= 0 {
+                        scan_effect(idx, "b")
+                        map_set(SCAN_ALIAS, nm, idx)
+                    }
+                    sc_enter()
+                    ic3 = sc_word()
+                    sfree(ic3)
+                    sc_skip_rest()
+                    handled = 1
+                } else {
+                    if ic == "flint_aegis_move" {
+                        scan_effect(idx, "m")
+                    } else {
+                        if ic == "flint_aegis_free" {
+                            scan_effect(idx, "f")
+                        }
+                    }
+                }
+            }
+            sfree(ic)
+        }
+        if handled == 0 {
+            POS = init_pos
+            scan_expr()
+            POS = init_pos
+            idx2 = scan_param_of()
+            if idx2 >= 0 {
+                map_set(SCAN_ALIAS, nm, idx2)
+            }
+            POS = init_pos
+            if scan_is_lease_peek() == 1 {
+                set_add(SCAN_LOCALS, nm)
+            } else {
+                set_erase(SCAN_LOCALS, nm)
+            }
+        }
+        sc_skip_rest()
+        sfree(nm)
+        sfree(tag)
+        return
+    }
+    if tag == "assign" {
+        nm = sc_word()
+        rhs_pos = POS
+        mut handled: i64 = 0
+        if sc_peek_tag() == "call" {
+            save = POS
+            sc_enter()
+            ic = sc_word()
+            POS = save
+            if ic == "flint_aegis_borrow" {
+                sc_enter()
+                ic2 = sc_word()
+                sfree(ic2)
+                idx = scan_param_of()
+                if idx >= 0 {
+                    scan_effect(idx, "b")
+                    map_set(SCAN_ALIAS, nm, idx)
+                }
+                sc_skip_rest()
+                handled = 1
+            } else {
+                if ic == "flint_aegis_move" {
+                    sc_enter()
+                    ic2 = sc_word()
+                    sfree(ic2)
+                    idx = scan_param_of()
+                    scan_effect(idx, "m")
+                    POS = rhs_pos
+                }
+            }
+            sfree(ic)
+        }
+        if handled == 0 {
+            POS = rhs_pos
+            scan_expr()
+            POS = rhs_pos
+            idx2 = scan_param_of()
+            if idx2 >= 0 {
+                map_set(SCAN_ALIAS, nm, idx2)
+            } else {
+                map_set(SCAN_ALIAS, nm, -1)
+            }
+            POS = rhs_pos
+            if scan_is_lease_peek() == 1 {
+                set_add(SCAN_LOCALS, nm)
+            } else {
+                set_erase(SCAN_LOCALS, nm)
+            }
+        }
+        sc_skip_rest()
+        sfree(nm)
+        sfree(tag)
+        return
+    }
+    if tag == "return" {
+        sc_skip()
+        if sc_peek() != 41 {
+            vpos = POS
+            scan_expr()
+            POS = vpos
+            if scan_is_lease_peek() == 1 {
+                SCAN_RET = 1
+            }
+            POS = vpos
+            sc_skip_node()
+        }
+        sc_skip_rest()
+        sfree(tag)
+        return
+    }
+    if tag == "block" {
+        mut go: i64 = 1
+        while go == 1 {
+            sc_skip()
+            if sc_peek() == 41 || sc_peek() == -1 {
+                POS = POS + 1
+                go = 0
+            } else {
+                scan_expr()
+            }
+        }
+        sfree(tag)
+        return
+    }
+    sfree(tag)
+    scan_generic()
+    return
+}
+
+# ---- checker state (globals, emitter-style) ----
+mut THEN_EFF = map_new()
+mut ELSE_EFF = map_new()
+mut THEN_REINIT = map_new()
+mut ELSE_REINIT = map_new()
+mut THEN_INV = map_new()
+mut ELSE_INV = map_new()
+mut FRAMES = vecp_new()
+mut FRAME_META = vec_new()
+mut FRAME_PT: i64 = 0
+mut FRAME_PE: i64 = 0
+mut FRAME_DEPTH: i64 = 0
+mut WEAK = map_new()
+mut CONTAINERS = map_new()
+mut MAYBE_B = map_new()
+mut IN_THEN: i64 = 0
+mut IN_ELSE: i64 = 0
+mut BR_TERM: i64 = 0
+mut BR_RET: i64 = 0
+mut HADERR: i64 = 0
+mut ERRMSG: str = ""
+mut FNAME: str = ""
+
+fn ck_error(msg: str) -> void {
+    if HADERR == 0 {
+        HADERR = 1
+        ERRMSG = msg
+    } else {
+        sfree(msg)
+    }
+    return
+}
+fn cat2(a: str, b: str) -> str {
+    r = str_concat(a, b)
+    r
+}
+fn cat3(a: str, b: str, c: str) -> str {
+    t = str_concat(a, b)
+    r = str_concat(t, c)
+    sfree(t)
+    r
+}
+fn merge_states(a: i64, b: i64) -> i64 {
+    mut r: i64 = 1
+    if a == b {
+        r = a
+    } else {
+        if a >= 2 {
+            if b >= 2 {
+                r = 2
+            }
+        }
+    }
+    r
+}
+fn frame_meta_at(fi: i64, off: i64) -> i64 {
+    vec_get(FRAME_META, fi * 3 + off)
+}
+fn enclosing_state(name: str, committed: i64) -> i64 {
+    mut r: i64 = committed
+    mut fi: i64 = vecp_len(FRAMES) - 1
+    mut done: i64 = 0
+    while fi >= 0 {
+        if done == 0 {
+            fr = vecp_get(FRAMES, fi)
+            if frame_meta_at(fi, 0) == 1 {
+                m = vecp_get(fr, 0)
+                if map_has(m, name) == 1 {
+                    r = map_get(m, name)
+                    done = 1
+                }
+            } else {
+                if frame_meta_at(fi, 1) == 1 {
+                    m = vecp_get(fr, 1)
+                    if map_has(m, name) == 1 {
+                        r = map_get(m, name)
+                        done = 1
+                    }
+                }
+            }
+        }
+        fi = fi - 1
+    }
+    r
+}
+fn effective_state(name: str, committed: i64) -> i64 {
+    mut r: i64 = committed
+    mut found: i64 = 0
+    if IN_THEN == 1 {
+        if map_has(THEN_EFF, name) == 1 {
+            r = map_get(THEN_EFF, name)
+            found = 1
+        }
+    } else {
+        if IN_ELSE == 1 {
+            if map_has(ELSE_EFF, name) == 1 {
+                r = map_get(ELSE_EFF, name)
+                found = 1
+            }
+        }
+    }
+    if found == 0 {
+        r = enclosing_state(name, committed)
+    }
+    r
+}
+fn frame_push() -> void {
+    fr = vecp_new()
+    vecp_push(fr, map_copy(THEN_EFF))
+    vecp_push(fr, map_copy(ELSE_EFF))
+    vecp_push(fr, map_copy(THEN_REINIT))
+    vecp_push(fr, map_copy(ELSE_REINIT))
+    vecp_push(fr, map_copy(THEN_INV))
+    vecp_push(fr, map_copy(ELSE_INV))
+    vecp_push(FRAMES, fr)
+    vec_push(FRAME_META, IN_THEN)
+    vec_push(FRAME_META, IN_ELSE)
+    vec_push(FRAME_META, vecp_len(SCOPES))
+    THEN_EFF = map_new()
+    ELSE_EFF = map_new()
+    THEN_REINIT = map_new()
+    ELSE_REINIT = map_new()
+    THEN_INV = map_new()
+    ELSE_INV = map_new()
+    return
+}
+fn frame_pop() -> void {
+    fr = vecp_pop(FRAMES)
+    THEN_EFF = vecp_get(fr, 0)
+    ELSE_EFF = vecp_get(fr, 1)
+    THEN_REINIT = vecp_get(fr, 2)
+    ELSE_REINIT = vecp_get(fr, 3)
+    THEN_INV = vecp_get(fr, 4)
+    ELSE_INV = vecp_get(fr, 5)
+    FRAME_DEPTH = vec_pop(FRAME_META)
+    FRAME_PE = vec_pop(FRAME_META)
+    FRAME_PT = vec_pop(FRAME_META)
+    return
+}
+fn cur_frame_depth() -> i64 {
+    mut d: i64 = 0
+    if vecp_len(FRAMES) > 0 {
+        d = frame_meta_at(vecp_len(FRAMES) - 1, 2)
+    }
+    d
+}
+# Returns 1 when the retirement was applied, 0 on borrowed-free error.
+fn retire(row: ptr, msgname: str, st: i64) -> i64 {
+    mut ok: i64 = 1
+    if st == 2 {
+        if sym_borrow(row_code(row)) > 0 {
+            ck_error(cat3("cannot free lease '", msgname, "' while it is borrowed"))
+            ok = 0
+        }
+    }
+    if ok == 1 {
+        if IN_THEN == 1 {
+            map_set(THEN_EFF, msgname, st)
+        } else {
+            if IN_ELSE == 1 {
+                map_set(ELSE_EFF, msgname, st)
+            } else {
+                row_set_state(row, st)
+            }
+        }
+        set_erase(WEAK, msgname)
+    }
+    ok
+}
+fn declare_ck(name: str, islease: i64, isparam: i64) -> void {
+    scope_put(scopes_back(), sym_new(name, sym_pack(0, 0, islease, isparam), ""))
+    set_erase(WEAK, name)
+    return
+}
+fn declare_projection(base: str, key: str) -> void {
+    scope_put(scopes_back(), sym_new(key, sym_pack(0, 0, 1, 0), ""))
+    set_erase(WEAK, key)
+    set_add(CONTAINERS, base)
+    return
+}
+fn name_starts_agg(key: str, base: str) -> i64 {
+    mut r: i64 = 0
+    sb = sb_new()
+    sb_append(sb, base)
+    sb_append(sb, ".")
+    pre = sb_build(sb)
+    sb_free(sb)
+    if str_starts_with(key, pre) == 1 {
+        r = 1
+    }
+    sfree(pre)
+    if r == 0 {
+        sb2 = sb_new()
+        sb_append(sb2, base)
+        sb_append(sb2, "[")
+        pre2 = sb_build(sb2)
+        sb_free(sb2)
+        if str_starts_with(key, pre2) == 1 {
+            r = 1
+        }
+        sfree(pre2)
+    }
+    r
+}
+fn erase_aggregate(base: str) -> ptr {
+    erased = vecp_new()
+    if base != "" {
+        mut inbr: i64 = 0
+        if IN_THEN == 1 || IN_ELSE == 1 {
+            inbr = 1
+        }
+        mut pdepth: i64 = 0
+        if inbr == 1 {
+            if vecp_len(FRAMES) > 0 {
+                pdepth = cur_frame_depth()
+            }
+        }
+        mut si: i64 = 0
+        while si < vecp_len(SCOPES) {
+            scope = vecp_get(SCOPES, si)
+            mut local: i64 = 1
+            if inbr == 1 {
+                if si < pdepth {
+                    local = 0
+                }
+            }
+            ns = vecp_new()
+            mut changed: i64 = 0
+            mut i: i64 = 0
+            while i < vecp_len(scope) {
+                row = vecp_get(scope, i)
+                nm = row_name(row)
+                if name_starts_agg(nm, base) == 1 {
+                    vecp_push(erased, nm)
+                    if local == 1 {
+                        changed = 1
+                    } else {
+                        vecp_push(ns, row)
+                    }
+                } else {
+                    vecp_push(ns, row)
+                }
+                i = i + 1
+            }
+            if changed == 1 {
+                vecp_set(SCOPES, si, ns)
+            }
+            si = si + 1
+        }
+        if inbr == 0 {
+            set_erase(CONTAINERS, base)
+        }
+    }
+    erased
+}
+fn peek_call_name() -> str {
+    save = POS
+    mut r = ""
+    if sc_peek_tag() == "call" {
+        sc_enter()
+        r = sc_word()
+    }
+    POS = save
+    r
+}
+fn peek_is_producer() -> i64 {
+    c = peek_call_name()
+    r = is_producer_name(c)
+    sfree(c)
+    r
+}
+# Cursor at init node: declare projections for producer-call fields /
+# elements, consume the node, return new projection keys (vecp of str).
+fn declare_aggregate(base: str) -> ptr {
+    keys = vecp_new()
+    sc_skip()
+    if sc_peek() == 40 {
+        tag = sc_peek_tag()
+        if tag == "struct-lit" {
+            sc_enter()
+            sfree(tag)
+            sname = sc_word()
+            sfree(sname)
+            sc_skip()
+            POS = POS + 1
+            mut go: i64 = 1
+            while go == 1 {
+                sc_skip()
+                if sc_peek() == 41 || sc_peek() == -1 {
+                    POS = POS + 1
+                    go = 0
+                } else {
+                    POS = POS + 1
+                    sc_skip()
+                    fname = sc_word()
+                    if peek_is_producer() == 1 {
+                        sb = sb_new()
+                        sb_append(sb, base)
+                        sb_append(sb, ".")
+                        sb_append(sb, fname)
+                        key = sb_build(sb)
+                        sb_free(sb)
+                        declare_projection(base, key)
+                        vecp_push(keys, key)
+                    }
+                    sfree(fname)
+                    sc_skip_node()
+                    sc_skip()
+                    if sc_peek() == 41 {
+                        POS = POS + 1
+                    }
+                }
+            }
+            sc_skip_rest()
+            return keys
+        }
+        if tag == "array" {
+            sc_enter()
+            sfree(tag)
+            mut idx: i64 = 0
+            mut go: i64 = 1
+            while go == 1 {
+                sc_skip()
+                if sc_peek() == 41 || sc_peek() == -1 {
+                    POS = POS + 1
+                    go = 0
+                } else {
+                    if peek_is_producer() == 1 {
+                        sb = sb_new()
+                        sb_append(sb, base)
+                        sb_append(sb, "[")
+                        ds = i64_to_string(idx)
+                        sb_append(sb, ds)
+                        sfree(ds)
+                        sb_append(sb, "]")
+                        key = sb_build(sb)
+                        sb_free(sb)
+                        declare_projection(base, key)
+                        vecp_push(keys, key)
+                    }
+                    sc_skip_node()
+                    idx = idx + 1
+                }
+            }
+            return keys
+        }
+        sfree(tag)
+    }
+    sc_skip_node()
+    keys
+}
+
+# ---- checker: calls ----
+fn is_aegis_use_name(callee: str) -> i64 {
+    mut r: i64 = 0
+    if callee == "flint_aegis_alloc" || callee == "flint_aegis_move" ||
+       callee == "flint_aegis_borrow" || callee == "flint_aegis_unborrow" ||
+       callee == "flint_aegis_free" || callee == "flint_aegis_check" ||
+       callee == "flint_aegis_read_i64_unchecked" || callee == "flint_aegis_write_i64_unchecked" ||
+       callee == "flint_aegis_read_u8_unchecked" || callee == "flint_aegis_write_u8_unchecked" {
+        r = 0
+    } else {
+        if str_starts_with(callee, "flint_aegis_") == 1 {
+            r = 1
+        }
+    }
+    r
+}
+fn apply_summary_effect(name: str, kind: str) -> void {
+    if name != "" {
+        owner_of(name)
+        row = OWN_ROW
+        root = OWN_ROOT
+        if ptr_to_int(row) != 0 {
+            if sym_islease(row_code(row)) == 1 {
+                st = effective_state(root, sym_state(row_code(row)))
+                if kind == "b" {
+                    if st >= 2 {
+                        ck_error(cat3("aegis_uaf: lease '", name, "' borrowed after retirement"))
+                    } else {
+                        if st == 1 {
+                            ck_error(cat3("aegis_uaf: lease '", name, "' may be retired on this path"))
+                        } else {
+                            named2 = lookup(name)
+                            if ptr_to_int(named2) != 0 {
+                                row_set_borrow(named2, sym_borrow(row_code(named2)) + 1)
+                            } else {
+                                row_set_borrow(row, sym_borrow(row_code(row)) + 1)
+                            }
+                        }
+                    }
+                    return
+                }
+                if kind == "u" {
+                    named2 = lookup(name)
+                    if ptr_to_int(named2) == 0 {
+                        ck_error(cat3("aegis_unborrow: '", name, "' is not a lease"))
+                    } else {
+                        if sym_islease(row_code(named2)) == 0 {
+                            ck_error(cat3("aegis_unborrow: '", name, "' is not a lease"))
+                        } else {
+                            if sym_borrow(row_code(named2)) <= 0 {
+                                ck_error(cat3("aegis_unborrow: '", name, "' has no matching borrow"))
+                            } else {
+                                row_set_borrow(named2, sym_borrow(row_code(named2)) - 1)
+                            }
+                        }
+                    }
+                    return
+                }
+                if held_borrows(root) > 0 {
+                    if kind == "f" {
+                        ck_error(cat3("cannot free lease '", name, "' while it is borrowed"))
+                    } else {
+                        ck_error(cat3("cannot move lease '", name, "' while it is borrowed"))
+                    }
+                } else {
+                    if st >= 2 {
+                        if kind == "f" {
+                            ck_error(cat3("aegis_double_free: lease '", name, "' is already retired"))
+                        } else {
+                            ck_error(cat3("aegis_uaf: lease '", name, "' is already retired"))
+                        }
+                    } else {
+                        if st == 1 {
+                            ck_error(cat3("aegis_uaf: lease '", name, "' may already be retired on this path"))
+                        } else {
+                            if kind == "f" {
+                                retire(row, root, 2)
+                            } else {
+                                retire(row, root, 3)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return
+}
+fn apply_summary(packed: i64, pnames: ptr) -> void {
+    sf = sum_freed(packed)
+    sm2 = sum_moved(packed)
+    sb2 = sum_borrowed(packed)
+    su = sum_unborrowed(packed)
+    mut i: i64 = 0
+    while i < vecp_len(pnames) {
+        nm = vecp_get(pnames, i)
+        bit = 1 << i
+        mut hasf: i64 = 0
+        mut hasm: i64 = 0
+        if (sf & bit) != 0 {
+            hasf = 1
+        }
+        if (sm2 & bit) != 0 {
+            hasm = 1
+        }
+        if hasf == 1 {
+            if hasm == 1 {
+                if nm != "" {
+                    owner_of(nm)
+                    row = OWN_ROW
+                    root = OWN_ROOT
+                    if ptr_to_int(row) != 0 {
+                        if sym_islease(row_code(row)) == 1 {
+                            if held_borrows(root) > 0 {
+                                ck_error(cat3("cannot retire lease '", nm, "' while it is borrowed"))
+                            } else {
+                                retire(row, root, 1)
+                            }
+                        }
+                    }
+                }
+            } else {
+                apply_summary_effect(nm, "f")
+            }
+        } else {
+            if hasm == 1 {
+                apply_summary_effect(nm, "m")
+            }
+        }
+        if (sb2 & bit) != 0 {
+            apply_summary_effect(nm, "b")
+        }
+        if (su & bit) != 0 {
+            apply_summary_effect(nm, "u")
+        }
+        i = i + 1
+    }
+    return
+}
+
+# Walk call args with check_expr, collecting place names (vecp of str).
+# Cursor at first arg; consumes through the closing ")".
+fn check_args_collect(pnames: ptr) -> void {
+    mut go: i64 = 1
+    while go == 1 {
+        sc_skip()
+        if sc_peek() == 41 || sc_peek() == -1 {
+            POS = POS + 1
+            go = 0
+        } else {
+            save = POS
+            pn = place_name()
+            POS = save
+            vecp_push(pnames, pn)
+            check_expr()
+        }
+    }
+    return
+}
+
+fn check_call(callee: str) -> void {
+    args_start = POS
+    # Dynamic-projection prescan over args (non-consuming).
+    mut go: i64 = 1
+    while go == 1 {
+        sc_skip()
+        if sc_peek() == 41 || sc_peek() == -1 {
+            go = 0
+        } else {
+            save = POS
+            pn = place_name()
+            POS = save
+            if pn == "" {
+                if peek_is_index() == 1 {
+                    b = peek_index_base()
+                    if set_has(CONTAINERS, b) == 1 {
+                        ck_error(cat3("aegis_projection: dynamic index into lease container '", b, "' is not tracked; use a constant index or extract the lease"))
+                    }
+                    sfree(b)
+                }
+            }
+            sfree(pn)
+            sc_skip_node()
+        }
+    }
+    POS = args_start
+    if map_has(SUMS, callee) == 1 {
+        pnames = vecp_new()
+        check_args_collect(pnames)
+        apply_summary(map_get(SUMS, callee), pnames)
+        return
+    }
+    if callee == "flint_aegis_alloc" || callee == "flint_aegis_move" {
+        pnames = vecp_new()
+        check_args_collect(pnames)
+        if callee == "flint_aegis_move" {
+            if vecp_len(pnames) > 0 {
+                nm = vecp_get(pnames, 0)
+                if nm != "" {
+                    owner_of(nm)
+                    row = OWN_ROW
+                    root = OWN_ROOT
+                    if ptr_to_int(row) != 0 {
+                        if sym_islease(row_code(row)) == 1 {
+                            st = effective_state(root, sym_state(row_code(row)))
+                            if held_borrows(root) > 0 {
+                                ck_error(cat3("cannot move lease '", nm, "' while it is borrowed"))
+                            } else {
+                                if st == 3 {
+                                    ck_error(cat3("aegis_uaf: lease '", nm, "' moved twice"))
+                                } else {
+                                    if st == 2 {
+                                        ck_error(cat3("aegis_uaf: lease '", nm, "' used after free"))
+                                    } else {
+                                        if st == 1 {
+                                            ck_error(cat3("aegis_uaf: lease '", nm, "' may be freed or moved on this path"))
+                                        } else {
+                                            retire(row, root, 3)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+    if callee == "flint_aegis_borrow" {
+        sc_skip()
+        if sc_peek() != 41 {
+            nm = place_name()
+            if nm != "" {
+                owner_of(nm)
+                row = OWN_ROW
+                root = OWN_ROOT
+                if ptr_to_int(row) != 0 {
+                    if sym_islease(row_code(row)) == 1 {
+                        st = effective_state(root, sym_state(row_code(row)))
+                        if st >= 2 {
+                            ck_error(cat3("aegis_uaf: lease '", nm, "' borrowed after retirement"))
+                        } else {
+                            if st == 1 {
+                                ck_error(cat3("aegis_uaf: lease '", nm, "' may be retired on this path"))
+                            } else {
+                                named2 = lookup(nm)
+                                if ptr_to_int(named2) != 0 {
+                                    row_set_borrow(named2, sym_borrow(row_code(named2)) + 1)
+                                } else {
+                                    row_set_borrow(row, sym_borrow(row_code(row)) + 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            sfree(nm)
+        }
+        sc_skip_rest()
+        return
+    }
+    if callee == "flint_aegis_free" {
+        sc_skip()
+        if sc_peek() != 41 {
+            nm = place_name()
+            if nm != "" {
+                owner_of(nm)
+                row = OWN_ROW
+                root = OWN_ROOT
+                if ptr_to_int(row) != 0 {
+                    if sym_islease(row_code(row)) == 1 {
+                        st = effective_state(root, sym_state(row_code(row)))
+                        if st == 2 {
+                            ck_error(cat3("aegis_double_free: lease '", nm, "' is already freed"))
+                        } else {
+                            if st == 3 {
+                                ck_error(cat3("aegis_uaf: lease '", nm, "' was already moved"))
+                            } else {
+                                if st == 1 {
+                                    ck_error(cat3("aegis_uaf: lease '", nm, "' may already be retired on this path"))
+                                } else {
+                                    if set_has(MAYBE_B, root) == 1 || held_borrows(root) > 0 {
+                                        ck_error(cat3("cannot free lease '", nm, "' while it is borrowed"))
+                                    } else {
+                                        retire(row, root, 2)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            sfree(nm)
+        }
+        sc_skip_rest()
+        return
+    }
+    if callee == "flint_aegis_unborrow" {
+        sc_skip()
+        if sc_peek() != 41 {
+            nm = place_name()
+            if nm != "" {
+                sym2 = lookup(nm)
+                if ptr_to_int(sym2) == 0 {
+                    ck_error(cat3("aegis_unborrow: '", nm, "' is not a lease"))
+                } else {
+                    if sym_islease(row_code(sym2)) == 0 {
+                        ck_error(cat3("aegis_unborrow: '", nm, "' is not a lease"))
+                    } else {
+                        if sym_borrow(row_code(sym2)) <= 0 {
+                            if sym_isparam(row_code(sym2)) == 0 {
+                                ck_error(cat3("aegis_unborrow: '", nm, "' has no matching borrow"))
+                            }
+                        } else {
+                            row_set_borrow(sym2, sym_borrow(row_code(sym2)) - 1)
+                        }
+                    }
+                }
+            }
+            sfree(nm)
+        }
+        sc_skip_rest()
+        return
+    }
+    if callee == "flint_aegis_check" {
+        sc_skip()
+        if sc_peek() != 41 {
+            nm = place_name()
+            if nm != "" {
+                owner_of(nm)
+                if ptr_to_int(OWN_ROW) != 0 {
+                    if sym_islease(row_code(OWN_ROW)) == 1 {
+                        set_add(WEAK, OWN_ROOT)
+                    }
+                }
+            }
+            sfree(nm)
+        }
+        sc_skip_rest()
+        return
+    }
+    if callee == "flint_aegis_read_i64_unchecked" || callee == "flint_aegis_write_i64_unchecked" ||
+       callee == "flint_aegis_read_u8_unchecked" || callee == "flint_aegis_write_u8_unchecked" {
+        sc_skip()
+        if sc_peek() != 41 {
+            save = POS
+            nm = place_name()
+            POS = save
+            if nm != "" {
+                owner_of(nm)
+                root = OWN_ROOT
+                if set_has(WEAK, root) == 1 {
+                    ck_error(cat3("aegis_toctou: lease '", nm, "' was checked and then accessed unchecked; use the checked accessor"))
+                }
+            }
+            sfree(nm)
+        }
+        POS = args_start
+        pnames = vecp_new()
+        check_args_collect(pnames)
+        return
+    }
+    if is_aegis_use_name(callee) == 1 {
+        mut go2: i64 = 1
+        while go2 == 1 {
+            sc_skip()
+            if sc_peek() == 41 || sc_peek() == -1 {
+                POS = POS + 1
+                go2 = 0
+            } else {
+                save = POS
+                nm = place_name()
+                POS = save
+                if nm != "" {
+                    owner_of(nm)
+                    row = OWN_ROW
+                    root = OWN_ROOT
+                    if ptr_to_int(row) != 0 {
+                        if sym_islease(row_code(row)) == 1 {
+                            st = effective_state(root, sym_state(row_code(row)))
+                            if st == 2 {
+                                if IN_THEN == 1 || IN_ELSE == 1 {
+                                    ck_error(cat3("aegis_branch_uaf: lease '", nm, "' used after free on this path"))
+                                } else {
+                                    ck_error(cat3("aegis_uaf: lease '", nm, "' used after free"))
+                                }
+                            } else {
+                                if st == 3 {
+                                    ck_error(cat3("aegis_uaf: lease '", nm, "' used after move"))
+                                } else {
+                                    if st == 1 {
+                                        ck_error(cat3("aegis_uaf: lease '", nm, "' may be freed or moved on this path"))
+                                    }
+                                }
+                            }
+                            set_erase(WEAK, root)
+                        }
+                    }
+                }
+                sfree(nm)
+                sc_skip_node()
+            }
+        }
+        return
+    }
+    POS = args_start
+    pnames = vecp_new()
+    check_args_collect(pnames)
+    return
+}
+
+# ---- checker: decl / assign / expr ----
+fn expect_close() -> void {
+    sc_skip()
+    if sc_peek() == 41 {
+        POS = POS + 1
+    }
+    return
+}
+fn check_decl() -> void {
+    dkind = sc_word()
+    sfree(dkind)
+    nm = sc_word()
+    ty = sc_word()
+    sfree(ty)
+    sc_skip()
+    if sc_peek() == 41 {
+        POS = POS + 1
+        declare_ck(nm, 0, 0)
+        sfree(nm)
+        return
+    }
+    init_pos = POS
+    callee = peek_call_name()
+    if callee != "" {
+        if is_producer_name(callee) == 1 {
+            POS = init_pos
+            check_expr()
+            declare_ck(nm, 1, 0)
+            row = lookup_local(nm)
+            if ptr_to_int(row) != 0 {
+                row_set_state(row, 0)
+                row_set_borrow(row, 0)
+                row_set_alias(row, "")
+            }
+            expect_close()
+            sfree(callee)
+            sfree(nm)
+            return
+        }
+        if callee == "flint_aegis_borrow" {
+            POS = init_pos
+            sc_enter()
+            ic = sc_word()
+            sfree(ic)
+            sc_skip()
+            mut done: i64 = 0
+            if sc_peek() != 41 {
+                from = place_name()
+                if from != "" {
+                    owner_of(from)
+                    row = OWN_ROW
+                    root = OWN_ROOT
+                    if ptr_to_int(row) != 0 {
+                        if sym_islease(row_code(row)) == 1 {
+                            st = effective_state(root, sym_state(row_code(row)))
+                            if st >= 2 {
+                                ck_error(cat3("aegis_uaf: lease '", from, "' borrowed after retirement"))
+                            } else {
+                                if st == 1 {
+                                    ck_error(cat3("aegis_uaf: lease '", from, "' may be retired on this path"))
+                                } else {
+                                    scope_put(scopes_back(), sym_new(nm, sym_pack(st, 1, 1, 0), root))
+                                    set_erase(WEAK, nm)
+                                }
+                            }
+                            done = 1
+                        }
+                    }
+                }
+                sfree(from)
+            }
+            sc_skip_rest()
+            if done == 1 {
+                expect_close()
+                sfree(callee)
+                sfree(nm)
+                return
+            }
+        }
+    }
+    sfree(callee)
+    declare_ck(nm, 0, 0)
+    POS = init_pos
+    check_expr()
+    POS = init_pos
+    declare_aggregate(nm)
+    expect_close()
+    sfree(nm)
+    return
+}
+fn check_assign() -> void {
+    nm = sc_word()
+    if IN_THEN == 1 {
+        set_erase(THEN_REINIT, nm)
+        set_add(THEN_INV, nm)
+    } else {
+        if IN_ELSE == 1 {
+            set_erase(ELSE_REINIT, nm)
+            set_add(ELSE_INV, nm)
+        }
+    }
+    rhs_pos = POS
+    callee = peek_call_name()
+    mut handled: i64 = 0
+    if callee == "flint_aegis_borrow" {
+        POS = rhs_pos
+        sc_enter()
+        ic = sc_word()
+        sfree(ic)
+        sc_skip()
+        if sc_peek() != 41 {
+            from = place_name()
+            if from != "" {
+                owner_of(from)
+                row = OWN_ROW
+                root = OWN_ROOT
+                if ptr_to_int(row) != 0 {
+                    if sym_islease(row_code(row)) == 1 {
+                        st = effective_state(root, sym_state(row_code(row)))
+                        if st >= 2 {
+                            ck_error(cat3("aegis_uaf: lease '", from, "' borrowed after retirement"))
+                            handled = 1
+                        } else {
+                            if st == 1 {
+                                ck_error(cat3("aegis_uaf: lease '", from, "' may be retired on this path"))
+                                handled = 1
+                            } else {
+                                if IN_THEN == 1 || IN_ELSE == 1 {
+                                    set_add(MAYBE_B, root)
+                                    if IN_THEN == 1 {
+                                        map_set(THEN_EFF, nm, st)
+                                    } else {
+                                        map_set(ELSE_EFF, nm, st)
+                                    }
+                                    mut tgt: ptr = lookup(nm)
+                                    if ptr_to_int(tgt) != 0 {
+                                        row_set_lease(tgt, 1)
+                                    } else {
+                                        declare_ck(nm, 1, 0)
+                                    }
+                                } else {
+                                    mut tgt: ptr = lookup(nm)
+                                    if ptr_to_int(tgt) == 0 {
+                                        declare_ck(nm, 1, 0)
+                                        tgt = lookup(nm)
+                                    }
+                                    row_set_lease(tgt, 1)
+                                    row_set_state(tgt, st)
+                                    row_set_borrow(tgt, 1)
+                                    row_set_alias(tgt, root)
+                                }
+                                handled = 1
+                            }
+                        }
+                    }
+                }
+            }
+            sfree(from)
+        }
+        sc_skip_rest()
+    }
+    sfree(callee)
+    if handled == 1 {
+        expect_close()
+        sfree(nm)
+        return
+    }
+    erased = erase_aggregate(nm)
+    POS = rhs_pos
+    check_expr()
+    POS = rhs_pos
+    newprojs = declare_aggregate(nm)
+    after_agg = POS
+    if IN_THEN == 1 || IN_ELSE == 1 {
+        mut eff: ptr = THEN_EFF
+        if IN_ELSE == 1 {
+            eff = ELSE_EFF
+        }
+        mut i: i64 = 0
+        while i < vecp_len(erased) {
+            map_set(eff, vecp_get(erased, i), 3)
+            i = i + 1
+        }
+        mut j: i64 = 0
+        while j < vecp_len(newprojs) {
+            map_set(eff, vecp_get(newprojs, j), 0)
+            j = j + 1
+        }
+    }
+    POS = rhs_pos
+    if peek_is_producer() == 1 {
+        if IN_THEN == 1 || IN_ELSE == 1 {
+            mut tgt: ptr = lookup(nm)
+            if ptr_to_int(tgt) == 0 {
+                declare_ck(nm, 1, 0)
+                tgt = lookup_local(nm)
+            }
+            if ptr_to_int(tgt) != 0 {
+                row_set_lease(tgt, 1)
+            }
+            if IN_THEN == 1 {
+                map_set(THEN_EFF, nm, 0)
+                set_add(THEN_REINIT, nm)
+                set_erase(THEN_INV, nm)
+            } else {
+                map_set(ELSE_EFF, nm, 0)
+                set_add(ELSE_REINIT, nm)
+                set_erase(ELSE_INV, nm)
+            }
+        } else {
+            mut tgt: ptr = lookup(nm)
+            if ptr_to_int(tgt) != 0 {
+                row_set_lease(tgt, 1)
+                row_set_state(tgt, 0)
+                row_set_borrow(tgt, 0)
+                row_set_alias(tgt, "")
+            } else {
+                declare_ck(nm, 1, 0)
+            }
+        }
+    }
+    POS = after_agg
+    expect_close()
+    sfree(nm)
+    return
+}
+fn check_generic_children() -> void {
+    mut go: i64 = 1
+    while go == 1 {
+        sc_skip()
+        if sc_peek() == 41 {
+            POS = POS + 1
+            go = 0
+        } else {
+            if sc_peek() == -1 {
+                go = 0
+            } else {
+                if sc_peek() == 40 {
+                    check_expr()
+                } else {
+                    w = sc_word()
+                    sfree(w)
+                }
+            }
+        }
+    }
+    return
+}
+fn check_expr() -> void {
+    sc_skip()
+    if sc_peek() != 40 {
+        w = sc_word()
+        sfree(w)
+        return
+    }
+    tag = sc_enter()
+    if tag == "call" {
+        callee = sc_word()
+        check_call(callee)
+        sfree(callee)
+        sfree(tag)
+        return
+    }
+    if tag == "decl" {
+        check_decl()
+        sfree(tag)
+        return
+    }
+    if tag == "assign" {
+        check_assign()
+        sfree(tag)
+        return
+    }
+    if tag == "block" {
+        check_generic_children()
+        sfree(tag)
+        return
+    }
+    if tag == "if" {
+        check_expr()
+        check_expr()
+        sc_skip()
+        if sc_peek() != 41 {
+            check_expr()
+        }
+        expect_close()
+        sfree(tag)
+        return
+    }
+    if tag == "while" {
+        check_expr()
+        check_expr()
+        expect_close()
+        sfree(tag)
+        return
+    }
+    if tag == "for" || tag == "parallel-for" {
+        v2 = sc_word()
+        sfree(v2)
+        check_expr()
+        check_expr()
+        expect_close()
+        sfree(tag)
+        return
+    }
+    if tag == "match" {
+        check_expr()
+        sc_skip()
+        if sc_peek() == 40 {
+            sc_enter()
+            mut go: i64 = 1
+            while go == 1 {
+                sc_skip()
+                if sc_peek() == 41 || sc_peek() == -1 {
+                    POS = POS + 1
+                    go = 0
+                } else {
+                    POS = POS + 1
+                    sc_skip_node()
+                    check_expr()
+                    expect_close()
+                }
+            }
+        }
+        expect_close()
+        sfree(tag)
+        return
+    }
+    if tag == "return" {
+        sc_skip()
+        if sc_peek() != 41 {
+            check_expr()
+        }
+        expect_close()
+        sfree(tag)
+        return
+    }
+    if tag == "str" {
+        if sc_str_tail() == 0 {
+            sc_skip_rest()
+        }
+        sfree(tag)
+        return
+    }
+    sfree(tag)
+    check_generic_children()
+    return
+}
+
+# ---- checker: statements ----
+fn base_part(name: str) -> str {
+    mut cut: i64 = str_length(name)
+    mut i: i64 = 0
+    while i < str_length(name) {
+        c = name[i]!
+        if c == 46 || c == 91 {
+            cut = i
+            i = str_length(name)
+        } else {
+            i = i + 1
+        }
+    }
+    str_substring(name, 0, cut)
+}
+fn check_stmt_if() -> void {
+    check_expr()
+    entry_scopes = scopes_copy(SCOPES)
+    pt = IN_THEN
+    pe = IN_ELSE
+    frame_push()
+    BR_TERM = 0
+    BR_RET = 0
+    IN_THEN = 1
+    IN_ELSE = 0
+    check_stmt()
+    then_term = BR_TERM
+    then_ret = BR_RET
+    BR_TERM = 0
+    BR_RET = 0
+    IN_THEN = 0
+    IN_ELSE = 1
+    mut else_term: i64 = 0
+    mut else_ret: i64 = 0
+    sc_skip()
+    if sc_peek() != 41 {
+        check_stmt()
+        else_term = BR_TERM
+        else_ret = BR_RET
+    }
+    IN_THEN = pt
+    IN_ELSE = pe
+    joined = map_new()
+    if then_ret == 0 {
+        ks = mkeys(THEN_EFF)
+        mut i: i64 = 0
+        while i < vecp_len(ks) {
+            set_add(joined, vecp_get(ks, i))
+            i = i + 1
+        }
+    }
+    if else_ret == 0 {
+        ks2 = mkeys(ELSE_EFF)
+        mut i2: i64 = 0
+        while i2 < vecp_len(ks2) {
+            set_add(joined, vecp_get(ks2, i2))
+            i2 = i2 + 1
+        }
+    }
+    joined_states = map_new()
+    restore_proj = map_new()
+    definite = map_new()
+    jkeys_src = joined
+    jkeys = mkeys(jkeys_src)
+    mut ji: i64 = 0
+    while ji < vecp_len(jkeys) {
+        nm = vecp_get(jkeys, ji)
+        mut base: i64 = 0
+        mut found: i64 = 0
+        sym = lookup(nm)
+        if ptr_to_int(sym) != 0 {
+            if sym_islease(row_code(sym)) == 1 {
+                base = enclosing_state(nm, sym_state(row_code(sym)))
+                found = 1
+            }
+        }
+        if found == 0 {
+            mut si: i64 = vecp_len(entry_scopes) - 1
+            while si >= 0 {
+                if found == 0 {
+                    erow = scope_find(vecp_get(entry_scopes, si), nm)
+                    if ptr_to_int(erow) != 0 {
+                        if sym_islease(row_code(erow)) == 1 {
+                            base = sym_state(row_code(erow))
+                            found = 1
+                            set_add(restore_proj, nm)
+                        }
+                    }
+                }
+                si = si - 1
+            }
+        }
+        if found == 1 {
+            mut a: i64 = base
+            mut b: i64 = base
+            if then_ret == 0 {
+                if map_has(THEN_EFF, nm) == 1 {
+                    a = map_get(THEN_EFF, nm)
+                }
+            }
+            if else_ret == 0 {
+                if map_has(ELSE_EFF, nm) == 1 {
+                    b = map_get(ELSE_EFF, nm)
+                }
+            }
+            map_set(joined_states, nm, merge_states(a, b))
+            if then_ret == 0 {
+                if else_ret == 0 {
+                    if set_has(THEN_REINIT, nm) == 1 {
+                        if set_has(ELSE_REINIT, nm) == 1 {
+                            set_add(definite, nm)
+                        }
+                    }
+                }
+            }
+        }
+        ji = ji + 1
+    }
+    local_then_inv = THEN_INV
+    local_else_inv = ELSE_INV
+    frame_pop()
+    if then_ret == 0 {
+        ks3 = mkeys(local_then_inv)
+        mut i3: i64 = 0
+        while i3 < vecp_len(ks3) {
+            set_erase(THEN_REINIT, vecp_get(ks3, i3))
+            i3 = i3 + 1
+        }
+    }
+    if else_ret == 0 {
+        ks4 = mkeys(local_else_inv)
+        mut i4: i64 = 0
+        while i4 < vecp_len(ks4) {
+            set_erase(ELSE_REINIT, vecp_get(ks4, i4))
+            i4 = i4 + 1
+        }
+    }
+    if pt == 1 || pe == 1 {
+        mut eff: ptr = THEN_EFF
+        mut reff: ptr = THEN_REINIT
+        if pe == 1 {
+            eff = ELSE_EFF
+            reff = ELSE_REINIT
+        }
+        ks5 = mkeys(joined_states)
+        mut i5: i64 = 0
+        while i5 < vecp_len(ks5) {
+            k5 = vecp_get(ks5, i5)
+            map_set(eff, k5, map_get(joined_states, k5))
+            i5 = i5 + 1
+        }
+        ks6 = mkeys(definite)
+        mut i6: i64 = 0
+        while i6 < vecp_len(ks6) {
+            set_add(reff, vecp_get(ks6, i6))
+            i6 = i6 + 1
+        }
+    } else {
+        ks7 = mkeys(joined_states)
+        mut i7: i64 = 0
+        while i7 < vecp_len(ks7) {
+            nm = vecp_get(ks7, i7)
+            js = map_get(joined_states, nm)
+            sym = lookup(nm)
+            mut committed: i64 = 0
+            if ptr_to_int(sym) != 0 {
+                if sym_islease(row_code(sym)) == 1 {
+                    row_set_state(sym, js)
+                    if set_has(definite, nm) == 1 {
+                        row_set_alias(sym, "")
+                        row_set_borrow(sym, 0)
+                    }
+                    committed = 1
+                }
+            }
+            if committed == 0 {
+                if set_has(restore_proj, nm) == 1 {
+                    mut si: i64 = vecp_len(entry_scopes) - 1
+                    mut placed: i64 = 0
+                    while si >= 0 {
+                        if placed == 0 {
+                            erow = scope_find(vecp_get(entry_scopes, si), nm)
+                            if ptr_to_int(erow) != 0 {
+                                if sym_islease(row_code(erow)) == 1 {
+                                    if si >= vecp_len(SCOPES) {
+                                        placed = 1
+                                    } else {
+                                        ns = sym_copy(erow)
+                                        row_set_state(ns, js)
+                                        scope_put(vecp_get(SCOPES, si), ns)
+                                        bp = base_part(nm)
+                                        set_add(CONTAINERS, bp)
+                                        sfree(bp)
+                                        placed = 1
+                                    }
+                                }
+                            }
+                        }
+                        si = si - 1
+                    }
+                }
+            }
+            i7 = i7 + 1
+        }
+    }
+    BR_RET = 0
+    BR_TERM = 0
+    if then_ret == 1 {
+        if else_ret == 1 {
+            BR_RET = 1
+        }
+    }
+    if then_term == 1 {
+        if else_term == 1 {
+            BR_TERM = 1
+        }
+    }
+    expect_close()
+    return
+}
+fn check_stmt_while() -> void {
+    check_expr()
+    saved_term = BR_TERM
+    saved_ret = BR_RET
+    entry_scopes = scopes_copy(SCOPES)
+    entry_then = map_copy(THEN_EFF)
+    entry_else = map_copy(ELSE_EFF)
+    entry_then_re = map_copy(THEN_REINIT)
+    entry_else_re = map_copy(ELSE_REINIT)
+    entry_then_inv = map_copy(THEN_INV)
+    entry_else_inv = map_copy(ELSE_INV)
+    mut before = scopes_copy(SCOPES)
+    mut before_then = map_copy(THEN_EFF)
+    mut before_else = map_copy(ELSE_EFF)
+    sc_skip()
+    body_pos = POS
+    mut body_scopes = vecp_new()
+    mut iter: i64 = 0
+    mut stable: i64 = 0
+    while iter < 8 {
+        if stable == 0 {
+            BR_TERM = 0
+            BR_RET = 0
+            pop_mark = vecp_len(POPPED)
+            enter_scope()
+            POS = body_pos
+            check_stmt()
+            body_scopes = vecp_new()
+            mut pi: i64 = pop_mark
+            while pi < vecp_len(POPPED) {
+                vecp_push(body_scopes, vecp_get(POPPED, pi))
+                pi = pi + 1
+            }
+            mut ci: i64 = 0
+            while ci < vecp_len(SCOPES) {
+                vecp_push(body_scopes, vecp_get(SCOPES, ci))
+                ci = ci + 1
+            }
+            exit_scope()
+            stable = 1
+            if vecp_len(before) != vecp_len(SCOPES) {
+                stable = 0
+            }
+            if maps_equal(THEN_EFF, before_then) == 0 {
+                stable = 0
+            }
+            if maps_equal(ELSE_EFF, before_else) == 0 {
+                stable = 0
+            }
+            if stable == 1 {
+                mut si: i64 = 0
+                while si < vecp_len(before) {
+                    if stable == 1 {
+                        bs = vecp_get(before, si)
+                        cs = vecp_get(SCOPES, si)
+                        mut i: i64 = 0
+                        while i < vecp_len(bs) {
+                            if stable == 1 {
+                                brow = vecp_get(bs, i)
+                                crow = scope_find(cs, row_name(brow))
+                                if ptr_to_int(crow) == 0 {
+                                    stable = 0
+                                } else {
+                                    if sym_state(row_code(crow)) != sym_state(row_code(brow)) {
+                                        stable = 0
+                                    }
+                                }
+                            }
+                            i = i + 1
+                        }
+                    }
+                    si = si + 1
+                }
+            }
+            if stable == 0 {
+                before = scopes_copy(SCOPES)
+                before_then = map_copy(THEN_EFF)
+                before_else = map_copy(ELSE_EFF)
+            }
+        }
+        iter = iter + 1
+    }
+    keep_then = map_new()
+    ks = mkeys(entry_then_re)
+    mut i: i64 = 0
+    while i < vecp_len(ks) {
+        k = vecp_get(ks, i)
+        if set_has(THEN_REINIT, k) == 1 {
+            set_add(keep_then, k)
+        }
+        i = i + 1
+    }
+    THEN_REINIT = keep_then
+    keep_else = map_new()
+    ks2 = mkeys(entry_else_re)
+    mut i2: i64 = 0
+    while i2 < vecp_len(ks2) {
+        k2 = vecp_get(ks2, i2)
+        if set_has(ELSE_REINIT, k2) == 1 {
+            set_add(keep_else, k2)
+        }
+        i2 = i2 + 1
+    }
+    ELSE_REINIT = keep_else
+    THEN_INV = entry_then_inv
+    ELSE_INV = entry_else_inv
+    loop_names = map_new()
+    mut si: i64 = 0
+    while si < vecp_len(entry_scopes) {
+        es = vecp_get(entry_scopes, si)
+        mut i3: i64 = 0
+        while i3 < vecp_len(es) {
+            erow = vecp_get(es, i3)
+            if sym_islease(row_code(erow)) == 1 {
+                set_add(loop_names, row_name(erow))
+            }
+            i3 = i3 + 1
+        }
+        si = si + 1
+    }
+    if IN_THEN == 1 {
+        ks3 = mkeys(entry_then)
+        mut i4: i64 = 0
+        while i4 < vecp_len(ks3) {
+            set_add(loop_names, vecp_get(ks3, i4))
+            i4 = i4 + 1
+        }
+        ks4 = mkeys(THEN_EFF)
+        mut i5: i64 = 0
+        while i5 < vecp_len(ks4) {
+            set_add(loop_names, vecp_get(ks4, i5))
+            i5 = i5 + 1
+        }
+    } else {
+        if IN_ELSE == 1 {
+            ks3 = mkeys(entry_else)
+            mut i4: i64 = 0
+            while i4 < vecp_len(ks3) {
+                set_add(loop_names, vecp_get(ks3, i4))
+                i4 = i4 + 1
+            }
+            ks4 = mkeys(ELSE_EFF)
+            mut i5: i64 = 0
+            while i5 < vecp_len(ks4) {
+                set_add(loop_names, vecp_get(ks4, i5))
+                i5 = i5 + 1
+            }
+        }
+    }
+    ln_keys = mkeys(loop_names)
+    mut li: i64 = 0
+    while li < vecp_len(ln_keys) {
+        nm = vecp_get(ln_keys, li)
+        mut found_entry: i64 = 0
+        mut entry_state: i64 = 0
+        if IN_THEN == 1 {
+            if map_has(entry_then, nm) == 1 {
+                entry_state = map_get(entry_then, nm)
+                found_entry = 1
+            }
+        } else {
+            if IN_ELSE == 1 {
+                if map_has(entry_else, nm) == 1 {
+                    entry_state = map_get(entry_else, nm)
+                    found_entry = 1
+                }
+            }
+        }
+        if found_entry == 0 {
+            mut si2: i64 = vecp_len(entry_scopes) - 1
+            while si2 >= 0 {
+                if found_entry == 0 {
+                    erow2 = scope_find(vecp_get(entry_scopes, si2), nm)
+                    if ptr_to_int(erow2) != 0 {
+                        if sym_islease(row_code(erow2)) == 1 {
+                            entry_state = sym_state(row_code(erow2))
+                            found_entry = 1
+                        }
+                    }
+                }
+                si2 = si2 - 1
+            }
+        }
+        sym = lookup(nm)
+        if ptr_to_int(sym) == 0 {
+            mut esi: i64 = -1
+            mut si3: i64 = vecp_len(entry_scopes) - 1
+            while si3 >= 0 {
+                if esi < 0 {
+                    if scope_find_idx(vecp_get(entry_scopes, si3), nm) >= 0 {
+                        esi = si3
+                    }
+                }
+                si3 = si3 - 1
+            }
+            if esi >= 0 {
+                if esi < vecp_len(SCOPES) {
+                    esrow = scope_find(vecp_get(entry_scopes, esi), nm)
+                    if ptr_to_int(esrow) != 0 {
+                        if sym_islease(row_code(esrow)) == 1 {
+                            if found_entry == 0 {
+                                entry_state = sym_state(row_code(esrow))
+                            }
+                            mut body_state: i64 = 1
+                            mut found_body: i64 = 0
+                            if IN_THEN == 1 {
+                                if map_has(THEN_EFF, nm) == 1 {
+                                    body_state = map_get(THEN_EFF, nm)
+                                    found_body = 1
+                                }
+                            } else {
+                                if IN_ELSE == 1 {
+                                    if map_has(ELSE_EFF, nm) == 1 {
+                                        body_state = map_get(ELSE_EFF, nm)
+                                        found_body = 1
+                                    }
+                                }
+                            }
+                            if found_body == 0 {
+                                mut bi: i64 = vecp_len(body_scopes) - 1
+                                while bi >= 0 {
+                                    if found_body == 0 {
+                                        brow2 = scope_find(vecp_get(body_scopes, bi), nm)
+                                        if ptr_to_int(brow2) != 0 {
+                                            if sym_islease(row_code(brow2)) == 1 {
+                                                body_state = sym_state(row_code(brow2))
+                                                found_body = 1
+                                            }
+                                        }
+                                    }
+                                    bi = bi - 1
+                                }
+                            }
+                            joined = merge_states(entry_state, body_state)
+                            bp = base_part(nm)
+                            mut pdepth: i64 = 0
+                            if IN_THEN == 1 || IN_ELSE == 1 {
+                                if vecp_len(FRAMES) > 0 {
+                                    pdepth = cur_frame_depth()
+                                }
+                            }
+                            mut local: i64 = 1
+                            if IN_THEN == 1 || IN_ELSE == 1 {
+                                if esi < pdepth {
+                                    local = 0
+                                }
+                            }
+                            if local == 1 {
+                                ns = sym_copy(esrow)
+                                row_set_state(ns, joined)
+                                scope_put(vecp_get(SCOPES, esi), ns)
+                                set_add(CONTAINERS, bp)
+                            }
+                            sfree(bp)
+                            if IN_THEN == 1 {
+                                map_set(THEN_EFF, nm, joined)
+                            } else {
+                                if IN_ELSE == 1 {
+                                    map_set(ELSE_EFF, nm, joined)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if sym_islease(row_code(sym)) == 1 {
+                if found_entry == 0 {
+                    entry_state = sym_state(row_code(sym))
+                }
+                mut body_state2: i64 = sym_state(row_code(sym))
+                if IN_THEN == 1 {
+                    if map_has(THEN_EFF, nm) == 1 {
+                        body_state2 = map_get(THEN_EFF, nm)
+                    }
+                } else {
+                    if IN_ELSE == 1 {
+                        if map_has(ELSE_EFF, nm) == 1 {
+                            body_state2 = map_get(ELSE_EFF, nm)
+                        }
+                    }
+                }
+                joined2 = merge_states(entry_state, body_state2)
+                if IN_THEN == 1 {
+                    map_set(THEN_EFF, nm, joined2)
+                } else {
+                    if IN_ELSE == 1 {
+                        map_set(ELSE_EFF, nm, joined2)
+                    } else {
+                        row_set_state(sym, joined2)
+                    }
+                }
+            }
+        }
+        li = li + 1
+    }
+    BR_TERM = saved_term
+    BR_RET = saved_ret
+    expect_close()
+    return
+}
+fn check_stmt() -> void {
+    sc_skip()
+    if sc_peek() != 40 {
+        w = sc_word()
+        sfree(w)
+        return
+    }
+    tag = sc_peek_tag()
+    if tag == "block" {
+        sc_enter()
+        sfree(tag)
+        enter_scope()
+        mut go: i64 = 1
+        while go == 1 {
+            sc_skip()
+            if sc_peek() == 41 || sc_peek() == -1 {
+                POS = POS + 1
+                go = 0
+            } else {
+                if BR_TERM == 1 {
+                    sc_skip_node()
+                } else {
+                    check_stmt()
+                }
+            }
+        }
+        exit_scope()
+        return
+    }
+    if tag == "if" {
+        sc_enter()
+        sfree(tag)
+        check_stmt_if()
+        return
+    }
+    if tag == "while" {
+        sc_enter()
+        sfree(tag)
+        check_stmt_while()
+        return
+    }
+    if tag == "return" {
+        sc_enter()
+        sfree(tag)
+        sc_skip()
+        if sc_peek() != 41 {
+            check_expr()
+        }
+        expect_close()
+        BR_TERM = 1
+        BR_RET = 1
+        return
+    }
+    if tag == "break" || tag == "continue" {
+        sc_enter()
+        sfree(tag)
+        sc_skip_rest()
+        BR_TERM = 1
+        return
+    }
+    sfree(tag)
+    check_expr()
+    return
+}
+
+# ---- program load + summaries + check driver ----
+FN_NAMES = vecp_new()
+FN_PARAMS = vecp_new()
+FN_B0 = vec_new()
+FN_B1 = vec_new()
+
+fn load_program() -> i64 {
+    sc_skip()
+    if sc_peek() != 40 {
+        return 0
+    }
+    tag = sc_enter()
+    mut ok: i64 = 0
+    if tag == "prog" {
+        ok = 1
+    }
+    sfree(tag)
+    if ok == 0 {
+        return 0
+    }
+    mut go: i64 = 1
+    while go == 1 {
+        sc_skip()
+        if sc_peek() == 41 || sc_peek() == -1 {
+            POS = POS + 1
+            go = 0
+        } else {
+            if sc_peek_tag() == "fn" {
+                sc_enter()
+                fname = sc_word()
+                sc_skip_node()
+                pvec = vecp_new()
+                sc_skip()
+                POS = POS + 1
+                mut go2: i64 = 1
+                while go2 == 1 {
+                    sc_skip()
+                    if sc_peek() == 41 || sc_peek() == -1 {
+                        POS = POS + 1
+                        go2 = 0
+                    } else {
+                        POS = POS + 1
+                        sc_skip()
+                        pname = sc_word()
+                        vecp_push(pvec, pname)
+                        sc_skip_rest()
+                    }
+                }
+                sc_skip()
+                retw = sc_word()
+                sfree(retw)
+                sc_skip()
+                b0 = POS
+                sc_skip_node()
+                b1 = POS
+                sc_skip()
+                if sc_peek() == 41 {
+                    POS = POS + 1
+                }
+                vecp_push(FN_NAMES, fname)
+                vecp_push(FN_PARAMS, pvec)
+                vec_push(FN_B0, b0)
+                vec_push(FN_B1, b1)
+            } else {
+                sc_skip_node()
+            }
+        }
+    }
+    1
+}
+fn scan_fn(fi: i64) -> i64 {
+    SCAN_PIDX = map_new()
+    SCAN_ALIAS = map_new()
+    SCAN_LOCALS = map_new()
+    SCAN_F = 0
+    SCAN_M = 0
+    SCAN_B = 0
+    SCAN_U = 0
+    SCAN_RET = 0
+    params = vecp_get(FN_PARAMS, fi)
+    mut i: i64 = 0
+    while i < vecp_len(params) {
+        map_set(SCAN_PIDX, vecp_get(params, i), i)
+        i = i + 1
+    }
+    POS = vec_get(FN_B0, fi)
+    scan_expr()
+    sum_pack(SCAN_F, SCAN_M, SCAN_B, SCAN_U, SCAN_RET)
+}
+fn check_fn(fi: i64) -> i64 {
+    THEN_EFF = map_new()
+    ELSE_EFF = map_new()
+    THEN_REINIT = map_new()
+    ELSE_REINIT = map_new()
+    THEN_INV = map_new()
+    ELSE_INV = map_new()
+    FRAMES = vecp_new()
+    FRAME_META = vec_new()
+    WEAK = map_new()
+    CONTAINERS = map_new()
+    MAYBE_B = map_new()
+    IN_THEN = 0
+    IN_ELSE = 0
+    BR_TERM = 0
+    BR_RET = 0
+    HADERR = 0
+    ERRMSG = ""
+    FNAME = vecp_get(FN_NAMES, fi)
+    SCOPES = vecp_new()
+    POPPED = vecp_new()
+    enter_scope()
+    params = vecp_get(FN_PARAMS, fi)
+    mut i: i64 = 0
+    while i < vecp_len(params) {
+        declare_ck(vecp_get(params, i), 1, 1)
+        i = i + 1
+    }
+    POS = vec_get(FN_B0, fi)
+    check_stmt()
+    exit_scope()
+    HADERR
+}
+fn main() -> i64 {
+    path = get_arg(1)
+    if path == "" {
+        print("usage: aegis_check <prog.sexp>")
+        return 2
+    }
+    SRC = read_file(path)
+    if err_occurred() == 1 {
+        print("aegis-check: cannot read input")
+        return 2
+    }
+    POS = 0
+    STEP_MAX = SRC.len() * 40 + 100000
+    if load_program() == 0 {
+        print("aegis-check: malformed sexp (expected (prog ...))")
+        return 2
+    }
+    nfns = vecp_len(FN_NAMES)
+    mut fi: i64 = 0
+    while fi < nfns {
+        map_set(SUMS, vecp_get(FN_NAMES, fi), 0)
+        fi = fi + 1
+    }
+    mut changed: i64 = 1
+    mut round: i64 = 0
+    while changed == 1 {
+        if round > nfns + 2 {
+            changed = 0
+        } else {
+            changed = 0
+            round = round + 1
+            mut fi2: i64 = 0
+            while fi2 < nfns {
+                packed = scan_fn(fi2)
+                nm = vecp_get(FN_NAMES, fi2)
+                if map_get(SUMS, nm) != packed {
+                    map_set(SUMS, nm, packed)
+                    changed = 1
+                }
+                fi2 = fi2 + 1
+            }
+        }
+    }
+    mut fi3: i64 = 0
+    while fi3 < nfns {
+        if check_fn(fi3) == 1 {
+            sb = sb_new()
+            sb_append(sb, "aegis error in '")
+            sb_append(sb, FNAME)
+            sb_append(sb, "': ")
+            sb_append(sb, ERRMSG)
+            out = sb_build(sb)
+            sb_free(sb)
+            print(out)
+            sfree(out)
+            return 1
+        }
+        fi3 = fi3 + 1
+    }
+    if EOF_HITS > 0 {
+        print("aegis-check: WARNING input ended early (truncated or desynced sexp)")
+        return 2
+    }
+    sb2 = sb_new()
+    sb_append(sb2, "aegis-check: OK (")
+    sb_append_i64(sb2, nfns)
+    sb_append(sb2, " functions)")
+    out2 = sb_build(sb2)
+    sb_free(sb2)
+    print(out2)
+    sfree(out2)
+    0
+}
+

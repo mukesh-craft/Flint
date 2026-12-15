@@ -3,7 +3,7 @@
 fn main() {
     mut i: i64 = 0
     while i < 5 {
-        let s = flint_i64_to_string(i)
+        let s = i64_to_string(i)
         print(s)
         i = i + 1
     }

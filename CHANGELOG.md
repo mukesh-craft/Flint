@@ -4,6 +4,65 @@ All notable changes to Flint are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0/).
 
+## [Unreleased]
+
+### Added
+- **SAFE-8 / D5 closure: the self-host pipeline now has aggregate equality
+  and named function values.** Stage2 parses `fn(T,...) -> R` into the
+  space-free atom `F@N@T0;...;R`; stage3 lowers recursive struct equality,
+  array element equality, and enum equality by tag + only the matching
+  variant's payload, and supports a named function as a local, parameter,
+  argument, typed binding, global, or return value. New differential
+  fixtures are `tests/differential/t_agg_eq.fl` and
+  `tests/differential/t_named_fn_value.fl`; the manual fixtures
+  `t_fn_return_type.fl` and `t_named_fn_escape.fl` cover the return-boundary
+  cases. The differential gate is 16/16 and the full v1 gate is 45/45.
+- **Termux editor support without an editor extension.** `tools/flint_highlight.py`
+  is a dependency-free ANSI highlighter for `*.fl` files and stdin, with
+  `--line-numbers` and `--no-color`; `editors/nano/flint.nanorc` adds native
+  GNU nano highlighting (installed by `tools/install_termux_syntax.sh` into
+  `$PREFIX/share/nano`, which nano includes by default); `editors/vim/` adds a
+  Vim/Neovim syntax file plus filetype detection; `editors/neovim/flint.lua`
+  wires the existing Rust `flint-lsp` into Neovim's built-in LSP client.
+  `tests/test_highlight.sh`
+  checks the ANSI classes, plain passthrough, stdin, line numbers, missing-file
+  handling, and that both the Vim and Python keyword tables still match the
+  compiler lexer exactly.
+
+### Changed
+- **The build now treats warnings as errors.** `build.sh` adds `-Werror` to
+  both the C++ compiler flags and the runtime C flags. A clean rebuild of the
+  compiler, driver, profiler, and every runtime object is warning-free; a new
+  warning now fails the build instead of scrolling past.
+
+### Fixed
+- **The pipeline's fn-type and aggregate lowering no longer collide with
+  signature-file state.** Synthetic `fn(...)` signatures use a separate
+  `EFSCODE` table, so scanning a parameter cannot shift the enclosing
+  function's `EFNPB` base; the fixpoint printer decodes `F@...` atoms back
+  to surface `fn(...)`; the emitter now compiles with zero `W0001` warnings.
+  Emitter diagnostics `E0320`–`E0326` are catalogued in `docs/errors.md`
+  and `docs/error-codes-pipeline.csv`.
+- **The self-host emitter now builds under the strict move checker.** Two
+  latent use-after-move errors in `stage3/emitter.fl` (`e_match` reused `pb`
+  after copying it into `fol`; `e_call_template_ex` reused `name` after
+  assigning it to `mangled`) are now explicit copies. This unblocks Phase A
+  and restores the differential, signatures, driver, and explicit-targs gates.
+- **`flint-lsp` builtin completion was stale.** The generated table missed 10
+  runtime builtins (`flint_bytes_*`, `flint_str_capitalize`, `flint_str_contains`,
+  `flint_str_count`, `flint_str_is_empty`) while listing none that the compiler
+  had removed. Regenerated `lsp/src/builtins.rs` from `src/main.cpp`; the
+  `tests/test_lsp.sh` drift gate now reports 603 registered = 603 listed, and
+  all 6 LSP gate checks pass (21 unit tests + 34 protocol checks, now both run by the gate).
+- **The LSP now proves it forwards the compiler's diagnostics.** The protocol
+  gate checks the published code and message against `flintc --error-format
+  json`, so the editor cannot drift into a re-worded or re-coded diagnostic.
+- **Environment-dependent gates skip honestly.** Missing `stage3/*.ll`
+  de-risk goldens are skipped while the emitted IR is still assembled,
+  verified, linked, and run; the stdlib tensor gate derives its BLAS
+  availability expectation instead of hardcoding `1`. The fast v1 gate is
+  36/36 and all nine slow gates pass individually.
+
 ## [0.0.23] — 2026-10-27
 
 ### Changed

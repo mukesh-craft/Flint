@@ -33,12 +33,12 @@ fn main() -> i64 {
     print(c)
     print(d)
     // Stage 0: index assignment desugars to the checked array store
-    a = flint_array_alloc(4)
+    a = array_alloc(4)
     a[0] = 40
     a[3] = a[0] + 2
-    print(flint_array_get(a, 0))
-    print(flint_array_get(a, 3))
-    flint_array_free(a)
+    print(array_get(a, 0))
+    print(array_get(a, 3))
+    array_free(a)
     // B6: `parallel for` was removed (no captures, no result channel).
     // Same prints through a plain for: 100..104.
     for i in range(5) {

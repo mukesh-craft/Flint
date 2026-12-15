@@ -16,20 +16,20 @@ extern "C" {
     fn mse_loss_grad(p: str, t: str) -> str
     fn flt_print_tensor(t: str, max: i64)
     fn flt_print_shape(t: str)
-    fn flint_time_ns() -> i64
+    fn time_ns() -> i64
 }
 
 fn bench_matmul() -> i64 {
-    flint_print("=== Matrix Multiply Benchmark ===\n")
-    sizes = flint_array_alloc(3)
-    sd = flint_array_data(sizes)
-    flint_array_write_i64(sd, 0, 100)
-    flint_array_write_i64(sd, 1, 200)
-    flint_array_write_i64(sd, 2, 500)
+    print("=== Matrix Multiply Benchmark ===\n")
+    sizes = array_alloc(3)
+    sd = array_data(sizes)
+    array_write_i64(sd, 0, 100)
+    array_write_i64(sd, 1, 200)
+    array_write_i64(sd, 2, 500)
 
     mut si: i64 = 0
     while si < 3 {
-        N: i64 = flint_array_read_i64(sd, si)
+        N: i64 = array_read_i64(sd, si)
         a: str = flt_create_2d(N, N)
         b: str = flt_create_2d(N, N)
         flt_randn(a); flt_randn(b)
@@ -38,29 +38,29 @@ fn bench_matmul() -> i64 {
         mut w: i64 = 0
         while w < 3 { c: str = flt_matmul(a, b); flt_destroy(c); w = w + 1 }
 
-        t0: i64 = flint_time_ns()
+        t0: i64 = time_ns()
         mut iter: i64 = 0
         while iter < 10 {
             c: str = flt_matmul(a, b)
             flt_destroy(c)
             iter = iter + 1
         }
-        t1: i64 = flint_time_ns()
+        t1: i64 = time_ns()
         avg: f64 = (t1 - t0) / 1000000000.0 / 10.0
-        flint_print("  size "); flint_println_i64(N)
-        flint_print("  avg s = ")
-        flint_println_f64(avg)
+        print("  size "); println_i64(N)
+        print("  avg s = ")
+        println_f64(avg)
 
         flt_destroy(a); flt_destroy(b)
 
         si = si + 1
     }
-    flint_array_free(sizes)
+    array_free(sizes)
     return 0
 }
 
 fn bench_forward() -> i64 {
-    flint_print("\n=== Forward Pass (512->256->128->10) ===\n")
+    print("\n=== Forward Pass (512->256->128->10) ===\n")
     batch: i64 = 64
     
     
@@ -84,7 +84,7 @@ fn bench_forward() -> i64 {
         w = w + 1
     }
 
-    t0: i64 = flint_time_ns()
+    t0: i64 = time_ns()
     mut iter: i64 = 0
     while iter < 100 {
         h1 = flt_relu(flt_add_tt(flt_matmul(x, w1), b1))
@@ -93,10 +93,10 @@ fn bench_forward() -> i64 {
         flt_destroy(h1); flt_destroy(h2); flt_destroy(out)
         iter = iter + 1
     }
-    t1: i64 = flint_time_ns()
+    t1: i64 = time_ns()
     avg: f64 = (t1 - t0) / 1000000000.0 / 100.0
-    flint_print("avg forward pass = ")
-    flint_println_f64(avg)
+    print("avg forward pass = ")
+    println_f64(avg)
 
     flt_destroy(x); flt_destroy(w1); flt_destroy(b1)
     flt_destroy(w2); flt_destroy(b2); flt_destroy(w3); flt_destroy(b3)
@@ -107,7 +107,7 @@ fn bench_forward() -> i64 {
 }
 
 fn bench_training() -> i64 {
-    flint_print("\n=== Training Loop (N=1000, 500 epochs) ===\n")
+    print("\n=== Training Loop (N=1000, 500 epochs) ===\n")
     n: i64 = 1000
     x: str = flt_create_2d(n, 1)
     y: str = flt_create_2d(n, 1)
@@ -124,7 +124,7 @@ fn bench_training() -> i64 {
     flt_fill(w, 0.0); flt_fill(b, 0.0)
     pred: str = flt_create_2d(n, 1)
 
-    t0: i64 = flint_time_ns()
+    t0: i64 = time_ns()
     mut epoch: i64 = 0
     while epoch < 500 {
         mut j: i64 = 0
@@ -146,12 +146,12 @@ fn bench_training() -> i64 {
         flt_destroy(grad)
         epoch = epoch + 1
     }
-    t1: i64 = flint_time_ns()
+    t1: i64 = time_ns()
     total: f64 = (t1 - t0) / 1000000000.0
-    flint_print("total time = ")
-    flint_println_f64(total)
-    flint_print("w = "); flt_print_tensor(w, 5)
-    flint_print("b = "); flt_print_tensor(b, 5)
+    print("total time = ")
+    println_f64(total)
+    print("w = "); flt_print_tensor(w, 5)
+    print("b = "); flt_print_tensor(b, 5)
     flt_destroy(x); flt_destroy(y); flt_destroy(w)
     flt_destroy(b); flt_destroy(pred)
 

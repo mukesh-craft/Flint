@@ -44,12 +44,12 @@ next action is. It is the first thing to read and the first thing to update.
 
 | field | value |
 |---|---|
-| current phase | **Phase 2, steps 2A -> 2E** (the compiler-unification work) — 2A, 2B, 2C, 2D, and 2E are landed; **Phase 3 / P1 performance is the active work** (§4.3) |
-| last completed | 2A.0 the type audit (`b75e4c7`); 2A.1 the length fact (`42b3a04`, `2b45516`); 2A one inference engine + three bug fixes (`f0441df`); 2C the loop-range analysis (`a7c6e2b`); 2D capture-less escaping closures (`57db1a4`); 2B the safety policy (`37d9b8b`); 2E measured + specified (`66f85ae`); **2E.1 the pipeline rename** (`16adde0`); **2E.2 the monomorphizer** (`48c12d5`); **the optimizer / LSP surface review** (§4.7.1); **2E.3/2E.4 the trait form and its resolution**; **2A the type-checking phase + call facts**; **2E.5 the C++ query mode + the pipeline overlay** (`--emit-signatures`, `E0284`–`E0289`); **2D.2 escaping capturing closures** (heap promotion at return / global store / call argument, `tests/test_closure_escape.sh`); **2E.6 explicit `::<T>` call syntax** (`E0295`–`E0298`, `tests/test_explicit_targs.sh`, differential 14/14); **the secure line-input API** (`flint_input*`, 1 MiB cap + status codes, `tests/test_input.sh` 8/8); **the closed-world bounded-range analysis** (`BoundedRangeAnalysis`, `tests/test_range_facts.sh` 19/19, `fib(45)` at C speed); **the middle-end TargetMachine** (TTI, `tests/test_vectorize.sh` 3/3, `--unsafe` at C parity); **the pipeline `-O2` consumers** (driver + gates, self-hosted emitter 2.37× faster, fixed point byte-identical); **the corrected one-command CLI** (`-o` builds AND runs, `--no-run` is build-only, `tests/test_cli_run.sh` 52/52); **the scoped `bytes` type** (`tests/test_bytes.sh` 18/18); **native string methods** (`tests/test_string_methods.sh` 11/11); **Rust-style unused-variable warnings** (`W0001`/`W0002`, `tests/test_unused_warnings.sh` 20/20); **the high-level `flint` driver** (`flint run`/`flint build`, `tests/test_flint_cli.sh` 78/78); **the warning-free LLVM 21 build** (0 warnings); **38 gates** |
-| in flight | **P1 performance**: the safe `sum_array` is 1.42× C (its accumulator check still blocks vectorization); `--unsafe` is at C parity; `fib` is at parity; the `bytes` sieve is 185.8 ms vs C char 195.5 ms (same session) and is 2.74× faster than the i64 sieve. The pipeline `-O2` consumers are done; its length fact is measured redundant for the supported subset (§4.3) |
-| next action | **Work the ordered backlog in `memory.md`** ("2026-10-27 — the ordered backlog"): the global order is PERF -> SAFE -> LANG -> PORT -> TOOL -> ECO -> DOMAIN -> DOC -> LONG, and "finish the <category> update" means do that category in ID order, skip blocked rows, then continue to the next category without asking. First ready row: **PERF-1** (wrapping-operator opt-in, 1.45× on reductions, opt-in only); **PERF-2** (`split()` + hot string builtins) is the alternate if the syntax decision is unwelcome. The default safety model is unchanged either way |
+| current phase | **Phase 2, steps 2A -> 2E** landed; **user-directed SAFE track (SAFE-18 … SAFE-32) is active**. 2026-11-16 status: SAFE-18, SAFE-10, SAFE-16, and SAFE-8 (D5 target) done; **SAFE-1/19 started** (typed HIR + MIR/CFG query modes); SAFE-4/5/7/12/17/22/24/25/27/28/30 partial; SAFE-1/2/3/6/11/14/15/19/20/21/23/26/29/31/32 still blocked on codegen HIR consumption, NLL, capabilities, package security, formal verification, or external audit |
+| last completed | 2A.0 the type audit (`b75e4c7`); 2A.1 the length fact (`42b3a04`, `2b45516`); 2A one inference engine + three bug fixes (`f0441df`); 2C the loop-range analysis (`a7c6e2b`); 2D capture-less escaping closures (`57db1a4`); 2B the safety policy (`37d9b8b`); 2E measured + specified (`66f85ae`); **2E.1 the pipeline rename** (`16adde0`); **2E.2 the monomorphizer** (`48c12d5`); **the optimizer / LSP surface review** (§4.7.1); **2E.3/2E.4 the trait form and its resolution**; **2A the type-checking phase + call facts**; **2E.5 the C++ query mode + the pipeline overlay** (`--emit-signatures`, `E0284`–`E0289`); **2D.2 escaping capturing closures** (heap promotion at return / global store / call argument, `tests/test_closure_escape.sh`); **2E.6 explicit `::<T>` call syntax** (`E0295`–`E0298`, `tests/test_explicit_targs.sh`, differential 14/14); **the secure line-input API** (`flint_input*`, 1 MiB cap + status codes, `tests/test_input.sh` 8/8); **the closed-world bounded-range analysis** (`BoundedRangeAnalysis`, `tests/test_range_facts.sh` 19/19, `fib(45)` at C speed); **the middle-end TargetMachine** (TTI, `tests/test_vectorize.sh` 3/3, `--unsafe` at C parity); **the pipeline `-O2` consumers** (driver + gates, self-hosted emitter 2.37× faster, fixed point byte-identical); **the corrected one-command CLI** (`-o` builds AND runs, `--no-run` is build-only, `tests/test_cli_run.sh` 52/52); **the scoped `bytes` type** (`tests/test_bytes.sh` 18/18); **native string methods** (`tests/test_string_methods.sh` 11/11); **Rust-style unused-variable warnings** (`W0001`/`W0002`, `tests/test_unused_warnings.sh` 20/20); **the high-level `flint` driver** (`flint run`/`flint build`, `tests/test_flint_cli.sh` 78/78); **the warning-free LLVM 21 build** (0 warnings); **45 gates (36 fast + 9 slow)**; **2026-10-31 borrow/AEGIS hardening**: loop-move revival removed, branch move joins, `&mut` + reborrows + place-level field/index borrows, AEGIS nested-branch isolation, loop effects in branches, branch/return/break/continue flow, interprocedural AEGIS summaries, field/index projections, TOCTOU rejection, thread-safety checker (`E0311`) + `thread_spawn` argument check (`E0312`), quarantine ring/qset/thread-safety + strict mode, 42-bit generations, rwlock-guarded table, unchecked guard race fixed, thread-pool/spawn fixes; `test_aegis.sh` 63/63, `test_borrowck.sh` 37/37, `test_thread_spawn.sh` 4/4, `test_data_races.sh` 9/9, `test_aegis_runtime.sh` 11/11 (50k-op fuzz oracle) + ASan clean, `test_security_audit.sh` green; **2026-11-02 security/status pass**: stage3/emitter.fl use-after-move fixes, self-host A/B/C/stable green, LSP/CLI diagnostic parity, fast v1 36/36, slow gates green; **2026-11-16 SAFE-8/D5 closure**: stage2 encodes `fn(...)` types, stage3 supports named function values and recursive struct/enum equality, differential 16/16; **2026-11-16 SAFE-1/19 start**: typed HIR + MIR/CFG query modes (`--emit-hir`, `--emit-mir`), then MIR places + a structural verifier (`--verify-mir`), and one codegen path now consumes checked types (`exprFlintType`, `inferGenericArgType`, `emitDeref`); `tests/test_hir.sh` 18/18, `tests_manual/t_hir_deref.fl`; **2026-11-17 statement/control-flow HIR consumption**: function bodies emit `block`/`if`/`while` from HIR nodes with `FLINT_TRACE_HIR_EMIT` audit and HIR-vs-AST output parity; `tests/test_hir.sh` 22/22; **2026-11-17 declaration HIR consumption**: `let` and destructuring bind through HIR name/type/mutability/pattern data (init expressions still checked-AST leaves); `tests/test_hir.sh` 25/25; all 46 gates green after the change (37 fast + 9 slow re-run individually) |
+| in flight | **SAFE-1/19 started, not closed.** `--emit-hir` prints a typed HIR from `TypeChecker::expressionTypes()`; `--emit-mir` prints a typed block CFG (not SSA) with explicit `let`/`store` places, and `--verify-mir` checks unique blocks, terminators, successors and `%` name resolution. Codegen now consumes checked types in three places: `exprFlintType`, `inferGenericArgType`, and `emitDeref` (so `id(*&f64)` loads/instantiates f64). Statement/control-flow and declaration emission now consume HIR nodes (`block`/`if`/`while`/`let`/`destructure`, `tests/test_hir.sh` 25/25); still open: expression HIR emission (init/RHS/value leaves are checked-AST backed), MIR dominance/SSA typing, and NLL region inference. SAFE-8 is closed (differential 16/16). SAFE-4 and the remaining rows are still blocked; the lambda-as-a-value parser row remains partial |
+| next action | Continue SAFE-1/19: move expression emission from the AST to HIR nodes (statement/control-flow/declaration consumption is landed), then add MIR dominance/type verification and NLL region inference over the CFG. Read §4.2 before touching it. Do not mark SAFE-1/2/3/6/11/14/15/19/20/21/23/26/29/31/32 done without their missing foundations. The security entry point is `bash tests/test_security_audit.sh ./flintc` |
 | build | `bash build.sh` — ~3 min warm on this device (measured 2026-10-25); 12–15 min is the worst case under load. Poll at 60–120 s, never with a long sleep |
-| gates | `bash tests/v1_gate_check.sh ./flintc --full` — 38 gates (29 fast + 9 slow), ~30–35 min; run it detached and poll |
+| gates | `bash tests/v1_gate_check.sh ./flintc --full` — 46 gates (37 fast + 9 slow), ~30–35 min; run it detached and poll |
 | invariant | the tree must be GREEN and COMMITTED at every step; if a step cannot be finished safely, leave it documented rather than half-done |
 | do not | hand-write a vectorizer (the roadmap rejects it); use `llvm.assume` for range facts instead |
 
@@ -71,12 +71,13 @@ Measured on this device (Termux AArch64, 3.6 GB RAM, clang 21.1.8, rustc
 controls and the per-workload method); this file does not repeat it.
 Reproduce with §2.3.
 
-**The v1 battery is green: 38 gates** (measured 2026-10-27; per-gate counts
-in §2.2), and the standalone gates are green with it. The whole battery runs
-as one command (`bash tests/v1_gate_check.sh ./flintc --full`: 38/38). The
+**The v1 battery is 46 gates (37 fast + 9 slow)** (updated 2026-11-16;
+per-gate counts in §2.2). The full battery is **46/46**; missing de-risk
+goldens are skipped rather than faked.
+The whole battery runs as one command (`bash tests/v1_gate_check.sh ./flintc --full`). The
 checker's differential is 181/181 over every `.fl` in the tree, the type
 audit reports **0 contract violations and 0 drift**, the two frontends are
-compared by the differential gate (14/14), the query-mode gate is 14/14,
+compared by the differential gate (16/16), the query-mode gate is 14/14,
 the explicit-type-argument gate is 6/6, the closure-escape gate is 7/7, the
 input gate is 8/8, the bounds-safety gate is 5/5, the unsafe-flag gate is
 6/6, the range-facts gate is 19/19, the vectorize gate is 3/3, the cli-run
@@ -116,14 +117,14 @@ bash tests/test_lexdiff.sh         # token contract
 bash tests/test_parse_gate.sh      # 153/153 — parser contract
 bash tests/test_fixpoint.sh        # 153/153 — self-host byte-identical
 bash tests/test_errors.sh          # 149/149 — stage3 emitter catalog
-bash tests/test_errors_cpp.sh      # 149/149 — C++ fixed-pattern catalog
+bash tests/test_errors_cpp.sh      # 159/159 — C++ fixed-pattern catalog
 bash tests/test_cli_run.sh         # 52/52  — one-command CLI contract
 bash tests/test_flint_cli.sh       # 78/78  — high-level `flint` driver
 bash tests/test_print_size.sh      # 11/11  — size attribution, cold + cached
 bash tests/test_bytes.sh           # 18/18  — scoped `bytes` type
 bash tests/test_string_methods.sh  # 11/11  — native string methods
 bash tests/test_unused_warnings.sh # 20/20  — W0001/W0002 lints
-bash tests/test_differential.sh    # 14/14  — C++ vs self-host pipeline
+bash tests/test_differential.sh    # 16/16  — C++ vs self-host pipeline
 bash tests/test_signatures.sh      # 14/14  — query mode + pipeline overlay
 bash tests/test_explicit_targs.sh  # 6/6    — pipeline `::<T>` (2E)
 bash tests/test_closure_escape.sh  # 7/7    — escaping closures (2D)
@@ -134,7 +135,7 @@ bash tests/test_generics.sh        # 7
 bash tests/test_no_hang.sh         # 88
 bash tests/test_ai.sh tests/test_rust_stdlib.sh tests/test_rust_ffi.sh \
     tests/test_rust_oracle.sh tests/test_https.sh tests/test_python.sh \
-    tests/test_lsp.sh tests/test_fmt.sh tests/test_opt_identity.sh \
+    tests/test_lsp.sh tests/test_highlight.sh tests/test_fmt.sh tests/test_opt_identity.sh \
     tests/test_cache.sh tests/test_fuzz_corpus.sh tests/test_aegis.sh
 bash tools/docs_check.sh           # README counts vs tree
 ```
@@ -145,10 +146,12 @@ with `bash tests/test_selfhost.sh A`; `test_explicit_targs.sh` fails rather
 than skipping when they are absent, and the corpus gates use them when
 `SELF_DIR` points at that directory.
 
-**The v1 battery (2026-10-27, 38 gates, all green):**
-`bash tests/v1_gate_check.sh ./flintc --full` → **38 passed, 0 failed**.
-Every gate prints its own count; the counts re-measured at the 2D/2E landing
-and the CLI/bytes/string/warning landing:
+**The v1 battery snapshot (2026-10-27; 38 gates all green then, security
+gates added 2026-10-31):**
+`bash tests/v1_gate_check.sh ./flintc --full` → **38 passed, 0 failed** at
+that time. The battery is now 46 gates (37 fast + 9 slow); §0.1 is the
+current status. Every gate prints its own count; the counts re-measured at
+the 2D/2E landing and the CLI/bytes/string/warning landing:
 
 | gate | measured |
 |---|---|
@@ -162,10 +165,17 @@ and the CLI/bytes/string/warning landing:
 | type-audit (widened, in `--full`) | 156 checks passed, 16 skipped (deliberate error demos), 0 failed, 82 call facts |
 | parse-gate | 149/149 |
 | fixpoint | 149/149 |
-| differential | 14/14 (0 known divergences) |
+| differential | 16/16 (0 known divergences) |
 | signatures | 14/14 — query-file content + determinism, the untyped fix, the no-file control, a partial overlay, a differential pair, E0284–E0289 |
 | explicit-targs (new) | 6/6 — the fixture, the mangled names, E0295–E0298 |
 | closure-escape (new) | 7/7 — five escape shapes, heap on escape, no heap when local |
+| aegis (2026-10-31) | 63/63 — branch/nested/loop flow, interprocedural summaries, projections, TOCTOU |
+| aegis-runtime (2026-10-31) | 11/11 — ring/quarantine invariants, concurrency, strict mode, 50k-op fuzz oracle |
+| aegis-flint (2026-12-15) | 53/53 — pure-Flint static checker (`tools/aegis_check.fl`) verdict+message parity with flintc over the live test_aegis corpus; self-checks parser/emitter/dataframe sexps in <1s |
+| borrowck (2026-10-31) | 37/37 — moves, reborrows, place-level field loans, nested fields |
+| thread-spawn (2026-10-31) | 4/4 — target signature, unknown target, i64 argument |
+| data-races (2026-10-31) | 9/9 — mutable-global direct/transitive, create/parallel, heap argument |
+| security-audit (2026-10-31) | all suites — single security-corpus entry point |
 | bounds-safety (gated 2026-10-26) | 5/5 — literal OOB traps, unsafe build stamped, policy/IR counts agree |
 | unsafe-flag (gated 2026-10-26) | 6/6 — stamp, warning, fewer checks, ownership still enforced |
 | range-facts (new 2026-10-26) | 19/19 — elision, overflow traps, branch/return/map bail cases, emit-mode retention |
@@ -173,14 +183,14 @@ and the CLI/bytes/string/warning landing:
 | input (new) | 8/8 — values, CRLF, EOF, invalid/overflowing numbers, 1 MiB cap + drain, embedded NUL |
 | driver | 7/7 |
 | errors | 149/149 |
-| errors-cpp | 149/149 fixed patterns / 157 codes |
+| errors-cpp | 159/159 fixed patterns / 167 codes |
 | diagnostic-codes | 16/16 |
-| docs | 66 links, 17 indexed documents (16 live), 0 duplicate paragraphs |
+| docs | 67 links, 18 indexed documents (17 live), 0 duplicate paragraphs |
 
 The gates this work did not touch (smoke, generics, no-hang, the
 Rust/AI/LSP suites, …) keep the counts they print; the pass/fail line is the
 contract. The two diagnostic catalogues are in sync (149 emitter codes +
-157 C++ codes, including W0001/W0002; 149 C++ fixed patterns), and the three
+167 C++ stable codes, including W0001/W0002; 159 C++ fixed patterns), and the three
 bootstrap phases (`tests/test_selfhost.sh` A/B/C) finish with the fixed point
 byte-identical.
 
@@ -334,6 +344,7 @@ A red-team pass found that vague in a way that would have wasted weeks:
 |---|---|---|
 | **2A.0** | a **type checker** for the decidable subset (annotated declarations, function signatures, literal types), with `--type-audit` as its differential instrument | **landed**: `TypeChecker` runs as a phase, `E0290`–`E0294`, `--no-type-check`, 181/181 differential, 0 drift |
 | **2A.1** | **types carry facts**: an array's exact length, the resolved trait for a call, the instantiated type arguments | **landed**: length (`42b3a04`, `2b45516`); `resolvedImpl` + `instantiatedTypeArgs`, 82 facts corpus-wide |
+| **2A.2** | **typed HIR + side CFG**: expose the checker's expression types, print a typed tree, and print a block/terminator CFG | **started**: `--emit-hir`, `--emit-mir`, `--verify-mir`, MIR places, `tests/test_hir.sh` 25/25. Codegen consumes checked types in `exprFlintType`/`inferGenericArgType`/`emitDeref`; function bodies/control flow (`block`/`if`/`while`) and declarations (`let`/`destructure`) emit from HIR nodes; expression leaves still use the checked AST. Dominance/SSA typing and NLL remain |
 | **2B** | **checks become IR-level operations** (bounds/overflow as explicit ops) | landed (`37d9b8b`): `SafetyPolicy`, counted and gated |
 | **2C** | **analyses**: loop-range facts, then escape analysis | loop-range landed (`a7c6e2b`); escape analysis landed as 2D.2 (intraprocedural, lazy heap promotion) |
 | **2D** | **regions** (NLL-style from the CFG) → escaping closures | **landed for escaping closures**: capture-less and capturing values may escape; a capturing box is promoted at the escape site (`tests/test_closure_escape.sh`). Full NLL region inference is still open |
@@ -397,6 +408,32 @@ A red-team pass found that vague in a way that would have wasted weeks:
 **What is NOT 2A (do not smuggle it in):** the typed HIR migration (§13.3),
 regions (2D.3), capability types (4.5), and the pipeline's shared semantics
 (2E). 2A delivers the checker and the facts; the HIR consumes them later.
+
+**2A.2 boundary (2026-11-17):** statement/control-flow consumption is now
+landed. `main` builds HIR for every checked compile and attaches it to
+`Codegen`; `emitFunctionBodies` selects the matching HIR function and
+`emitHirStmt` walks `block`/`if`/`while` bodies from HIR, while `let`,
+store, return and expression leaves delegate to their `origin` AST node.
+Synthetic generic instantiations are absent from HIR and fall back to the
+AST. Declarations now use HIR name/type/mutability and destructure
+names/pattern data; initializer expressions remain checked-AST leaves.
+`FLINT_TRACE_HIR_EMIT=1` audits which nodes were consumed;
+`tests/test_hir.sh` asserts block/if/while/let/destructure trace plus
+HIR-vs-`--no-type-check` output equality. All 46 gates are green.
+Expression emission and NLL are still open.
+
+The query modes were the first
+safe slices of SAFE-1/19. `TypeChecker::expressionTypes()` is the new
+compiler fact; the HIR builder and the MIR/CFG builder consume it. The MIR
+is deliberately **not SSA** (objection E): it has basic blocks, typed
+temporaries, explicit `let`/`store` places, and `br`/`jump`/`case`/`ret`
+terminators. `--verify-mir` checks block uniqueness, terminator shape,
+successor existence and `%` name resolution -- not dominance or SSA
+typing yet. Codegen now reads the checked facts in `exprFlintType`,
+`inferGenericArgType` and `emitDeref`; this fixed a real rejected program
+(`id(*&f64)` used an i64 load). Closing SAFE-1/19 still requires (a)
+declaration/expression codegen to consume HIR nodes instead of the AST and
+(b) dominance/type verification plus NLL over the CFG.
 
 ### 4.3 P1 — Range analysis → check elimination (roadmap Phase 3/5)
 
@@ -599,7 +636,7 @@ same self IR: the pipeline-compiled emitter runs **0.452 s → 0.191 s
 (2.37×)**, matching the C++-compiled `emit.0` at 0.193 s, and emits
 byte-identical IR; a pipeline-built 5M-iteration loop runs **0.096–0.127 s
 → 0.059–0.068 s** with the same output and a 65 KB → 52 KB binary. The
-differential is 14/14, the ladder 21/21, the driver 6/6, and the
+differential is 16/16, the ladder 21/21, the driver 6/6, and the
 self-host fixed point is byte-identical under `-O2`. The gates compare
 program output, not IR, so the comparison stays valid; the compile-time
 cost is visible in the differential gate (30 s → 42 s), which is the
@@ -665,18 +702,27 @@ type-level programming last (highest complexity, lowest immediate value).
 user-visible model, and adding Rust's borrow checker on top would create
 two competing systems (§8.3).
 
-### 4.9 P2 — Close D5: the self-host feature gap
+### 4.9 P2 — D5 / SAFE-8: CLOSED (2026-11-16)
 
-**What**: the self-host pipeline (stage2/stage3) still lacks enum
-equality and named function values, while the C++ compiler has both.
-Generics, traits, explicit `::<T>` and the C++ compiler's resolved
-signatures are now shared (2E.2-2E.6). The differential gate is green
-(14/14) but it only covers the programs both frontends can compile.
+**What**: the self-host pipeline (stage2/stage3) now has the two SAFE-8
+targets the C++ compiler gained after 2026-10-15: enum equality by
+per-variant payload compare and a named function used as a value.
+Recursive struct equality, array element equality, and function-typed
+returns/parameters are covered by the same lowering.
 
-**Do**: after 4.2, make the pipeline emit the shared HIR rather than
-re-implementing the semantics. Until then, D5 is the honest record.
+**How**: stage2 parses `fn(T,...) -> R` into the space-free atom
+`F@N@T0;...;R` and the fixpoint printer decodes it back. Stage3 keeps
+named functions in the existing signature table (`EFNCODE + index`) and
+synthetic `fn(...)` types in a separate table (`EFSCODE + index`), so
+scanning a parameter cannot shift the enclosing function's parameter
+base. Indirect calls use `e_fnval_call`; aggregate `==`/`!=` use
+`e_agg_eq`/`e_struct_eq`/`e_enum_eq`.
 
-**Verify**: `grep -c typeParams stage2/parser.fl` → 0 today.
+**Verify**: `tests/differential/t_agg_eq.fl` and
+`tests/differential/t_named_fn_value.fl` pass with the C++ oracle;
+differential 16/16; full v1 gate 45/45. The pre-existing partial
+lambda-as-a-value parser row is recorded in `COMPATIBILITY.md` D5 and is
+not part of SAFE-8.
 
 #### 4.9.1 2E status: generics, traits, and the query mode (2E.1-2E.6)
 
@@ -685,7 +731,7 @@ re-implementing the semantics. Until then, D5 is the honest record.
 names), the trait form (2E.3) and its name+arity resolution (2E.4), the
 query mode (2E.5: `flintc --emit-signatures` + the emitter's overlay), and
 explicit `::<T>` call syntax (2E.6: `(call-t NAME (targs T*) ARGS...)`,
-`E0295`–`E0298`). The differential gate is **14/14**, the query-mode gate
+`E0295`–`E0298`). The differential gate is **16/16**, the query-mode gate
 **14/14**, and the explicit-type-argument gate **6/6**.
 
 **The design, the S-expression contract and the lessons learned are in
@@ -780,7 +826,7 @@ propagation (JIT and AOT), binary-cache and module-cache hits still run,
 `--no-run` without `-o` is a usage error, `.ll`/`.o` stay emit-only, and
 `-o` refuses to overwrite the input source (device+inode check; a
 benchmark was once replaced by its own executable). It is in the fast
-battery, which is now 38 gates.
+battery, which is now part of the 36 fast gates.
 
 **Verify**: `bash tests/test_cli_run.sh ./flintc` → 52/52;
 `bash tools/bench_cli_run.sh ./flintc`.
@@ -1152,10 +1198,11 @@ typed HIR/MIR"):
   (objection C): cross-language sharing is the 4-year problem Rust still
   has open; the cheap alternative is a query API on the compiler (the
   "flintc api" idea) and it is a maintainer decision.
-- "Write the LSP in Flint" — blocked by D5: 2E closed the
-  generics/traits/`::<T>` syntax gap, but the pipeline covers the
-  differential subset (14 fixtures), not the whole language, and its
-  method table holds one entry per name. An LSP would need both fixed.
+- "Write the LSP in Flint" — blocked by the remaining pipeline gap: 2E
+  closed the generics/traits/`::<T>` syntax gap and SAFE-8 closed enum
+  equality + named function values, but the pipeline covers the 16-fixture
+  differential subset, not the whole language, and its method table holds
+  one entry per name. An LSP would need both fixed.
 
 ### 6.11 Decision log
 
@@ -1261,7 +1308,7 @@ region work, not to a feature list ✓.
 |---|---|
 | `src/main.cpp` | the whole compiler (~16K lines). Key sites: `spawnLinker` (~293, the link line — §6.1), `emitCompareValues` / `createCallChecked` / `emitPrintCall` / `emitArray*Core` (the shared cores, P0-NEW-1), `emitEnumEqual` (P0-NEW-2), `inferGenericArgType` (M2c, strict), `namedFnThunk` / `namedFnValue` (named-fn-as-value), `llvmType` (array case = `{ptr,i64}`), `Type::fn_` |
 | `tests/run.sh` | the smoke suite + `check_fail` cases (60 checks) |
-| `tests/test_*.sh` | the standalone gates; the v1 battery is 38 (§2.2) |
+| `tests/test_*.sh` | the standalone gates; the v1 battery is 46 (§2.2) |
 | `tests_manual/` | fixtures for **new syntax** (not globbed by the self-host parse gates): `t_explicit_targs*.fl`, `t_named_fn_*.fl`, `t_generic_no_infer.fl`, and the M4 lambda fixtures |
 | `benchmarks/` | the workloads and their C/C++/Rust/Python mirrors |
 | `tools/bench_compare.sh`, `tools/bench_tooling.sh` | the harnesses (§2.3) |
@@ -1311,7 +1358,7 @@ region work, not to a feature list ✓.
 |---|---|
 | **AEGIS** | Flint's memory model: static leases (ownership) + a generational runtime backstop + deterministic free; no GC pauses |
 | **lease** | the user-visible ownership concept in Flint (not a Rust-style lifetime) |
-| **D5** | the recorded gap: the self-host pipeline lacks traits, generics, `::<`, enum equality (`COMPATIBILITY.md`) |
+| **D5** | the C++ vs self-host feature-gap ledger in `COMPATIBILITY.md`; SAFE-8 (enum equality + named function values) closed 2026-11-16, with lambda-as-a-value parsing still partial |
 | **emit path** | the single-pass Parser code path in the C++ compiler (currently **unreachable**, §6.8) |
 | **env box** | the M4 closure representation: `{fnptr, caps...}`; the value of a closure or named function |
 | **HIR/MIR** | the typed intermediate forms Flint does **not** have yet (§4.2) |
@@ -1360,7 +1407,7 @@ the C++ compiler's *structure*:
 | the Diagnostic structure (span, code, level, labels, help, notes) | **done** — one structure, two renderings ✓ |
 | the rendered window (rustc's shape: the header, the `-->`, the gutter, the source line, the `^^^`/`---` underlines) | **done** ✓ |
 | the JSON stream (`--error-format json`, one object per line) | **done** ✓ — rustc's `--error-format json` shape ✓ |
-| the stable codes | **done** — 145 for the C++ compiler, 149 for the emitter, in ONE space (no two diagnostics in the project share a code) ✓ |
+| the stable codes | **done** — 167 for the C++ compiler, 149 for the emitter, in ONE space (no two diagnostics in the project share a code) ✓ |
 | the code tables | **done** — `docs/error-codes.csv`, `docs/error-codes-pipeline.csv` ✓ |
 | the gate | **done** — `tests/test_diagnostic_codes.sh` (16 checks ✓) ✓ |
 | the suggestions (Levenshtein) | **done** — "there is a name with a similar spelling: `counter`" ✓ (rustc's wording: a statement, not a question ✓) |

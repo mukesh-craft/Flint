@@ -28,6 +28,7 @@
 #include "llvm/ExecutionEngine/Orc/LLJIT.h"
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/ExecutionEngine/Orc/ThreadSafeModule.h"
+#include "llvm/Config/llvm-config.h"
 #include "llvm/ExecutionEngine/Orc/AbsoluteSymbols.h"
 #include "llvm/Passes/PassBuilder.h"
 #include <dlfcn.h>
@@ -50,6 +51,7 @@
 #include <cstdint>
 #include <cmath>
 #include <cassert>
+#include <iomanip>
 #include <iostream>
 #include <thread>
 #include <mutex>
@@ -387,7 +389,9 @@ static void stampSafetyPosture(llvm::Module* mod) {
     auto* g = new llvm::GlobalVariable(*mod, c->getType(), true,
                                        llvm::GlobalValue::PrivateLinkage,
                                        c, "__flint_safety_posture");
-    g->setSection(".rodata");
+    // Mach-O section names need segment,section form; ELF uses .rodata.
+    llvm::Triple modTriple(mod->getTargetTriple());
+    g->setSection(modTriple.isOSBinFormatMachO() ? "__TEXT,__const" : ".rodata");
     g->setAlignment(llvm::MaybeAlign(1));
     // Keep it: unreferenced private globals are dropped by --gc-sections.
     llvm::appendToUsed(*mod, {g});
@@ -663,13 +667,21 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
     // symbols the program never uses. Without it every binary carried
     // libsqlite3, libcurl and libopenblas as hard runtime dependencies, so a
     // hello-world would not start on a machine without them.
+#if defined(__APPLE__)
+    // Mach-O linking has no --as-needed/--gc-sections; -dead_strip is the
+    // section-garbage-collection equivalent for Apple ld.
+    args.push_back("-Wl,-dead_strip");
+#else
     args.push_back("-Wl,--as-needed");
+#endif
     // Dead-code elimination at link time. The runtime objects are compiled
     // with -ffunction-sections/-fdata-sections (see build.sh), so the linker
     // can drop every module the program does not use. Without this flag a
     // hello-world carried the whole standard library -- sqlite, http, crypto,
     // png, the Rust stdlib -- 743 KB instead of 8 KB.
+#ifndef __APPLE__
     args.push_back("-Wl,--gc-sections");
+#endif
     // libm is unconditional: the runtime's math builtins (flint_pow, and the
     // tensor/BLAS objects' pow) need it. It used to arrive by accident inside
     // `python3-config --ldflags`, so a machine without Python could not link
@@ -745,9 +757,13 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
             // undefined symbols -- it dropped libopenblas even for a
             // program that wanted the fast path. Measured: n=200 matmul
             // took 14.4 s with the library dropped and ~0.1 s with it.
+#ifndef __APPLE__
             args.push_back("-Wl,--no-as-needed");
+#endif
             args.push_back("-lopenblas");
+#ifndef __APPLE__
             args.push_back("-Wl,--as-needed");
+#endif
         }
     }
 
@@ -807,12 +823,24 @@ static bool emitModuleOutput(llvm::Module* mod, const std::string& outputPath,
     }
 
     initTargets();
-    auto triple = mod->getTargetTriple();
+    llvm::Triple triple(mod->getTargetTriple());
     std::string error;
+#if LLVM_VERSION_MAJOR >= 21
+    auto* target = llvm::TargetRegistry::lookupTarget(triple, error);
+    if (!target) { std::cerr << "target error: " << error << "\n"; return false; }
+    auto* tm = target->createTargetMachine(triple, "generic", "", {}, llvm::Reloc::PIC_,
+        std::nullopt, optLevel);
+#elif LLVM_VERSION_MAJOR >= 20
+    auto* target = llvm::TargetRegistry::lookupTarget(triple.str(), error);
+    if (!target) { std::cerr << "target error: " << error << "\n"; return false; }
+    auto* tm = target->createTargetMachine(triple.str(), "generic", "", {}, llvm::Reloc::PIC_,
+        std::nullopt, optLevel);
+#else
     auto* target = llvm::TargetRegistry::lookupTarget(triple, error);
     if (!target) { std::cerr << "target error: " << error << "\n"; return false; }
     auto* tm = target->createTargetMachine(llvm::Triple(triple), "generic", "", {}, llvm::Reloc::PIC_,
         std::nullopt, optLevel);
+#endif
     if (!tm) { std::cerr << "failed to create target machine\n"; return false; }
 
     llvm::legacy::PassManager pm;
@@ -842,13 +870,25 @@ static void runLLVMOptimizations(llvm::Module* mod, llvm::OptimizationLevel leve
     // stayed scalar and 12 % behind C.
     initTargets();
     std::unique_ptr<TargetMachine> tm;
-    Triple triple = mod->getTargetTriple();
+    llvm::Triple triple(mod->getTargetTriple());
     if (!triple.str().empty()) {
         std::string error;
+#if LLVM_VERSION_MAJOR >= 21
+        if (auto* target = TargetRegistry::lookupTarget(triple, error)) {
+            tm.reset(target->createTargetMachine(triple, "generic", "", {},
+                Reloc::PIC_, std::nullopt));
+        }
+#elif LLVM_VERSION_MAJOR >= 20
+        if (auto* target = TargetRegistry::lookupTarget(triple.str(), error)) {
+            tm.reset(target->createTargetMachine(triple.str(), "generic", "", {},
+                Reloc::PIC_, std::nullopt));
+        }
+#else
         if (auto* target = TargetRegistry::lookupTarget(triple, error)) {
             tm.reset(target->createTargetMachine(llvm::Triple(triple), "generic", "", {},
                 Reloc::PIC_, std::nullopt));
         }
+#endif
     }
     PassBuilder PB(tm.get());
     LoopAnalysisManager LAM;
@@ -971,7 +1011,8 @@ static bool loadJITObjects(llvm::orc::LLJIT& JIT, const std::vector<std::string>
     }
     const char* aiObjs[] = {"flint_tensor.o", "flint_blas.o", "flint_ai.o", "flint_ai_opt.o"};
     const char* libObjs[] = {"flint_math.o", "flint_fmt.o", "flint_coll.o",
-                            "flint_nn.o", "flint_util.o", "flint_time.o"};
+                            "flint_nn.o", "flint_util.o", "flint_time.o",
+                            "flint_value.o", "flint_toml.o", "flint_yaml.o"};
     for (auto* objName : libObjs)
         if (stat(rtObj(objName).c_str(), &st) == 0 && !loadOne(objName, true)) return false;
     for (auto* objName : aiObjs)
@@ -1188,6 +1229,7 @@ static std::string cacheSalt(llvm::CodeGenOptLevel ol, bool releaseMode,
     static const char* kRuntimeObjs[] = {
         "flint_aegis.o", "flint_chan.o", "flint_tensor.o", "flint_serial.o",
         "flint_crypto.o", "flint_net.o", "flint_ai.o", "flint_ai_opt.o", "runtime.o",
+        "flint_value.o", "flint_toml.o", "flint_yaml.o",
     };
     for (const char* obj : kRuntimeObjs) {
         struct stat rs;
@@ -1273,10 +1315,45 @@ public:
     // Written on every save; a load without a matching sidecar is a miss.
     // (The g_importHashes header comment always promised this; it is now real.)
     void saveSidecar(uint64_t hash) {
+        {
+            std::lock_guard<std::mutex> lock(g_importMutex);
+            if (g_importHashes.empty()) {
+                // The bitcode-cache-hit path never parses, so no import
+                // hashes were recorded this run. Never clobber an existing
+                // verified sidecar with an empty one: an empty sidecar
+                // verifies as valid, which would bless a stale binary
+                // forever after an imported file changes.
+                std::ifstream existing(sidecarPath(hash));
+                if (existing) {
+                    std::string content((std::istreambuf_iterator<char>(existing)),
+                                        std::istreambuf_iterator<char>());
+                    if (!content.empty()) return;
+                }
+            }
+        }
         std::ofstream out(sidecarPath(hash), std::ios::trunc);
         if (!out) return;
         std::lock_guard<std::mutex> lock(g_importMutex);
         for (auto& kv : g_importHashes) out << kv.second << " " << kv.first << "\n";
+    }
+
+    // Re-populate g_importHashes from an existing verified sidecar.
+    // Used on the bitcode-cache-hit path, which skips the parse that
+    // normally records import hashes, so a subsequent saveBinary
+    // re-writes the true sidecar instead of an empty one.
+    void restoreSidecar(uint64_t hash) {
+        std::ifstream in(sidecarPath(hash));
+        if (!in) return;
+        std::string line;
+        std::lock_guard<std::mutex> lock(g_importMutex);
+        while (std::getline(in, line)) {
+            auto sp = line.find(' ');
+            if (sp == std::string::npos) continue;
+            char* end = nullptr;
+            unsigned long long want = ::strtoull(line.c_str(), &end, 10);
+            if (!end || end != line.c_str() + (ptrdiff_t)sp) continue;
+            g_importHashes.emplace_back(line.substr(sp + 1), (uint64_t)want);
+        }
     }
 
     // Re-hash every recorded import from disk; any change/missing file
@@ -1510,7 +1587,7 @@ private:
 // TYPE
 // ============================================================================
 
-enum class TypeKind { I64, F64, Str, Bool, Void, Ptr, Array, Ref, Struct, Enum, TypeParam, Map, Func, Bytes };
+enum class TypeKind { I64, F64, Str, Bool, Void, Ptr, Array, Ref, Struct, Enum, TypeParam, Map, Func, Bytes, VecF, VecP };
 
 struct Type {
     TypeKind kind = TypeKind::Void;
@@ -1552,6 +1629,12 @@ struct Type {
     // differs (i8 vs i64), and the type checker must not let a byte buffer
     // be indexed as i64 or an i64 array be written as bytes.
     static Type bytes()  { Type t; t.kind = TypeKind::Bytes; return t; }
+    // M7 dynamic element-typed vec handles (flint_vecf_*/flint_vecp_*):
+    // distinct kinds (like Bytes) so indexing/len/for-in know the element
+    // width; the LLVM representation is a plain pointer to the runtime
+    // handle struct {data, len, cap}.
+    static Type vecf()   { Type t; t.kind = TypeKind::VecF; return t; }
+    static Type vecp()   { Type t; t.kind = TypeKind::VecP; return t; }
     static Type ref(Type e)    { Type t; t.kind = TypeKind::Ref;   t.elemType = std::make_shared<Type>(e); return t; }
     static Type struct_(const std::string& n) { Type t; t.kind = TypeKind::Struct; t.structName = n; return t; }
     static Type enum_(const std::string& n) { Type t; t.kind = TypeKind::Enum; t.structName = n; return t; }
@@ -1616,6 +1699,8 @@ struct EnumDef {
         case TypeKind::F64:  return llvm::Type::getDoubleTy(ctx);
         case TypeKind::Bool: return llvm::Type::getInt64Ty(ctx);
         case TypeKind::Ptr:  return llvm::PointerType::get(ctx, 0);
+        case TypeKind::VecF:
+        case TypeKind::VecP: return llvm::PointerType::get(ctx, 0);
         case TypeKind::Str:  return llvm::PointerType::get(ctx, 0);
         case TypeKind::Map:  return llvm::PointerType::get(ctx, 0);
         case TypeKind::Void: return llvm::Type::getVoidTy(ctx);
@@ -1652,11 +1737,13 @@ enum class TokenType {
     KW_CONTINUE, KW_AND, KW_OR, KW_NOT,
     PLUS, PLUS_EQ, MINUS, MINUS_EQ, STAR, STAR_EQ, SLASH, SLASH_EQ, MODULO, MODULO_EQ,
     ELLIPSIS, AMPERSAND, AMPERSAND_AMP, DOT, DOTDOT, AT, QUESTION, BANG,
-    EQ_EQ, NE, LT, GT, LE, GE, FAT_ARROW, PIPE_PIPE, PIPE
+    EQ_EQ, NE, LT, GT, LE, GE, FAT_ARROW, PIPE_PIPE, PIPE,
+    CARET, TILDE, SHL, SHR,
+    AMP_EQ, PIPE_EQ, CARET_EQ, SHL_EQ, SHR_EQ
 };
 
 // Stable Stage-1 token IDs (contract with stage1/lexer.fl):
-// 1 IDENT, 2 NUMBER, 3 STRING, 10-36 keywords, 50-88 punctuation.
+// 1 IDENT, 2 NUMBER, 3 STRING, 10-36 keywords, 50-97 punctuation.
 static int stableTokenKind(TokenType t, const std::string& lexeme) {
     switch (t) {
         case TokenType::IDENTIFIER: return 1;
@@ -1731,8 +1818,566 @@ static int stableTokenKind(TokenType t, const std::string& lexeme) {
         case TokenType::QUESTION: return 86;
         case TokenType::PIPE: return 87;
         case TokenType::PIPE_PIPE: return 88;
+        case TokenType::CARET: return 89;
+        case TokenType::TILDE: return 90;
+        case TokenType::SHL: return 91;
+        case TokenType::SHR: return 92;
+        case TokenType::AMP_EQ: return 93;
+        case TokenType::PIPE_EQ: return 94;
+        case TokenType::CARET_EQ: return 95;
+        case TokenType::SHL_EQ: return 96;
+        case TokenType::SHR_EQ: return 97;
         default: return (int)t;
     }
+}
+
+// Short builtin aliases: Flint-facing names drop the flint_ prefix
+// (str_length == flint_str_length). Canonicalization happens at call
+// sites only when no user function shadows the short name; the runtime
+// symbol stays the long C name (no ABI break).
+static const std::unordered_map<std::string, std::string>& flintBuiltinAliases() {
+    static const std::unordered_map<std::string, std::string> m = {
+        {"abs_f64", "flint_abs_f64"},
+        {"abs_i64", "flint_abs_i64"},
+        {"accum_count", "flint_accum_count"},
+        {"accum_free", "flint_accum_free"},
+        {"accum_max", "flint_accum_max"},
+        {"accum_mean", "flint_accum_mean"},
+        {"accum_min", "flint_accum_min"},
+        {"accum_new", "flint_accum_new"},
+        {"accum_push", "flint_accum_push"},
+        {"accum_stdev", "flint_accum_stdev"},
+        {"accum_variance", "flint_accum_variance"},
+        {"acos", "flint_acos"},
+        {"aegis_alloc", "flint_aegis_alloc"},
+        {"aegis_borrow", "flint_aegis_borrow"},
+        {"aegis_check", "flint_aegis_check"},
+        {"aegis_free", "flint_aegis_free"},
+        {"aegis_len", "flint_aegis_len"},
+        {"aegis_move", "flint_aegis_move"},
+        {"aegis_read_i64", "flint_aegis_read_i64"},
+        {"aegis_read_i64_unchecked", "flint_aegis_read_i64_unchecked"},
+        {"aegis_read_u8", "flint_aegis_read_u8"},
+        {"aegis_read_u8_unchecked", "flint_aegis_read_u8_unchecked"},
+        {"aegis_unborrow", "flint_aegis_unborrow"},
+        {"aegis_write_i64", "flint_aegis_write_i64"},
+        {"aegis_write_i64_unchecked", "flint_aegis_write_i64_unchecked"},
+        {"aegis_write_u8", "flint_aegis_write_u8"},
+        {"aegis_write_u8_unchecked", "flint_aegis_write_u8_unchecked"},
+        {"aes256_ctr_crypt_hex", "flint_aes256_ctr_crypt_hex"},
+        {"aes256_gcm_decrypt_hex", "flint_aes256_gcm_decrypt_hex"},
+        {"aes256_gcm_encrypt_hex", "flint_aes256_gcm_encrypt_hex"},
+        {"append_file", "flint_append_file"},
+        {"arg_count", "flint_arg_count"},
+        {"argon2_default_memory_kib", "flint_argon2_default_memory_kib"},
+        {"argon2_error", "flint_argon2_error"},
+        {"argon2_hash", "flint_argon2_hash"},
+        {"argon2_hash_params", "flint_argon2_hash_params"},
+        {"argon2_last", "flint_argon2_last"},
+        {"argon2_verify", "flint_argon2_verify"},
+        {"array_alloc", "flint_array_alloc"},
+        {"array_concat", "flint_array_concat"},
+        {"array_data", "flint_array_data"},
+        {"array_data_ptr", "flint_array_data_ptr"},
+        {"array_free", "flint_array_free"},
+        {"array_get", "flint_array_get"},
+        {"array_get_ptr", "flint_array_get_ptr"},
+        {"array_len", "flint_array_len"},
+        {"array_len_ptr", "flint_array_len_ptr"},
+        {"array_read_f64", "flint_array_read_f64"},
+        {"array_read_i64", "flint_array_read_i64"},
+        {"array_read_ptr", "flint_array_read_ptr"},
+        {"array_set", "flint_array_set"},
+        {"array_set_ptr", "flint_array_set_ptr"},
+        {"array_slice", "flint_array_slice"},
+        {"array_write_i64", "flint_array_write_i64"},
+        {"asin", "flint_asin"},
+        {"assert", "flint_assert"},
+        {"assert_eq_f64", "flint_assert_eq_f64"},
+        {"assert_eq_i64", "flint_assert_eq_i64"},
+        {"assert_eq_str", "flint_assert_eq_str"},
+        {"atan", "flint_atan"},
+        {"atan2", "flint_atan2"},
+        {"atomic_add", "flint_atomic_add"},
+        {"atomic_cas", "flint_atomic_cas"},
+        {"atomic_free", "flint_atomic_free"},
+        {"atomic_get", "flint_atomic_get"},
+        {"atomic_new", "flint_atomic_new"},
+        {"atomic_set", "flint_atomic_set"},
+        {"atomic_sub", "flint_atomic_sub"},
+        {"base32_encode", "flint_base32_encode"},
+        {"base58_encode", "flint_base58_encode"},
+        {"base64_decode", "flint_base64_decode"},
+        {"base64_encode", "flint_base64_encode"},
+        {"blas_available", "flint_blas_available"},
+        {"blas_backend", "flint_blas_backend"},
+        {"blas_calls", "flint_blas_calls"},
+        {"bounds_check", "flint_bounds_check"},
+        {"brotli_decompress", "flint_brotli_decompress"},
+        {"brotli_error", "flint_brotli_error"},
+        {"brotli_last", "flint_brotli_last"},
+        {"brotli_len", "flint_brotli_len"},
+        {"bsearch_desc_i64", "flint_bsearch_desc_i64"},
+        {"bsearch_i64", "flint_bsearch_i64"},
+        {"bytes_alloc", "flint_bytes_alloc"},
+        {"bytes_data", "flint_bytes_data"},
+        {"bytes_free", "flint_bytes_free"},
+        {"bytes_get", "flint_bytes_get"},
+        {"bytes_len", "flint_bytes_len"},
+        {"bytes_set", "flint_bytes_set"},
+        {"cbrt", "flint_cbrt"},
+        {"ceil", "flint_ceil"},
+        {"chan_close", "flint_chan_close"},
+        {"chan_free", "flint_chan_free"},
+        {"chan_len", "flint_chan_len"},
+        {"chan_new", "flint_chan_new"},
+        {"chan_recv", "flint_chan_recv"},
+        {"chan_send", "flint_chan_send"},
+        {"chdir", "flint_chdir"},
+        {"cli_error", "flint_cli_error"},
+        {"cli_flag", "flint_cli_flag"},
+        {"cli_free", "flint_cli_free"},
+        {"cli_get_i64", "flint_cli_get_i64"},
+        {"cli_get_str", "flint_cli_get_str"},
+        {"cli_has", "flint_cli_has"},
+        {"cli_new", "flint_cli_new"},
+        {"cli_ok", "flint_cli_ok"},
+        {"cli_opt", "flint_cli_opt"},
+        {"cli_parse", "flint_cli_parse"},
+        {"cli_positional", "flint_cli_positional"},
+        {"cli_short_for", "flint_cli_short_for"},
+        {"cli_usage", "flint_cli_usage"},
+        {"comb", "flint_comb"},
+        {"command", "flint_command"},
+        {"command_output", "flint_command_output"},
+        {"cond_broadcast", "flint_cond_broadcast"},
+        {"cond_free", "flint_cond_free"},
+        {"cond_new", "flint_cond_new"},
+        {"cond_signal", "flint_cond_signal"},
+        {"cond_wait", "flint_cond_wait"},
+        {"copysign", "flint_copysign"},
+        {"cos", "flint_cos"},
+        {"cosh", "flint_cosh"},
+        {"crc32", "flint_crc32"},
+        {"crc32_str", "flint_crc32_str"},
+        {"crc32c", "flint_crc32c"},
+        {"crc32c_hex", "flint_crc32c_hex"},
+        {"crypto_error", "flint_crypto_error"},
+        {"crypto_last", "flint_crypto_last"},
+        {"crypto_out_bytes", "flint_crypto_out_bytes"},
+        {"csv_cols", "flint_csv_cols"},
+        {"csv_error", "flint_csv_error"},
+        {"csv_free", "flint_csv_free"},
+        {"csv_get", "flint_csv_get"},
+        {"csv_parse", "flint_csv_parse"},
+        {"csv_parse_line", "flint_csv_parse_line"},
+        {"csv_rows", "flint_csv_rows"},
+        {"cwd", "flint_cwd"},
+        {"datetime_make", "flint_datetime_make"},
+        {"days_from_civil", "flint_days_from_civil"},
+        {"days_in_month", "flint_days_in_month"},
+        {"degrees", "flint_degrees"},
+        {"deque_back", "flint_deque_back"},
+        {"deque_clear", "flint_deque_clear"},
+        {"deque_empty", "flint_deque_empty"},
+        {"deque_free", "flint_deque_free"},
+        {"deque_front", "flint_deque_front"},
+        {"deque_len", "flint_deque_len"},
+        {"deque_new", "flint_deque_new"},
+        {"deque_pop_back", "flint_deque_pop_back"},
+        {"deque_pop_front", "flint_deque_pop_front"},
+        {"deque_push_back", "flint_deque_push_back"},
+        {"deque_push_front", "flint_deque_push_front"},
+        {"deque_values", "flint_deque_values"},
+        {"dns_resolve", "flint_dns_resolve"},
+        {"dt_day", "flint_dt_day"},
+        {"dt_free", "flint_dt_free"},
+        {"dt_hour", "flint_dt_hour"},
+        {"dt_minute", "flint_dt_minute"},
+        {"dt_month", "flint_dt_month"},
+        {"dt_second", "flint_dt_second"},
+        {"dt_weekday", "flint_dt_weekday"},
+        {"dt_year", "flint_dt_year"},
+        {"dt_yearday", "flint_dt_yearday"},
+        {"e", "flint_e"},
+        {"enc_error", "flint_enc_error"},
+        {"enc_last", "flint_enc_last"},
+        {"erf", "flint_erf"},
+        {"erfc", "flint_erfc"},
+        {"err_occurred", "flint_err_occurred"},
+        {"exists", "flint_exists"},
+        {"exit", "flint_exit"},
+        {"exp", "flint_exp"},
+        {"expect", "flint_expect"},
+        {"expm1", "flint_expm1"},
+        {"f64_to_i64", "flint_f64_to_i64"},
+        {"f64_to_string", "flint_f64_to_string"},
+        {"factorial", "flint_factorial"},
+        {"fib", "flint_fib"},
+        {"file_copy", "flint_file_copy"},
+        {"file_move", "flint_file_move"},
+        {"file_read", "flint_file_read"},
+        {"file_size", "flint_file_size"},
+        {"file_write", "flint_file_write"},
+        {"floor", "flint_floor"},
+        {"fmod", "flint_fmod"},
+        {"format1", "flint_format1"},
+        {"format2", "flint_format2"},
+        {"format3", "flint_format3"},
+        {"format4", "flint_format4"},
+        {"formatd1", "flint_formatd1"},
+        {"formatd2", "flint_formatd2"},
+        {"formatd3", "flint_formatd3"},
+        {"formatd4", "flint_formatd4"},
+        {"formats1", "flint_formats1"},
+        {"formats2", "flint_formats2"},
+        {"formats3", "flint_formats3"},
+        {"free", "flint_free"},
+        {"frexp", "flint_frexp"},
+        {"gamma", "flint_gamma"},
+        {"gcd_i64", "flint_gcd_i64"},
+        {"get_arg", "flint_get_arg"},
+        {"get_argv", "flint_get_argv"},
+        {"getenv", "flint_getenv"},
+        {"gmtime", "flint_gmtime"},
+        {"heap_clear", "flint_heap_clear"},
+        {"heap_empty", "flint_heap_empty"},
+        {"heap_free", "flint_heap_free"},
+        {"heap_len", "flint_heap_len"},
+        {"heap_new", "flint_heap_new"},
+        {"heap_peek", "flint_heap_peek"},
+        {"heap_pop", "flint_heap_pop"},
+        {"heap_push", "flint_heap_push"},
+        {"heap_sorted", "flint_heap_sorted"},
+        {"hex_decode", "flint_hex_decode"},
+        {"hex_encode", "flint_hex_encode"},
+        {"hmac_sha256_hex", "flint_hmac_sha256_hex"},
+        {"http_get", "flint_http_get"},
+        {"http_post", "flint_http_post"},
+        {"http_status", "flint_http_status"},
+        {"hypot2", "flint_hypot2"},
+        {"hypot3", "flint_hypot3"},
+        {"i64_in_range", "flint_i64_in_range"},
+        {"i64_to_f64", "flint_i64_to_f64"},
+        {"i64_to_string", "flint_i64_to_string"},
+        {"inf", "flint_inf"},
+        {"input", "flint_input"},
+        {"input_f64", "flint_input_f64"},
+        {"input_i64", "flint_input_i64"},
+        {"input_status", "flint_input_status"},
+        {"int_to_ptr", "flint_int_to_ptr"},
+        {"is_close", "flint_is_close"},
+        {"is_dir", "flint_is_dir"},
+        {"is_file", "flint_is_file"},
+        {"is_finite", "flint_is_finite"},
+        {"is_in_range", "flint_is_in_range"},
+        {"is_inf", "flint_is_inf"},
+        {"is_leap", "flint_is_leap"},
+        {"is_nan", "flint_is_nan"},
+        {"isqrt", "flint_isqrt"},
+        {"json_build_object", "flint_json_build_object"},
+        {"json_decode", "flint_json_decode"},
+        {"lcm_i64", "flint_lcm_i64"},
+        {"ldexp", "flint_ldexp"},
+        {"lgamma", "flint_lgamma"},
+        {"listdir", "flint_listdir"},
+        {"log", "flint_log"},
+        {"log10", "flint_log10"},
+        {"log1p", "flint_log1p"},
+        {"log2", "flint_log2"},
+        {"malloc", "flint_malloc"},
+        {"map_free", "flint_map_free"},
+        {"map_get", "flint_map_get"},
+        {"map_has", "flint_map_has"},
+        {"map_keys", "flint_map_keys"},
+        {"map_len", "flint_map_len"},
+        {"map_new", "flint_map_new"},
+        {"map_set", "flint_map_set"},
+        {"max_f64", "flint_max_f64"},
+        {"max_i64", "flint_max_i64"},
+        {"md5", "flint_md5"},
+        {"md5_str", "flint_md5_str"},
+        {"min_f64", "flint_min_f64"},
+        {"min_i64", "flint_min_i64"},
+        {"mkdir", "flint_mkdir"},
+        {"mutex_free", "flint_mutex_free"},
+        {"mutex_lock", "flint_mutex_lock"},
+        {"mutex_new", "flint_mutex_new"},
+        {"mutex_trylock", "flint_mutex_trylock"},
+        {"mutex_unlock", "flint_mutex_unlock"},
+        {"nan", "flint_nan"},
+        {"nextafter", "flint_nextafter"},
+        {"null_check", "flint_null_check"},
+        {"panic", "flint_panic"},
+        {"parallel_for", "flint_parallel_for"},
+        {"perm", "flint_perm"},
+        {"pi", "flint_pi"},
+        {"png_channels", "flint_png_channels"},
+        {"png_decode", "flint_png_decode"},
+        {"png_encode", "flint_png_encode"},
+        {"png_encoded", "flint_png_encoded"},
+        {"png_error", "flint_png_error"},
+        {"png_height", "flint_png_height"},
+        {"png_mean_luma", "flint_png_mean_luma"},
+        {"png_pixel", "flint_png_pixel"},
+        {"png_width", "flint_png_width"},
+        {"pow", "flint_pow"},
+        {"println", "flint_println"},
+        {"println_f64", "flint_println_f64"},
+        {"println_i64", "flint_println_i64"},
+        {"println_str", "flint_println_str"},
+        {"ptr_to_int", "flint_ptr_to_int"},
+        {"py_eval", "flint_py_eval"},
+        {"py_eval_float", "flint_py_eval_float"},
+        {"py_eval_int", "flint_py_eval_int"},
+        {"py_exec", "flint_py_exec"},
+        {"py_fini", "flint_py_fini"},
+        {"py_init", "flint_py_init"},
+        {"py_run", "flint_py_run"},
+        {"radians", "flint_radians"},
+        {"rand_f64", "flint_rand_f64"},
+        {"rand_i64_range", "flint_rand_i64_range"},
+        {"read_file", "flint_read_file"},
+        {"read_lines", "flint_read_lines"},
+        {"regex_match", "flint_regex_match"},
+        {"regex_replace", "flint_regex_replace"},
+        {"remove", "flint_remove"},
+        {"rmdir", "flint_rmdir"},
+        {"rng_below", "flint_rng_below"},
+        {"rng_free", "flint_rng_free"},
+        {"rng_i64_range", "flint_rng_i64_range"},
+        {"rng_seed_from_os", "flint_rng_seed_from_os"},
+        {"round", "flint_round"},
+        {"rwlock_free", "flint_rwlock_free"},
+        {"rwlock_new", "flint_rwlock_new"},
+        {"rwlock_rdlock", "flint_rwlock_rdlock"},
+        {"rwlock_unlock", "flint_rwlock_unlock"},
+        {"rwlock_wrlock", "flint_rwlock_wrlock"},
+        {"sb_append", "flint_sb_append"},
+        {"sb_append_char", "flint_sb_append_char"},
+        {"sb_append_f64", "flint_sb_append_f64"},
+        {"sb_append_i64", "flint_sb_append_i64"},
+        {"sb_build", "flint_sb_build"},
+        {"sb_free", "flint_sb_free"},
+        {"sb_len", "flint_sb_len"},
+        {"sb_new", "flint_sb_new"},
+        {"set_add", "flint_set_add"},
+        {"set_clear", "flint_set_clear"},
+        {"set_free", "flint_set_free"},
+        {"set_has", "flint_set_has"},
+        {"set_len", "flint_set_len"},
+        {"set_new", "flint_set_new"},
+        {"set_remove", "flint_set_remove"},
+        {"set_values", "flint_set_values"},
+        {"sha256", "flint_sha256"},
+        {"sha256_hex", "flint_sha256_hex"},
+        {"sha256_str", "flint_sha256_str"},
+        {"sign_i64", "flint_sign_i64"},
+        {"signum", "flint_signum"},
+        {"sin", "flint_sin"},
+        {"sinh", "flint_sinh"},
+        {"sleep_ms", "flint_sleep_ms"},
+        {"sort_desc_i64", "flint_sort_desc_i64"},
+        {"sort_i64", "flint_sort_i64"},
+        {"sqlite_close", "flint_sqlite_close"},
+        {"sqlite_cols", "flint_sqlite_cols"},
+        {"sqlite_error", "flint_sqlite_error"},
+        {"sqlite_exec", "flint_sqlite_exec"},
+        {"sqlite_get", "flint_sqlite_get"},
+        {"sqlite_open", "flint_sqlite_open"},
+        {"sqlite_query", "flint_sqlite_query"},
+        {"sqlite_rows", "flint_sqlite_rows"},
+        {"sqlite_version", "flint_sqlite_version"},
+        {"sqrt", "flint_sqrt"},
+        {"srand", "flint_srand"},
+        {"stat_correlation", "flint_stat_correlation"},
+        {"stat_count", "flint_stat_count"},
+        {"stat_covariance", "flint_stat_covariance"},
+        {"stat_geometric_mean", "flint_stat_geometric_mean"},
+        {"stat_harmonic_mean", "flint_stat_harmonic_mean"},
+        {"stat_kurtosis", "flint_stat_kurtosis"},
+        {"stat_linear_regression", "flint_stat_linear_regression"},
+        {"stat_max", "flint_stat_max"},
+        {"stat_mean", "flint_stat_mean"},
+        {"stat_median", "flint_stat_median"},
+        {"stat_median_f", "flint_stat_median_f"},
+        {"stat_min", "flint_stat_min"},
+        {"stat_mode", "flint_stat_mode"},
+        {"stat_percentile", "flint_stat_percentile"},
+        {"stat_pstdev", "flint_stat_pstdev"},
+        {"stat_pvariance", "flint_stat_pvariance"},
+        {"stat_skewness", "flint_stat_skewness"},
+        {"stat_stdev", "flint_stat_stdev"},
+        {"stat_variance", "flint_stat_variance"},
+        {"stderr", "flint_stderr"},
+        {"stdin", "flint_stdin"},
+        {"stdout", "flint_stdout"},
+        {"str_capitalize", "flint_str_capitalize"},
+        {"str_char_at", "flint_str_char_at"},
+        {"byte_is_alnum", "flint_byte_is_alnum"},
+        {"byte_is_alpha", "flint_byte_is_alpha"},
+        {"byte_is_digit", "flint_byte_is_digit"},
+        {"byte_is_hex", "flint_byte_is_hex"},
+        {"byte_is_lower", "flint_byte_is_lower"},
+        {"byte_is_space", "flint_byte_is_space"},
+        {"byte_is_upper", "flint_byte_is_upper"},
+        {"str_classify_range", "flint_str_classify_range"},
+        {"str_codepoint_at", "flint_str_codepoint_at"},
+        {"str_compare", "flint_str_compare"},
+        {"str_concat", "flint_str_concat"},
+        {"str_contains", "flint_str_contains"},
+        {"str_count", "flint_str_count"},
+        {"str_ends_with", "flint_str_ends_with"},
+        {"str_find_any", "flint_str_find_any"},
+        {"str_free", "flint_str_free"},
+        {"str_index_of", "flint_str_index_of"},
+        {"str_is_ascii", "flint_str_is_ascii"},
+        {"str_is_empty", "flint_str_is_empty"},
+        {"str_join", "flint_str_join"},
+        {"str_last_index_of", "flint_str_last_index_of"},
+        {"str_length", "flint_str_length"},
+        {"str_lstrip", "flint_str_lstrip"},
+        {"str_parse_f64_range", "flint_str_parse_f64_range"},
+        {"str_parse_i64_range", "flint_str_parse_i64_range"},
+        {"str_repeat", "flint_str_repeat"},
+        {"str_replace", "flint_str_replace"},
+        {"str_reverse", "flint_str_reverse"},
+        {"str_rstrip", "flint_str_rstrip"},
+        {"str_skip_ws", "flint_str_skip_ws"},
+        {"str_starts_with", "flint_str_starts_with"},
+        {"str_substring", "flint_str_substring"},
+        {"str_title", "flint_str_title"},
+        {"str_to_bool", "flint_str_to_bool"},
+        {"str_to_f64", "flint_str_to_f64"},
+        {"str_to_i64", "flint_str_to_i64"},
+        {"str_to_lower", "flint_str_to_lower"},
+        {"str_to_upper", "flint_str_to_upper"},
+        {"str_trim", "flint_str_trim"},
+        {"str_word_end", "flint_str_word_end"},
+        {"system_cpu_count", "flint_system_cpu_count"},
+        {"system_error", "flint_system_error"},
+        {"system_last", "flint_system_last"},
+        {"system_memory_free", "flint_system_memory_free"},
+        {"system_memory_total", "flint_system_memory_total"},
+        {"system_os_version", "flint_system_os_version"},
+        {"system_platform", "flint_system_platform"},
+        {"system_supported", "flint_system_supported"},
+        {"system_temp_dir", "flint_system_temp_dir"},
+        {"system_uptime", "flint_system_uptime"},
+        {"tan", "flint_tan"},
+        {"tanh", "flint_tanh"},
+        {"tau", "flint_tau"},
+        {"tcp_accept", "flint_tcp_accept"},
+        {"tcp_close", "flint_tcp_close"},
+        {"tcp_connect", "flint_tcp_connect"},
+        {"tcp_listen", "flint_tcp_listen"},
+        {"tcp_recv", "flint_tcp_recv"},
+        {"tcp_recv_all", "flint_tcp_recv_all"},
+        {"tcp_send", "flint_tcp_send"},
+        {"tcp_set_timeout", "flint_tcp_set_timeout"},
+        {"temp_dir", "flint_temp_dir"},
+        {"test_run", "flint_test_run"},
+        {"thread_create", "flint_thread_create"},
+        {"thread_join", "flint_thread_join"},
+        {"thread_spawn", "flint_thread_spawn"},
+        {"time_diff", "flint_time_diff"},
+        {"time_duration", "flint_time_duration"},
+        {"time_format", "flint_time_format"},
+        {"time_free", "flint_time_free"},
+        {"time_now", "flint_time_now"},
+        {"time_ns", "flint_time_ns"},
+        {"time_ns_monotonic", "flint_time_ns_monotonic"},
+        {"time_parse", "flint_time_parse"},
+        {"timegm", "flint_timegm"},
+        {"toml_parse", "flint_toml_parse"},
+        {"trunc", "flint_trunc"},
+        {"tz_abbrev_at", "flint_tz_abbrev_at"},
+        {"tz_convert", "flint_tz_convert"},
+        {"tz_free", "flint_tz_free"},
+        {"tz_is_dst_at", "flint_tz_is_dst_at"},
+        {"tz_known", "flint_tz_known"},
+        {"tz_lookup", "flint_tz_lookup"},
+        {"tz_offset_at", "flint_tz_offset_at"},
+        {"tzdata_loaded", "flint_tzdata_loaded"},
+        {"ulp", "flint_ulp"},
+        {"unwrap", "flint_unwrap"},
+        {"unwrap_str", "flint_unwrap_str"},
+        {"url_decode", "flint_url_decode"},
+        {"url_encode", "flint_url_encode"},
+        {"uuid_v4", "flint_uuid_v4"},
+        {"uuid_v7", "flint_uuid_v7"},
+        {"value_arr", "flint_value_arr"},
+        {"value_arr_add", "flint_value_arr_add"},
+        {"value_arr_set", "flint_value_arr_set"},
+        {"value_as_bool", "flint_value_as_bool"},
+        {"value_as_f64", "flint_value_as_f64"},
+        {"value_as_i64", "flint_value_as_i64"},
+        {"value_as_str", "flint_value_as_str"},
+        {"value_at", "flint_value_at"},
+        {"value_bool", "flint_value_bool"},
+        {"value_clone", "flint_value_clone"},
+        {"value_encode", "flint_value_encode"},
+        {"value_f64", "flint_value_f64"},
+        {"value_free", "flint_value_free"},
+        {"value_free_string", "flint_value_free_string"},
+        {"value_i64", "flint_value_i64"},
+        {"value_key_at", "flint_value_key_at"},
+        {"value_len", "flint_value_len"},
+        {"value_null", "flint_value_null"},
+        {"value_obj", "flint_value_obj"},
+        {"value_obj_get", "flint_value_obj_get"},
+        {"value_obj_has", "flint_value_obj_has"},
+        {"value_obj_set", "flint_value_obj_set"},
+        {"value_path", "flint_value_path"},
+        {"value_path_i64", "flint_value_path_i64"},
+        {"value_path_str", "flint_value_path_str"},
+        {"value_str", "flint_value_str"},
+        {"value_to_string", "flint_value_to_string"},
+        {"value_type", "flint_value_type"},
+        {"value_value_at", "flint_value_value_at"},
+        {"vec_cap", "flint_vec_cap"},
+        {"vec_clear", "flint_vec_clear"},
+        {"vec_free", "flint_vec_free"},
+        {"vec_get", "flint_vec_get"},
+        {"vec_len", "flint_vec_len"},
+        {"vec_new", "flint_vec_new"},
+        {"vec_pop", "flint_vec_pop"},
+        {"vec_push", "flint_vec_push"},
+        {"vec_set", "flint_vec_set"},
+        {"vecf_cap", "flint_vecf_cap"},
+        {"vecf_clear", "flint_vecf_clear"},
+        {"vecf_data", "flint_vecf_data"},
+        {"vecf_free", "flint_vecf_free"},
+        {"vecf_get", "flint_vecf_get"},
+        {"vecf_len", "flint_vecf_len"},
+        {"vecf_new", "flint_vecf_new"},
+        {"vecf_pop", "flint_vecf_pop"},
+        {"vecf_push", "flint_vecf_push"},
+        {"vecf_set", "flint_vecf_set"},
+        {"vecp_cap", "flint_vecp_cap"},
+        {"vecp_clear", "flint_vecp_clear"},
+        {"vecp_data", "flint_vecp_data"},
+        {"vecp_free", "flint_vecp_free"},
+        {"vecp_get", "flint_vecp_get"},
+        {"vecp_len", "flint_vecp_len"},
+        {"vecp_new", "flint_vecp_new"},
+        {"vecp_pop", "flint_vecp_pop"},
+        {"vecp_push", "flint_vecp_push"},
+        {"vecp_set", "flint_vecp_set"},
+        {"weekday_from_days", "flint_weekday_from_days"},
+        {"write_file", "flint_write_file"},
+        {"yaml_parse", "flint_yaml_parse"},
+        {"zstd_capacity", "flint_zstd_capacity"},
+        {"zstd_decompress", "flint_zstd_decompress"},
+        {"zstd_error", "flint_zstd_error"},
+        {"zstd_last", "flint_zstd_last"},
+        {"zstd_len", "flint_zstd_len"}
+    };
+    return m;
+}
+static const std::string* flintBuiltinCanonical(const std::string& name) {
+    auto it = flintBuiltinAliases().find(name);
+    return it == flintBuiltinAliases().end() ? nullptr : &it->second;
 }
 
 // Dump escaping (mirrors stage1 lex_esc_dump): backslash, LF, CR.
@@ -2154,6 +2799,7 @@ public:
                     break;
                 case '&':
                     if (peek() == '&') { advance(); tokens.push_back(makeToken(TokenType::AMPERSAND_AMP, "&&")); }
+                    else if (peek() == '=') { advance(); tokens.push_back(makeToken(TokenType::AMP_EQ, "&=")); }
                     else { tokens.push_back(makeToken(TokenType::AMPERSAND, "&")); }
                     break;
                 case '+':
@@ -2187,13 +2833,22 @@ public:
                     else { tokens.push_back(makeToken(TokenType::BANG, "!")); }
                     break;
                 case '<':
-                    if (peek() == '=') { advance(); tokens.push_back(makeToken(TokenType::LE, "<=")); }
+                    if (peek() == '<' && peek(1) == '=') { advance(); advance(); tokens.push_back(makeToken(TokenType::SHL_EQ, "<<=")); }
+                    else if (peek() == '<') { advance(); tokens.push_back(makeToken(TokenType::SHL, "<<")); }
+                    else if (peek() == '=') { advance(); tokens.push_back(makeToken(TokenType::LE, "<=")); }
                     else { tokens.push_back(makeToken(TokenType::LT, "<")); }
                     break;
                 case '>':
-                    if (peek() == '=') { advance(); tokens.push_back(makeToken(TokenType::GE, ">=")); }
+                    if (peek() == '>' && peek(1) == '=') { advance(); advance(); tokens.push_back(makeToken(TokenType::SHR_EQ, ">>=")); }
+                    else if (peek() == '>') { advance(); tokens.push_back(makeToken(TokenType::SHR, ">>")); }
+                    else if (peek() == '=') { advance(); tokens.push_back(makeToken(TokenType::GE, ">=")); }
                     else { tokens.push_back(makeToken(TokenType::GT, ">")); }
                     break;
+                case '^':
+                    if (peek() == '=') { advance(); tokens.push_back(makeToken(TokenType::CARET_EQ, "^=")); }
+                    else { tokens.push_back(makeToken(TokenType::CARET, "^")); }
+                    break;
+                case '~': tokens.push_back(makeToken(TokenType::TILDE, "~")); break;
                     case '.':
                         if (peek() == '.' && peek(1) == '.') { advance(); advance(); tokens.push_back(makeToken(TokenType::ELLIPSIS, "...")); }
                         else if (peek() == '.') { advance(); tokens.push_back(makeToken(TokenType::DOTDOT, "..")); }
@@ -2204,6 +2859,7 @@ public:
                     case '|':
                         if (peek() == '|') { advance(); tokens.push_back(makeToken(TokenType::PIPE_PIPE, "||")); }
                         else if (peek() == '>') { advance(); tokens.push_back(makeToken(TokenType::PIPE, "|>")); }
+                        else if (peek() == '=') { advance(); tokens.push_back(makeToken(TokenType::PIPE_EQ, "|=")); }
                         else { tokens.push_back(makeToken(TokenType::PIPE, "|")); }
                         break;
                 case '"': tokens.push_back(readString()); break;
@@ -2542,6 +3198,11 @@ struct PyBlockStmtAST : ExprAST {
 struct ArrayExprAST : ExprAST {
     std::vector<std::unique_ptr<ExprAST>> elements;
     std::vector<bool> spreadFlags; // true if element is a spread (...expr)
+    // M7: element type when the literal appears under an array
+    // annotation (`a: [f64] = [...]`) or a `-> [f64]` return. Without a
+    // hint, float literals keep the legacy tensor meaning.
+    Type elemType;
+    bool hasElemType = false;
     ArrayExprAST() : ExprAST(NodeKind::Array) {}
 };
 
@@ -2563,7 +3224,11 @@ struct IndexExprAST : ExprAST {
 
 struct RefExprAST : ExprAST {
     std::unique_ptr<ExprAST> target;
-    explicit RefExprAST(std::unique_ptr<ExprAST> t) : ExprAST(NodeKind::Ref), target(std::move(t)) {}
+    // `&mut x` is an exclusive loan: it may coexist with no other borrow and
+    // forbids using the owner directly until the loan ends. `&x` is shared.
+    bool isMutable = false;
+    explicit RefExprAST(std::unique_ptr<ExprAST> t, bool mut = false)
+        : ExprAST(NodeKind::Ref), target(std::move(t)), isMutable(mut) {}
 };
 
 struct DerefExprAST : ExprAST {
@@ -2873,7 +3538,10 @@ struct FunctionAST : ExprAST {
     std::vector<SourceLocation> paramLocs;
     std::vector<std::unique_ptr<ExprAST>> defaults; // default values for params
     Type returnType;
-    // Phase 2 / 2A: was the return type WRITTEN (`-> T`) or inferred from
+    // Owning source file (gSourceMap id), recorded by the parser so
+    // codegen/checker diagnostics emitted per function point into the
+    // file the function was written in, not always the main file.
+    int fileId = -1;
     // the body? Only a written one is a contract the checker may enforce.
     bool returnTypeWasAnnotated = false;
     std::unique_ptr<ExprAST> body;
@@ -2904,6 +3572,56 @@ struct ProgramAST {
     std::vector<std::string> imports;
     std::vector<std::unique_ptr<VarDeclAST>> globals;
     std::vector<std::unique_ptr<ExprAST>> topStmts;
+};
+
+// Typed HIR node. Defined before Codegen so the emitter can consume the
+// control-flow tree; `origin` points at the checked AST expression for the
+// leaves that the incremental migration has not moved yet.
+struct HirNode {
+    std::string op;
+    std::string text;
+    // Dump-only annotation (e.g. a struct-literal field name, or "spread"
+    // on an array element). Kept OUT of `text`: the emitter reads semantic
+    // payloads from `text` (a var kid's name, a binary kid's operator
+    // char), and decorating it here once corrupted both (field kid text
+    // became "va = x", so var/binary emission read garbage).
+    std::string label;
+    Type type;
+    bool typed = false;
+    bool isMutable = false;
+    bool isStructPattern = false;
+    bool sliceHasStart = false;
+    bool sliceHasEnd = false;
+    std::vector<std::string> names;
+    ExprAST* origin = nullptr;
+    std::vector<std::unique_ptr<HirNode>> kids;
+
+    // Expression payloads promoted out of `text` so the emitter does not
+    // have to parse the pretty-printed HIR. Only the fields relevant to
+    // `op` are populated.
+    bool isFloat = false;
+    bool isInt = false;
+    int64_t intValue = 0;
+    double floatValue = 0.0;
+    std::string stringValue;
+    std::string callee;
+    std::vector<Type> typeArgs;
+    std::string fieldName;
+    std::string structName;
+    std::string enumName;
+    std::string variantName;
+    std::vector<std::string> bindNames;
+    std::vector<bool> spreadFlags;
+    std::vector<std::string> mapKeys;
+    std::vector<std::string> structFieldNames;
+    int rank = 0;
+    std::vector<double> tensorValues;
+    Type castTarget;
+    std::vector<std::pair<std::string, Type>> lambdaParams;
+    std::vector<std::string> lambdaCaptures;
+    size_t rows = 0;
+    size_t cols = 0;
+    bool unchecked = false;
 };
 
 // ============================================================================
@@ -3728,6 +4446,7 @@ struct Symbol {
     bool isMutable = false;
     bool moved = false;
     int borrowCount = 0;
+    int mutBorrowCount = 0; // subset of borrowCount created by &mut
     // Lambda binding (P0-6 closure conversion; re-added after 2026-09-14
     // wipe): the name refers to an outlined function. Direct calls rewrite
     // to it with by-value captures; any other use is an error.
@@ -3813,6 +4532,7 @@ public:
     void enterScope() {
         scopes.emplace_back();
         borrowRecords.emplace_back();
+        mutBorrowRecords.emplace_back();
     }
 
     void exitScope() {
@@ -3822,6 +4542,13 @@ public:
                 if (sym) sym->borrowCount -= pair.second;
             }
             borrowRecords.pop_back();
+        }
+        if (!mutBorrowRecords.empty()) {
+            for (auto& pair : mutBorrowRecords.back()) {
+                auto* sym = lookup(pair.first);
+                if (sym) sym->mutBorrowCount -= pair.second;
+            }
+            mutBorrowRecords.pop_back();
         }
         if (!scopes.empty()) scopes.pop_back();
     }
@@ -3874,18 +4601,27 @@ public:
         return scopes.back().count(name) > 0;
     }
 
-    void recordBorrow(const std::string& name) {
+    void recordBorrow(const std::string& name, bool mut = false) {
         if (!borrowRecords.empty()) {
+            bool found = false;
             for (auto& pair : borrowRecords.back()) {
-                if (pair.first == name) { pair.second++; return; }
+                if (pair.first == name) { pair.second++; found = true; break; }
             }
-            borrowRecords.back().emplace_back(name, 1);
+            if (!found) borrowRecords.back().emplace_back(name, 1);
+        }
+        if (mut && !mutBorrowRecords.empty()) {
+            bool found = false;
+            for (auto& pair : mutBorrowRecords.back()) {
+                if (pair.first == name) { pair.second++; found = true; break; }
+            }
+            if (!found) mutBorrowRecords.back().emplace_back(name, 1);
         }
     }
 
 private:
     std::vector<std::unordered_map<std::string, Symbol>> scopes;
     std::vector<std::vector<std::pair<std::string, int>>> borrowRecords;
+    std::vector<std::vector<std::pair<std::string, int>>> mutBorrowRecords;
 };
 
 // ============================================================================
@@ -3903,6 +4639,56 @@ public:
     void setSkipBodies(bool s) { skipBodies = s; }
     // The file this parser reads, so a diagnostic can point into it.
     int fileId = 0;
+    // Seed return-type knowledge from imported files (token prescan in
+    // processFile) so parse-time inference and method classification see
+    // user functions defined in other modules. This file's own prescan
+    // overwrites seeded entries on conflict (local definitions win).
+    void seedReturnTypes(const std::unordered_map<std::string, Type>& m) {
+        for (auto& kv : m) fnReturnTypes.emplace(kv.first, kv.second);
+    }
+    // Register an imported struct/enum NAME (empty def) so annotations
+    // naming donor types resolve in this file (`p: Point = make_point()`).
+    // Field/variant detail comes from the merged program at codegen;
+    // the parser registry is only consulted for name membership here.
+    void seedTypeName(const std::string& name, bool isEnum) {
+        if (isEnum) {
+            if (!enumRegistry.count(name)) { EnumDef ed; ed.name = name; enumRegistry[name] = ed; }
+        } else {
+            if (!structRegistry.count(name)) { StructDef sd; sd.name = name; structRegistry[name] = sd; }
+        }
+    }
+    const std::unordered_map<std::string, Type>& returnTypes() const { return fnReturnTypes; }
+    void prescanOnly() { prescanSignatures(); }
+    // Register struct/enum NAMES from this file's token stream (empty
+    // defs) so a following prescanSignatures() can resolve `-> Point`
+    // returns. Without this, cross-file signature seeding was blind to
+    // struct/enum types and importers inferred i64 for struct-returning
+    // calls (spurious E0008s at use sites). Field/variant detail is
+    // irrelevant here: readTypeFromTokens only tests membership.
+    void prescanTypeNames() {
+        while (lexer.ensure(lexer.getTokens().size()).type != TokenType::END_OF_FILE) {}
+        const auto& toks = lexer.getTokens();
+        for (size_t i = 0; i + 1 < toks.size(); i++) {
+            bool isStruct = toks[i].type == TokenType::KW_STRUCT;
+            bool isEnum = toks[i].type == TokenType::KW_ENUM;
+            if (!isStruct && !isEnum) continue;
+            if (toks[i + 1].type != TokenType::IDENTIFIER) continue;
+            const std::string& nm = toks[i + 1].lexeme;
+            if (isStruct) {
+                if (!structRegistry.count(nm)) {
+                    StructDef sd;
+                    sd.name = nm;
+                    structRegistry[nm] = sd;
+                }
+            } else {
+                if (!enumRegistry.count(nm)) {
+                    EnumDef ed;
+                    ed.name = nm;
+                    enumRegistry[nm] = ed;
+                }
+            }
+        }
+    }
     size_t getPos() const { return pos; }
     void setPos(size_t p) { pos = p; lexer.ensure(p); }
     bool isInEmitMode() const { return emitMode; }
@@ -3936,6 +4722,10 @@ public:
     // i64" (a call to flint_regex_replace, flint_str_*, ...). One registry
     // removes the class, not just the instances.
     Type inferCallType(const std::string& callee) {
+        // M7 handle kinds: the registry types these as opaque ptr, which
+        // loses the element width indexing/len/for-in need.
+        if (callee == "flint_vecf_new") return Type::vecf();
+        if (callee == "flint_vecp_new") return Type::vecp();
         // An INDIRECT call (`h = inc; h(5)`) is typed by the binding's fn
         // signature. A local binding shadows a builtin of the same name, so
         // it is consulted first.
@@ -3981,6 +4771,11 @@ public:
     }
 
     static Type inferCallTypeFallback(const std::string& callee) {
+        // M7 handle kinds (see inferCallType): the registry types these
+        // as opaque ptr, which loses the element width for indexing.
+        if (callee == "flint_vecf_new") return Type::vecf();
+        if (callee == "flint_vecp_new") return Type::vecp();
+        if (callee == "flint_str_parse_f64_range") return Type::f64();
         // Void builtins first: several share a prefix with a value-returning
         // family (flint_map_free vs flint_map_new).
         static const std::unordered_set<std::string> kVoid = {
@@ -3992,6 +4787,9 @@ public:
             "flint_bytes_free", "flint_bytes_set",
             "flint_null_check", "flint_array_set_ptr", "flint_srand",
             "flint_vec_free", "flint_vec_set", "flint_vec_push", "flint_vec_clear",
+            "flint_vecf_free", "flint_vecf_set", "flint_vecf_push", "flint_vecf_clear",
+            "flint_vecp_free", "flint_vecp_set", "flint_vecp_push", "flint_vecp_clear",
+            "flint_value_arr_set",
             "flint_map_free", "flint_map_set", "flint_sb_free", "flint_sb_append",
             "flint_sb_append_char", "flint_sb_append_i64", "flint_sb_append_f64",
             "flint_exit", "flint_sleep_ms", "flint_assert", "flint_assert_eq_i64",
@@ -4011,7 +4809,7 @@ public:
 
         // Opaque handles and strings: bare pointers.
         static const std::unordered_set<std::string> kPtr = {
-            "flint_vec_new", "flint_array_slice", "flint_sb_new", "flint_sb_build",
+            "flint_vec_new", "flint_vecf_new", "flint_vecp_new", "flint_array_slice", "flint_sb_new", "flint_sb_build",
             "flint_map_keys", "flint_array_data", "flint_array_data_ptr",
             "flint_array_get_ptr", "flint_bytes_data",
             "flint_str_concat", "flint_str_substring", "flint_str_upper",
@@ -4184,10 +4982,13 @@ public:
             return true;
         }
         if (t.type == TokenType::IDENTIFIER) {
+            if (t.lexeme == "void") { out = Type::void_(); i++; return true; }
             // The declaration pre-pass must see `-> bytes`; otherwise a
             // forward call to a bytes-returning function infers i64 and the
             // module is rejected by the verifier.
             if (t.lexeme == "bytes") { out = Type::bytes(); i++; return true; }
+            if (t.lexeme == "vecf") { out = Type::vecf(); i++; return true; }
+            if (t.lexeme == "vecp") { out = Type::vecp(); i++; return true; }
             if (structRegistry.count(t.lexeme)) { out = Type::struct_(t.lexeme); i++; return true; }
             if (enumRegistry.count(t.lexeme)) { out = Type::enum_(t.lexeme); i++; return true; }
         }
@@ -4421,6 +5222,7 @@ public:
         bool retAnnotated = false;
         if (match(TokenType::ARROW)) { retType = parseType(); retAnnotated = true; }
         auto fn = std::make_unique<FunctionAST>();
+        fn->fileId = fileId;
         fn->name = nameTok.lexeme;
         fn->params = std::move(params);
         fn->paramLocs = std::move(paramLocs);
@@ -4439,10 +5241,18 @@ public:
             varTypeMap[p.first] = p.second;
         }
         fn->bodyStart = pos;
-        fn->body = parseBlock();
+        {
+            Type savedFnRet = curFnRetType;
+            bool savedFnRetKnown = curFnRetKnown;
+            curFnRetType = retType;
+            curFnRetKnown = retAnnotated;
+            fn->body = parseBlock();
+            curFnRetType = savedFnRet;
+            curFnRetKnown = savedFnRetKnown;
+        }
         fn->bodyEnd = pos;
         // Auto-infer return type from last expression if no arrow given
-        if (retType.kind == TypeKind::Void && fn->body && fn->body->kind == NodeKind::Block) {
+        if (!retAnnotated && retType.kind == TypeKind::Void && fn->body && fn->body->kind == NodeKind::Block) {
             auto* block = static_cast<BlockStmtAST*>(fn->body.get());
             if (!block->stmts.empty()) {
                 auto& last = block->stmts.back();
@@ -4567,6 +5377,15 @@ private:
     // call to an already-declared function infers its real type instead of
     // the builtins table's i64 fallback.
     std::unordered_map<std::string, Type> fnReturnTypes;
+    // M7 literal hints: the element type an annotation promises for the
+    // next array literal parsed (declaration `a: [f64] = [...]` or a
+    // `-> [f64]` return), and the enclosing function's annotated return
+    // type while its body is parsed. Consumed by the first literal parse
+    // under the hint; saved/restored around nested fn/lambda bodies.
+    bool arrayHintActive = false;
+    Type arrayHintType;
+    Type curFnRetType;
+    bool curFnRetKnown = false;
     // The full signatures of the functions parsed so far (name -> fn type),
     // so a NAMED function used as a value is typed like codegen types it.
     // recordFnSignature is the one writer.
@@ -4592,6 +5411,10 @@ private:
     // Narrow provenance: composition results (f() + [1.5]) may keep a stale
     // flag — such programs are already built on garbage values.
     bool lastEmitValueTensor = false;
+    // Emit-mode value->FlintType side channel (variable loads), so
+    // flint_array_get/set and index loads can pick the element width
+    // without an AST. Only the plain variable/global load sites record.
+    std::unordered_map<llvm::Value*, Type> emitValueTypes;
     bool skipBodies = false;
     bool inOptParens = false;
 
@@ -4683,6 +5506,7 @@ private:
             return Type::fn_(std::move(ps), ret);
         }
         if (match(TokenType::AMPERSAND)) {
+            match(TokenType::KW_MUT); // `&mut T` is the same reference type
             Type inner = parseType();
             return Type::ref(inner);
         }
@@ -4694,10 +5518,16 @@ private:
         if (match(TokenType::IDENTIFIER)) {
             std::string name = previous().lexeme;
             if (name == "map") return Type::map();
+            // `void` as an explicit annotation (`fn f() -> void`) is the
+            // same type as an inferred void return; spelling it out used
+            // to be E0129 "unknown type".
+            if (name == "void") return Type::void_();
             // `bytes` is contextual, not a lexer keyword: a variable or
             // function may still be named `bytes`. In TYPE position it is
             // the byte-buffer type.
             if (name == "bytes") return Type::bytes();
+            if (name == "vecf") return Type::vecf();
+            if (name == "vecp") return Type::vecp();
             if (structRegistry.count(name)) return Type::struct_(name);
             if (enumRegistry.count(name)) return Type::enum_(name);
             for (auto& tp : parserTypeParams) if (tp == name) return Type::typeParam(name);
@@ -4720,7 +5550,20 @@ private:
                 return Type::i64();
             }
             case NodeKind::String: return Type::str();
-            case NodeKind::Array: return Type::array(Type::i64());
+            case NodeKind::Array: {
+                // M7: hinted literals take the annotation's element type;
+                // otherwise the first element's scalar type (mixed kinds
+                // stay [i64] here and fail loudly at emission, as before).
+                auto* a = static_cast<ArrayExprAST*>(expr);
+                if (a->hasElemType) return Type::array(a->elemType);
+                if (!a->elements.empty()) {
+                    Type t = inferType(a->elements[0].get());
+                    if (t.kind == TypeKind::I64 || t.kind == TypeKind::F64 || t.kind == TypeKind::Str ||
+                        t.kind == TypeKind::Bool || t.kind == TypeKind::Ptr)
+                        return Type::array(t);
+                }
+                return Type::array(Type::i64());
+            }
             case NodeKind::MapLiteral: return Type::map();
             case NodeKind::Cast: return static_cast<CastExprAST*>(expr)->target;
             // A tensor handle is an OPAQUE POINTER, exactly like the value
@@ -4811,6 +5654,16 @@ private:
                     return Type::struct_(sl->structName);
                 return Type::i64();
             }
+            case NodeKind::Index: {
+                // M7: an index into a [T] array has type T (bytes/str/map
+                // reads stay i64, as before).
+                auto* ix = static_cast<IndexExprAST*>(expr);
+                Type base = ix->base ? inferType(ix->base.get()) : Type::i64();
+                if (base.kind == TypeKind::VecF) return Type::f64();
+                if (base.kind == TypeKind::VecP) return Type::ptr_();
+                if (base.kind == TypeKind::Array && base.elemType) return *base.elemType;
+                return Type::i64();
+            }
             case NodeKind::Compare: return Type::i64();
             case NodeKind::Ref: return inferType(static_cast<RefExprAST*>(expr)->target.get());
             default: return Type::i64();
@@ -4871,6 +5724,7 @@ private:
         bool isDecl = !check(TokenType::LBRACE);
 
         auto fn = std::make_unique<FunctionAST>();
+        fn->fileId = fileId;
         fn->name = nameTok.lexeme;
         fn->typeParams = std::move(typeParams);
         fn->params = std::move(params);
@@ -4881,6 +5735,12 @@ private:
         fn->returnTypeWasAnnotated = retAnnotated;
         fn->isDeclaration = isDecl;
         fn->loc = nameTok.loc;
+        // Record the declared return type BEFORE parsing the body (as the
+        // keywordless path does): a recursive call inside the body must
+        // infer this function's real return type, not the i64 fallback --
+        // struct-returning recursion otherwise typed its results i64 and
+        // failed emission with a spurious argument-type error.
+        fnReturnTypes[fn->name] = retType;
 
         if (!isDecl) {
             if (skipBodies && retType.kind == TypeKind::Void) {
@@ -4889,10 +5749,18 @@ private:
                 fn->bodyEnd = pos;
             } else {
                 fn->bodyStart = pos;
-                fn->body = parseBlock();
+                {
+                    Type savedFnRet = curFnRetType;
+                    bool savedFnRetKnown = curFnRetKnown;
+                    curFnRetType = retType;
+                    curFnRetKnown = retAnnotated;
+                    fn->body = parseBlock();
+                    curFnRetType = savedFnRet;
+                    curFnRetKnown = savedFnRetKnown;
+                }
                 fn->bodyEnd = pos;
                 // Auto-infer return type from last expression if no arrow given
-                if (retType.kind == TypeKind::Void && fn->body && fn->body->kind == NodeKind::Block) {
+                if (!retAnnotated && retType.kind == TypeKind::Void && fn->body && fn->body->kind == NodeKind::Block) {
                     auto* block = static_cast<BlockStmtAST*>(fn->body.get());
                     if (!block->stmts.empty()) {
                         auto& last = block->stmts.back();
@@ -4920,7 +5788,7 @@ private:
                 //     fn later() -> str { return "hello" }
                 //
                 // failed to compile with an internal LLVM error.
-                if (retType.kind == TypeKind::Void && fn->body &&
+                if (!retAnnotated && retType.kind == TypeKind::Void && fn->body &&
                     fn->body->kind == NodeKind::Block) {
                     auto* block = static_cast<BlockStmtAST*>(fn->body.get());
                     for (auto& st : block->stmts) {
@@ -5087,7 +5955,16 @@ private:
         node->loc = previous().loc;
         advance(); // 'return'
         if (!check(TokenType::SEMICOLON) && !check(TokenType::NEWLINE) && !check(TokenType::RBRACE) && !isAtEnd()) {
+            // M7: a `-> [T]` function's returned literal is a typed array.
+            bool savedHintActive = arrayHintActive;
+            Type savedHintType = arrayHintType;
+            if (curFnRetKnown && curFnRetType.kind == TypeKind::Array && curFnRetType.elemType) {
+                arrayHintActive = true;
+                arrayHintType = *curFnRetType.elemType;
+            }
             node->value = parseExpression();
+            arrayHintActive = savedHintActive;
+            arrayHintType = savedHintType;
         }
         match(TokenType::SEMICOLON);
         match(TokenType::NEWLINE);
@@ -5238,8 +6115,15 @@ private:
             Type savedCTy = Type::i64();
             auto csit = varTypeMap.find(loopVar.lexeme);
             if (csit != varTypeMap.end()) savedCTy = csit->second;
+            // M7: over a [T] collection the loop variable has type T.
+            Type collTyPre = inferType(startExpr.get());
+            Type loopVarTy = Type::i64();
+            if (collTyPre.kind == TypeKind::VecF) loopVarTy = Type::f64();
+            else if (collTyPre.kind == TypeKind::VecP) loopVarTy = Type::ptr_();
+            else if (collTyPre.kind == TypeKind::Array && collTyPre.elemType)
+                loopVarTy = *collTyPre.elemType;
             declaredVars.insert(loopVar.lexeme);
-            varTypeMap[loopVar.lexeme] = Type::i64();
+            varTypeMap[loopVar.lexeme] = loopVarTy;
             auto body = parseBlock();
             if (!hadCLoop) {
                 declaredVars.erase(loopVar.lexeme);
@@ -5254,13 +6138,14 @@ private:
             std::string idxVar = "__idx";
             Type collTy = inferType(startExpr.get());
             bool isArray = collTy.kind == TypeKind::Array;
+            bool isVec = collTy.kind == TypeKind::VecF || collTy.kind == TypeKind::VecP;
             bool isStr = collTy.kind == TypeKind::Str;
             // A2: only arrays and strings are iterable. Anything else
             // (int/map/void/...) used to fall through to vec-runtime calls
             // (or a str fallback) on a non-vec value → JIT segfault or
             // silent skip. Fail loudly instead (matches stage3 e_for:
             // "for needs range, array or str").
-            if (!isArray && !isStr) {
+            if (!isArray && !isStr && !isVec) {
                 parseError("E0079", "for-in needs an array or str collection");
                 return nullptr;
             }
@@ -5306,13 +6191,40 @@ private:
                     decl->loc = loopVar.loc;
                     block->stmts.push_back(std::move(decl));
                 }
+            } else if (isVec) {
+                // M7: vec handles are pointers already -- data/len come
+                // from direct accessor calls (no ref-of-slice needed).
+                dataVar = "__coll_data";
+                lenVar = "__coll_len";
+                {
+                    auto var = std::make_unique<VariableExprAST>(collVar);
+                    std::vector<std::unique_ptr<ExprAST>> a;
+                    a.push_back(std::move(var));
+                    auto call = std::make_unique<CallExprAST>(
+                        collTy.kind == TypeKind::VecF ? "flint_vecf_data" : "flint_vecp_data", std::move(a));
+                    call->loc = loopVar.loc;
+                    auto decl = std::make_unique<VarDeclAST>(dataVar, false, Type::ptr_(), std::move(call));
+                    decl->loc = loopVar.loc;
+                    block->stmts.push_back(std::move(decl));
+                }
+                {
+                    auto var = std::make_unique<VariableExprAST>(collVar);
+                    std::vector<std::unique_ptr<ExprAST>> a;
+                    a.push_back(std::move(var));
+                    auto call = std::make_unique<CallExprAST>(
+                        collTy.kind == TypeKind::VecF ? "flint_vecf_len" : "flint_vecp_len", std::move(a));
+                    call->loc = loopVar.loc;
+                    auto decl = std::make_unique<VarDeclAST>(lenVar, false, Type::i64(), std::move(call));
+                    decl->loc = loopVar.loc;
+                    block->stmts.push_back(std::move(decl));
+                }
             }
 
             // while __idx < len(__coll) { ... } — kind-aware
             auto whileStmt = std::make_unique<WhileStmtAST>();
             whileStmt->loc = loopVar.loc;
             std::unique_ptr<ExprAST> lenExpr;
-            if (isArray) {
+            if (isArray || isVec) {
                 lenExpr = std::make_unique<VariableExprAST>(lenVar);
             } else {
                 // isStr (non-array/non-str rejected above).
@@ -5329,13 +6241,23 @@ private:
             auto bodyBlock = static_cast<BlockStmtAST*>(body.get());
             // let x = coll[idx] — array uses hoisted data ptr (no borrow of __coll)
             std::unique_ptr<ExprAST> elementInit;
-            if (isArray) {
+            if (isArray || isVec) {
+                // M7: read elements at the collection's element width
+                // (the i64 read used to reinterpret f64/ptr bits).
+                std::string readFn = "flint_array_read_i64";
+                if (collTy.kind == TypeKind::VecF) readFn = "flint_array_read_f64";
+                else if (collTy.kind == TypeKind::VecP) readFn = "flint_array_read_ptr";
+                else if (collTy.kind == TypeKind::Array && collTy.elemType) {
+                    if (collTy.elemType->kind == TypeKind::F64) readFn = "flint_array_read_f64";
+                    else if (collTy.elemType->kind == TypeKind::Str || collTy.elemType->kind == TypeKind::Ptr)
+                        readFn = "flint_array_read_ptr";
+                }
                 auto d = std::make_unique<VariableExprAST>(dataVar);
                 auto idx = std::make_unique<VariableExprAST>(idxVar);
                 std::vector<std::unique_ptr<ExprAST>> a;
                 a.push_back(std::move(d));
                 a.push_back(std::move(idx));
-                elementInit = std::make_unique<CallExprAST>("flint_array_read_i64", std::move(a));
+                elementInit = std::make_unique<CallExprAST>(readFn, std::move(a));
             } else {
                 // isStr (non-array/non-str rejected above).
                 auto base = std::make_unique<VariableExprAST>(collVar);
@@ -5344,7 +6266,7 @@ private:
             }
             auto getCall = std::move(elementInit);
             getCall->loc = loopVar.loc;
-            auto elementDecl = std::make_unique<VarDeclAST>(loopVar.lexeme, false, Type::i64(), std::move(getCall));
+            auto elementDecl = std::make_unique<VarDeclAST>(loopVar.lexeme, false, loopVarTy, std::move(getCall));
             elementDecl->loc = loopVar.loc;
             bodyBlock->stmts.insert(bodyBlock->stmts.begin(), std::move(elementDecl));
 
@@ -5434,7 +6356,18 @@ private:
         if (!match(TokenType::COLON_EQ)) {
             consume(TokenType::ASSIGN, "expected '=' or ':=' in variable declaration");
         }
+        // M7: an `[T]` annotation types the literal itself (not just the
+        // variable), so `[1.5, 2.5]` under `[f64]` is an array, while the
+        // same literal unannotated keeps its tensor meaning.
+        bool savedHintActive = arrayHintActive;
+        Type savedHintType = arrayHintType;
+        if (hasTypeAnnotation && varType.kind == TypeKind::Array && varType.elemType) {
+            arrayHintActive = true;
+            arrayHintType = *varType.elemType;
+        }
         auto init = parseExpression();
+        arrayHintActive = savedHintActive;
+        arrayHintType = savedHintType;
         // Hang/segfault insurance (Bug-1 class): a failed RHS must never be
         // dereferenced below, and the caller must always make progress.
         if (!init) {
@@ -5457,7 +6390,7 @@ private:
                     break;
                 }
                 case NodeKind::Array:
-                    varType = Type::array(Type::i64());
+                    varType = inferType(init.get());
                     break;
                 case NodeKind::Variable:
                     // varTypeMap, the closed block's snapshot, and the
@@ -5544,21 +6477,29 @@ private:
     }
 
     // ---- expression precedence ----
-    int getPrec(TokenType t) {
-        switch (t) {
+    // Bitwise ops follow C binding: shifts (45) sit below additive (50)
+    // and above comparison (40); & ^ | (38/37/36) sit below comparison
+    // and above && (35). Plain `|` is bit-or; only `|>` is the pipeline
+    // operator (20) -- the PIPE token carries both lexemes.
+    int getPrec(const Token& tok) {
+        switch (tok.type) {
             case TokenType::AT:    return 55;
             case TokenType::STAR:
             case TokenType::SLASH:
             case TokenType::MODULO: return 60;
             case TokenType::PLUS:
             case TokenType::MINUS: return 50;
+            case TokenType::SHL:
+            case TokenType::SHR:   return 45;
             case TokenType::EQ_EQ:
             case TokenType::NE:    return 40;
             case TokenType::LT:
             case TokenType::GT:
             case TokenType::LE:
             case TokenType::GE:    return 40;
-            case TokenType::PIPE: return 20;
+            case TokenType::AMPERSAND: return 38;
+            case TokenType::CARET:     return 37;
+            case TokenType::PIPE: return tok.lexeme == "|>" ? 20 : 36;
             case TokenType::PIPE_PIPE:
             case TokenType::KW_OR: return 30;
             case TokenType::AMPERSAND_AMP:
@@ -5596,6 +6537,17 @@ private:
                 n == "flint_str_join" || n == "flint_i64_to_string" ||
                 n == "flint_f64_to_string" || n == "flint_map_keys")
                 return 1;
+            // User functions (including imported ones, whose return types
+            // are seeded into fnReturnTypes by processFile's prescan): a
+            // str/map-returning call classifies chained methods such as
+            // `make_str().upper()`. Builtins are excluded on purpose --
+            // the inference fallback types opaque handles (vec/sb) as
+            // str, which would misclassify them here.
+            if (!gBuiltinTypes.count(n)) {
+                Type ct = inferCallType(n);
+                if (ct.kind == TypeKind::Str) return 1;
+                if (ct.kind == TypeKind::Map) return 2;
+            }
         }
         return 0;
     }
@@ -5849,6 +6801,7 @@ private:
                 } else {
                     consume(TokenType::RBRACKET, "expected ']' after index");
                     auto idxNode = std::make_unique<IndexExprAST>(std::move(lhs), std::move(idx));
+                    if (match(TokenType::BANG)) idxNode->unchecked = true;
                     idxNode->loc = previous().loc;
                     lhs = std::move(idxNode);
                 }
@@ -5953,12 +6906,15 @@ private:
             return assign;
         }
         // Compound assignment: `x += e` desugars to `x = x + e` (likewise
-        // -= *= /= %=). Without this the statement parser makes no progress
-        // on the _EQ token and the block loop spins forever (hang, not error).
+        // -= *= /= %=, and the bitwise &= |= ^= <<= >>= via the string-op
+        // Compare node). Without this the statement parser makes no
+        // progress on the _EQ token and the block loop spins forever.
         if (check(TokenType::IDENTIFIER) &&
             (peek(1).type == TokenType::PLUS_EQ || peek(1).type == TokenType::MINUS_EQ ||
              peek(1).type == TokenType::STAR_EQ || peek(1).type == TokenType::SLASH_EQ ||
-             peek(1).type == TokenType::MODULO_EQ)) {
+             peek(1).type == TokenType::MODULO_EQ || peek(1).type == TokenType::AMP_EQ ||
+             peek(1).type == TokenType::PIPE_EQ || peek(1).type == TokenType::CARET_EQ ||
+             peek(1).type == TokenType::SHL_EQ || peek(1).type == TokenType::SHR_EQ)) {
             std::string name = peek().lexeme;
             if (!declaredVars.count(name) && !globalVarNames.count(name)) {
                 parseError("E0136", "variable '" + name + "' not declared");
@@ -5966,15 +6922,26 @@ private:
             }
             Token nameTok = advance();
             Token opTok = advance(); // '+=' etc.
-            char op = '+';
-            if (opTok.type == TokenType::MINUS_EQ) op = '-';
-            else if (opTok.type == TokenType::STAR_EQ) op = '*';
-            else if (opTok.type == TokenType::SLASH_EQ) op = '/';
-            else if (opTok.type == TokenType::MODULO_EQ) op = '%';
             auto rhs = parseExpression();
             auto lhsVar = std::make_unique<VariableExprAST>(nameTok.lexeme);
             lhsVar->loc = nameTok.loc;
-            auto bin = std::make_unique<BinaryExprAST>(op, std::move(lhsVar), std::move(rhs));
+            std::unique_ptr<ExprAST> bin;
+            if (opTok.type == TokenType::AMP_EQ || opTok.type == TokenType::PIPE_EQ ||
+                opTok.type == TokenType::CARET_EQ || opTok.type == TokenType::SHL_EQ ||
+                opTok.type == TokenType::SHR_EQ) {
+                const char* bop = opTok.type == TokenType::AMP_EQ ? "&" :
+                    opTok.type == TokenType::PIPE_EQ ? "|" :
+                    opTok.type == TokenType::CARET_EQ ? "^" :
+                    opTok.type == TokenType::SHL_EQ ? "<<" : ">>";
+                bin = std::make_unique<CompareExprAST>(bop, std::move(lhsVar), std::move(rhs));
+            } else {
+                char op = '+';
+                if (opTok.type == TokenType::MINUS_EQ) op = '-';
+                else if (opTok.type == TokenType::STAR_EQ) op = '*';
+                else if (opTok.type == TokenType::SLASH_EQ) op = '/';
+                else if (opTok.type == TokenType::MODULO_EQ) op = '%';
+                bin = std::make_unique<BinaryExprAST>(op, std::move(lhsVar), std::move(rhs));
+            }
             bin->loc = nameTok.loc;
             auto assign = std::make_unique<AssignExprAST>(nameTok.lexeme, std::move(bin));
             assign->loc = nameTok.loc;
@@ -5991,16 +6958,19 @@ private:
             auto* ix = static_cast<IndexExprAST*>(lhs.get());
             bool isArray = false;
             bool isBytes = false;
+            std::string setFn = "flint_array_set";
             if (ix->base && ix->base->kind == NodeKind::Variable) {
                 auto* bv = static_cast<VariableExprAST*>(ix->base.get());
                 auto it = varTypeMap.find(bv->name);
                 if (it != varTypeMap.end()) {
                     if (it->second.kind == TypeKind::Array) isArray = true;
                     else if (it->second.kind == TypeKind::Bytes) isBytes = true;
+                    else if (it->second.kind == TypeKind::VecF) { isArray = true; setFn = "flint_vecf_set"; }
+                    else if (it->second.kind == TypeKind::VecP) { isArray = true; setFn = "flint_vecp_set"; }
                 }
             }
             if (!isArray && !isBytes) {
-                parseError("E0309", "index assignment requires an array or bytes variable");
+                parseError("E0309", "index assignment requires an array, bytes or vec variable");
                 advance(); // '=' — guarantee progress, never spin
                 auto sink = parseExpression();
                 (void)sink;
@@ -6015,7 +6985,7 @@ private:
             sargs.push_back(std::move(ix->index));
             sargs.push_back(std::move(rhs));
             auto setCall = std::make_unique<CallExprAST>(
-                isBytes ? "flint_bytes_set" : "flint_array_set", std::move(sargs));
+                isBytes ? "flint_bytes_set" : setFn, std::move(sargs));
             setCall->loc = aloc;
             return setCall;
         }
@@ -6025,14 +6995,14 @@ private:
     std::unique_ptr<ExprAST> parseBinaryOpRHS(int exprPrec, std::unique_ptr<ExprAST> lhs) {
         if (!lhs) return nullptr;
         while (true) {
-            int prec = getPrec(peek().type);
+            int prec = getPrec(peek());
             if (prec < exprPrec) return lhs;
 
             Token opTok = advance();
             auto rhs = parsePostfix(parsePrimary());
             if (!rhs) return lhs;
 
-            int nextPrec = getPrec(peek().type);
+            int nextPrec = getPrec(peek());
             if (prec < nextPrec) {
                 rhs = parseBinaryOpRHS(prec + 1, std::move(rhs));
                 if (!rhs) return lhs;
@@ -6051,6 +7021,12 @@ private:
                 if (tt == TokenType::AMPERSAND_AMP || tt == TokenType::KW_AND) opc = '&';
                 else if (tt == TokenType::KW_OR) opc = '|';
                 lhs = std::make_unique<BinaryExprAST>(opc, std::move(lhs), std::move(rhs));
+            } else if (tt == TokenType::AMPERSAND || tt == TokenType::CARET ||
+                       tt == TokenType::SHL || tt == TokenType::SHR ||
+                       (tt == TokenType::PIPE && opTok.lexeme == "|")) {
+                // Bitwise ops ride the string-op Compare node (the char-op
+                // Binary node already owns & and | for logical &&/||).
+                lhs = std::make_unique<CompareExprAST>(opTok.lexeme, std::move(lhs), std::move(rhs));
             } else if (tt == TokenType::PIPE) {
                 // Desugar a |> f(b...) into f(a, b...)
                 // Desugar a |> f into f(a)
@@ -6212,7 +7188,10 @@ private:
             // literals keep the exact old array path ([1,2,3] untouched).
             bool hasSpread = false;
             for (bool f : spreadFlags) if (f) hasSpread = true;
-            if (!hasSpread && !elems.empty()) {
+            // M7: under an [T] annotation hint the literal is a typed
+            // array, never a tensor -- the poison conversion below is
+            // skipped and the hint is attached at ArrayExprAST creation.
+            if (!hasSpread && !elems.empty() && !arrayHintActive) {
                 struct RowInfo { std::vector<double> vals; bool anyFloat = false; };
                 bool poisoned = false;
                 bool flatNums = true;
@@ -6334,6 +7313,36 @@ private:
             auto arr = std::make_unique<ArrayExprAST>();
             arr->elements = std::move(elems);
             arr->spreadFlags = std::move(spreadFlags);
+            if (arrayHintActive) {
+                arr->hasElemType = true;
+                arr->elemType = arrayHintType;
+                arrayHintActive = false; // consumed by this (first) literal
+                // M7: a spread copies another array's storage verbatim, so
+                // its element type must match the hint exactly -- ints
+                // spread into [f64] would otherwise be read back as f64
+                // bit patterns (silent reinterpretation).
+                auto m7ElemName = [](const Type& t) -> std::string {
+                    switch (t.kind) {
+                        case TypeKind::I64: return "i64";
+                        case TypeKind::F64: return "f64";
+                        case TypeKind::Str: return "str";
+                        case TypeKind::Bool: return "bool";
+                        case TypeKind::Ptr: return "ptr";
+                        case TypeKind::Array: return "array";
+                        default: return "value";
+                    }
+                };
+                for (size_t si = 0; si < arr->elements.size(); si++) {
+                    if (!(si < arr->spreadFlags.size() && arr->spreadFlags[si])) continue;
+                    Type st = inferType(arr->elements[si].get());
+                    if (st.kind == TypeKind::Array && st.elemType && *st.elemType != arr->elemType) {
+                        parseError("E0010", "array elements must all have the same type (element " +
+                                   std::to_string(si + 1) + " is " + m7ElemName(*st.elemType) +
+                                   ", expected " + m7ElemName(arr->elemType) + ")");
+                        return nullptr;
+                    }
+                }
+            }
             arr->loc = previous().loc;
             return arr;
         }
@@ -6390,11 +7399,23 @@ private:
             // Scope the params for the body (restored after).
             auto savedVars = declaredVars;
             auto savedTypes = varTypeMap;
+            // M7 hints do not cross lambda boundaries (the lambda's own
+            // return type is inferred from its body, never annotated).
+            bool savedHintActive = arrayHintActive;
+            Type savedHintType = arrayHintType;
+            Type savedFnRet = curFnRetType;
+            bool savedFnRetKnown = curFnRetKnown;
+            arrayHintActive = false;
+            curFnRetKnown = false;
             for (auto& p : lambda->params) {
                 declaredVars.insert(p.first);
                 varTypeMap[p.first] = p.second;
             }
             lambda->body = parseExpression();
+            arrayHintActive = savedHintActive;
+            arrayHintType = savedHintType;
+            curFnRetType = savedFnRet;
+            curFnRetKnown = savedFnRetKnown;
             // NOTE: restore by COPY, not move — capture detection below
             // reads savedVars. `std::move` would leave it empty and all
             // captures would be silently dropped (was: unknown variable
@@ -6444,6 +7465,12 @@ private:
                     consume(TokenType::RPAREN, "expected ')' after pattern bindings");
                 }
                 consume(TokenType::FAT_ARROW, "expected '=>' after match arm pattern");
+                if (check(TokenType::COMMA) || check(TokenType::RBRACE)) {
+                    // `T.A => ,`: an empty arm body used to parse as a null
+                    // body and silently fall through the match.
+                    parseError("E0052", "expected expression");
+                    return nullptr;
+                }
                 if (check(TokenType::LBRACE)) {
                     arm.body = parseBlock();
                 } else {
@@ -6520,7 +7547,11 @@ private:
                     } while (match(TokenType::COMMA));
                 }
                 consume(TokenType::RPAREN, "expected ')' after arguments");
-                auto c = std::make_unique<CallExprAST>(name, std::move(args));
+                std::string cname = name;
+                if (!fnReturnTypes.count(cname)) {
+                    if (auto* canon = flintBuiltinCanonical(cname)) cname = *canon;
+                }
+                auto c = std::make_unique<CallExprAST>(cname, std::move(args));
                 c->typeArgs = std::move(explicitTypeArgs);
                 c->loc = loc;
                 return c;
@@ -6550,13 +7581,21 @@ private:
             if (!inOptParens && !declaredVars.count(name)) {
                 inOptParens = true;
                 TokenType nt = peek().type;
-                if ((nt == TokenType::NUMBER_LITERAL || nt == TokenType::STRING_LITERAL || nt == TokenType::IDENTIFIER) &&
+                // `as` is an identifier-shaped cast operator, not a call
+                // argument: without this exclusion, `(glob as f64)` parsed
+                // the cast target as glob's optional-parens argument.
+                bool asCastAhead = (nt == TokenType::IDENTIFIER && peek().lexeme == "as");
+                if (!asCastAhead && (nt == TokenType::NUMBER_LITERAL || nt == TokenType::STRING_LITERAL || nt == TokenType::IDENTIFIER) &&
                     peek().loc.line == loc.line) {
                     auto arg = parseExpression();
                     if (arg) {
                         std::vector<std::unique_ptr<ExprAST>> args;
                         args.push_back(std::move(arg));
-                        auto c = std::make_unique<CallExprAST>(name, std::move(args));
+                        std::string cname2 = name;
+                        if (!fnReturnTypes.count(cname2)) {
+                            if (auto* canon2 = flintBuiltinCanonical(cname2)) cname2 = *canon2;
+                        }
+                        auto c = std::make_unique<CallExprAST>(cname2, std::move(args));
                         c->loc = loc;
                         inOptParens = false;
                         return c;
@@ -6592,15 +7631,29 @@ private:
             neg->loc = previous().loc;
             return neg;
         }
+        // Bitwise NOT: `~e` desugars to `e ^ -1` (mirrors the `!e`/`-e`
+        // desugars above; the checker restricts ^ to integer operands).
+        if (match(TokenType::TILDE)) {
+            SourceLocation tloc = previous().loc;
+            auto inner = parsePrimary();
+            if (!inner) return nullptr;
+            auto minusOne = std::make_unique<NumberExprAST>(-1);
+            minusOne->loc = tloc;
+            auto bnot = std::make_unique<CompareExprAST>("^", std::move(inner), std::move(minusOne));
+            bnot->loc = tloc;
+            return bnot;
+        }
         if (match(TokenType::AMPERSAND)) {
-            auto target = parsePrimary();
+            SourceLocation ampLoc = previous().loc;
+            bool isMut = match(TokenType::KW_MUT);
+            auto target = parsePostfix(parsePrimary());
             if (!target) return nullptr;
-            auto ref = std::make_unique<RefExprAST>(std::move(target));
-            ref->loc = previous().loc;
+            auto ref = std::make_unique<RefExprAST>(std::move(target), isMut);
+            ref->loc = ampLoc;
             return ref;
         }
         if (match(TokenType::STAR)) {
-            auto target = parsePrimary();
+            auto target = parsePostfix(parsePrimary());
             if (!target) return nullptr;
             auto deref = std::make_unique<DerefExprAST>(std::move(target));
             deref->loc = previous().loc;
@@ -6622,13 +7675,13 @@ public:
         PREC_CALL = 70,
     };
 
-    int tokPrec(TokenType t);
+    int tokPrec(const Token& t);
     llvm::Value* parseExpressionEmit(int minPrec = PREC_NONE);
     llvm::Value* parseNudEmit();
     llvm::Value* parseIdentEmit();
     llvm::Value* emitArithOpEmit(char op, llvm::Value* l, llvm::Value* r);
     llvm::Value* emitBinaryOpEmit(Token opTok, llvm::Value* l, llvm::Value* r);
-    llvm::Value* emitIndexEmit(llvm::Value* base, llvm::Value* index);
+    llvm::Value* emitIndexEmit(llvm::Value* base, llvm::Value* index, bool unchecked = false);
     llvm::Value* emitIndexStoreEmit(llvm::Value* base, llvm::Value* index, llvm::Value* val);
     llvm::Value* emitFieldAccessEmit(llvm::Value* base, const std::string& field);
     llvm::Value* emitArrayLiteralEmit(const std::vector<llvm::Value*>& elems);
@@ -6715,6 +7768,12 @@ static std::string llvmTypeToString(llvm::Type* t) {
     return s;
 }
 
+// SAFE-1/19: the checker's typed facts. Codegen's best-effort
+// `exprFlintType` consults this first, so one inference path now consumes the
+// post-check types instead of re-deriving them from the AST. It is null under
+// `--no-type-check`, where the old fallback is the only safe answer.
+static const std::unordered_map<const ExprAST*, Type>* gCheckedExprTypes = nullptr;
+
 class Codegen {
 public:
     // --target <triple>: non-host modules are EMIT-only outputs (.ll text or
@@ -6732,25 +7791,57 @@ public:
                 i8Ty(llvm::Type::getInt8Ty(*ctx)),
                 voidTy(llvm::Type::getVoidTy(*ctx)),
                 i8PtrTy(llvm::PointerType::get(*ctx, 0)) {
-        mod->setTargetTriple(llvm::Triple("aarch64-unknown-linux-android24"));
-        // Use the typical aarch64-linux data layout. The exact pointer-ABI
-        // extensions (p270/p271/p272) are not needed at -O0; the layout here
-        // must match ORC JIT's default to avoid enum/struct size mismatches.
-        mod->setDataLayout("e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32");
-        if (!tripleOverride.empty()) {
+        // Effective triple: explicit --target, else the host triple.
+        // (Hardcoding aarch64-android here made AOT emit ELF objects on
+        // every non-aarch64 host, which the host linker then rejects;
+        // and the hardcoded aarch64 data layout mismatches the ORC JIT
+        // default on other hosts. Derive both from the TargetMachine.)
+        std::string effectiveTriple = !tripleOverride.empty()
+            ? tripleOverride : llvm::sys::getDefaultTargetTriple();
+        {
             initTargets();
             std::string err;
-            auto* tgt = llvm::TargetRegistry::lookupTarget(tripleOverride, err);
+#if LLVM_VERSION_MAJOR >= 21
+            auto* tgt = llvm::TargetRegistry::lookupTarget(llvm::Triple(effectiveTriple), err);
+#elif LLVM_VERSION_MAJOR >= 20
+            auto* tgt = llvm::TargetRegistry::lookupTarget(effectiveTriple, err);
+#else
+            auto* tgt = llvm::TargetRegistry::lookupTarget(llvm::Triple(effectiveTriple), err);
+#endif
             if (!tgt) {
-                std::cerr << "error: --target '" << tripleOverride << "': " << err << "\n";
-                std::exit(1);
+                if (!tripleOverride.empty()) {
+                    std::cerr << "error: --target '" << tripleOverride << "': " << err << "\n";
+                    std::exit(1);
+                }
+                // Host lookup failed (should not happen): keep the
+                // historical Android default triple and layout.
+#if LLVM_VERSION_MAJOR >= 21
+                mod->setTargetTriple(llvm::Triple("aarch64-unknown-linux-android24"));
+#elif LLVM_VERSION_MAJOR >= 20
+                mod->setTargetTriple("aarch64-unknown-linux-android24");
+#else
+                mod->setTargetTriple(llvm::Triple("aarch64-unknown-linux-android24"));
+#endif
+                mod->setDataLayout("e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32");
+            } else {
+#if LLVM_VERSION_MAJOR >= 21
+                auto* tm = tgt->createTargetMachine(llvm::Triple(effectiveTriple), "generic", "", {}, llvm::Reloc::PIC_, std::nullopt);
+#elif LLVM_VERSION_MAJOR >= 20
+                auto* tm = tgt->createTargetMachine(effectiveTriple, "generic", "", {}, llvm::Reloc::PIC_, std::nullopt);
+#else
+                auto* tm = tgt->createTargetMachine(llvm::Triple(effectiveTriple), "generic", "", {}, llvm::Reloc::PIC_, std::nullopt);
+#endif
+                if (!tm) { std::cerr << "error: no TargetMachine for '" << effectiveTriple << "'\n"; std::exit(1); }
+#if LLVM_VERSION_MAJOR >= 21
+                mod->setTargetTriple(llvm::Triple(effectiveTriple));
+#elif LLVM_VERSION_MAJOR >= 20
+                mod->setTargetTriple(effectiveTriple);
+#else
+                mod->setTargetTriple(llvm::Triple(effectiveTriple));
+#endif
+                mod->setDataLayout(tm->createDataLayout());
+                delete tm;
             }
-            auto* tm = tgt->createTargetMachine(llvm::Triple(tripleOverride), "generic", "", {}, llvm::Reloc::PIC_,
-                std::nullopt);
-            if (!tm) { std::cerr << "error: no TargetMachine for '" << tripleOverride << "'\n"; std::exit(1); }
-            mod->setTargetTriple(llvm::Triple(tripleOverride));
-            mod->setDataLayout(tm->createDataLayout());
-            delete tm;
         }
         // Phase 2 / 2A: register the builtins NOW, so the registry of
         // builtin TYPES exists before the parser runs and the parser's
@@ -6824,6 +7915,8 @@ public:
             case TypeKind::Ptr: return "ptr";
             case TypeKind::Array: return "array";
             case TypeKind::Bytes: return "bytes";
+            case TypeKind::VecF: return "vecf";
+            case TypeKind::VecP: return "vecp";
             case TypeKind::Map: return "map";
             case TypeKind::Struct: return "struct:" + t.structName;
             case TypeKind::Enum: return "enum:" + t.structName;
@@ -6951,10 +8044,34 @@ public:
         return true;
     }
 
+    // SAFE-1/19: typed HIR built by main after the checker. Function bodies
+    // are emitted from this tree when available; synthetic generic
+    // instantiations are not in it and fall back to the AST.
+    const HirNode* hirRoot = nullptr;
+
+    const HirNode* findHirFunction(const FunctionAST* fn) const {
+        if (!hirRoot || !fn) return nullptr;
+        for (auto& n : hirRoot->kids)
+            if (n && n->op == "func" && n->origin == fn) return n.get();
+        return nullptr;
+    }
+
+    const HirNode* hirBodyOf(const HirNode* fnNode) const {
+        if (!fnNode) return nullptr;
+        for (auto& n : fnNode->kids)
+            if (n && n->op == "block") return n.get();
+        return nullptr;
+    }
+
     bool emitFunctionBodies(ProgramAST& prog) {
         PROFILE_BEGIN("codegen_emit_functions");
         for (auto& fn : prog.functions) {
-            if (!emitFunction(fn.get())) return false;
+            // Attribute this function's diagnostics to its own file.
+            int savedFileId = fileId;
+            if (fn->fileId >= 0) fileId = fn->fileId;
+            bool ok = emitFunction(fn.get());
+            fileId = savedFileId;
+            if (!ok) return false;
         }
         PROFILE_END();
         return true;
@@ -7038,6 +8155,8 @@ public:
             case TypeKind::Map: return "map";
             case TypeKind::Array: return "array";
             case TypeKind::Bytes: return "bytes";
+            case TypeKind::VecF: return "vecf";
+            case TypeKind::VecP: return "vecp";
             case TypeKind::Ptr: return "ptr";
             default: return "?";
         }
@@ -7227,6 +8346,14 @@ public:
     // be promoted like any other closure binding.
     Symbol* lastInlineLambdaSym = nullptr;
 
+    // SAFE-1 operand migration: pending HIR nodes to emit in place of specific
+    // AST child expressions. A migrated HIR node (e.g. "call"/"store") sets
+    // this just before invoking the unchanged AST-level routine, so the
+    // routine's existing `emitExpr(child)` calls consume the typed HIR while
+    // all the surrounding bookkeeping stays identical. Entries are scoped:
+    // the caller snapshots/restores the map around the nested emit.
+    std::unordered_map<ExprAST*, const HirNode*> hirExprOverride;
+
     void initStdEnums() {
         // Define Option enum: Option.None, Option.Some(i64)
         EnumDef optionEnum;
@@ -7308,6 +8435,19 @@ public:
         add("flint_str_char_at", i64Ty, {i8PtrTy, i64Ty}, false);
         add("flint_str_substring", i8PtrTy, {i8PtrTy, i64Ty, i64Ty}, false);
         add("flint_str_skip_ws", i64Ty, {i8PtrTy, i64Ty}, false);
+        add("flint_str_find_any", i64Ty, {i8PtrTy, i64Ty, i8PtrTy}, false);
+        // Range classify/parse over a string slice: lowered inline in
+        // emitCall (emitStrClassifyRangeCore etc.), no runtime symbols.
+        add("flint_str_classify_range", i64Ty, {i8PtrTy, i64Ty, i64Ty}, false);
+        add("flint_byte_is_digit", i64Ty, {i64Ty}, false);
+        add("flint_byte_is_alpha", i64Ty, {i64Ty}, false);
+        add("flint_byte_is_alnum", i64Ty, {i64Ty}, false);
+        add("flint_byte_is_space", i64Ty, {i64Ty}, false);
+        add("flint_byte_is_upper", i64Ty, {i64Ty}, false);
+        add("flint_byte_is_lower", i64Ty, {i64Ty}, false);
+        add("flint_byte_is_hex", i64Ty, {i64Ty}, false);
+        add("flint_str_parse_i64_range", i64Ty, {i8PtrTy, i64Ty, i64Ty}, false);
+        add("flint_str_parse_f64_range", llvm::Type::getDoubleTy(*ctx), {i8PtrTy, i64Ty, i64Ty}, false);
         add("flint_str_word_end", i64Ty, {i8PtrTy, i64Ty}, false);
         add("flint_i64_to_string", i8PtrTy, {i64Ty}, false);
         add("flint_str_free", voidTy, {i8PtrTy}, false);
@@ -7333,6 +8473,8 @@ public:
         add("flint_ptr_to_int", i64Ty, {i8PtrTy}, false);
         add("flint_int_to_ptr", i8PtrTy, {i64Ty}, false);
         add("flint_array_read_i64", i64Ty, {i8PtrTy, i64Ty}, false);
+        add("flint_array_read_f64", llvm::Type::getDoubleTy(*ctx), {i8PtrTy, i64Ty}, false);
+        add("flint_array_read_ptr", i8PtrTy, {i8PtrTy, i64Ty}, false);
         add("flint_array_write_i64", voidTy, {i8PtrTy, i64Ty, i64Ty}, false);
         auto arrTy = llvm::StructType::get(*ctx, {i8PtrTy, i64Ty});
         add("flint_array_alloc", arrTy, {i64Ty}, false);
@@ -7547,6 +8689,28 @@ public:
         add("flint_vec_set", voidTy, {ptrTy3, i64Ty, i64Ty}, false);
         add("flint_vec_push", voidTy, {ptrTy3, i64Ty}, false);
         add("flint_vec_pop", i64Ty, {ptrTy3}, false);
+        // M7 dynamic element-typed vecs: flint_vec above stores only i64;
+        // these store f64 / pointer elements natively.
+        add("flint_vecf_new", ptrTy3, {}, false);
+        add("flint_vecf_free", voidTy, {ptrTy3}, false);
+        add("flint_vecf_len", i64Ty, {ptrTy3}, false);
+        add("flint_vecf_cap", i64Ty, {ptrTy3}, false);
+        add("flint_vecf_get", f64Ty, {ptrTy3, i64Ty}, false);
+        add("flint_vecf_set", voidTy, {ptrTy3, i64Ty, f64Ty}, false);
+        add("flint_vecf_push", voidTy, {ptrTy3, f64Ty}, false);
+        add("flint_vecf_pop", f64Ty, {ptrTy3}, false);
+        add("flint_vecf_clear", voidTy, {ptrTy3}, false);
+        add("flint_vecf_data", ptrTy3, {ptrTy3}, false);
+        add("flint_vecp_new", ptrTy3, {}, false);
+        add("flint_vecp_free", voidTy, {ptrTy3}, false);
+        add("flint_vecp_len", i64Ty, {ptrTy3}, false);
+        add("flint_vecp_cap", i64Ty, {ptrTy3}, false);
+        add("flint_vecp_get", ptrTy3, {ptrTy3, i64Ty}, false);
+        add("flint_vecp_set", voidTy, {ptrTy3, i64Ty, ptrTy3}, false);
+        add("flint_vecp_push", voidTy, {ptrTy3, ptrTy3}, false);
+        add("flint_vecp_pop", ptrTy3, {ptrTy3}, false);
+        add("flint_vecp_clear", voidTy, {ptrTy3}, false);
+        add("flint_vecp_data", ptrTy3, {ptrTy3}, false);
         add("flint_array_slice", ptrTy3, {ptrTy3, i64Ty, i64Ty, i64Ty}, false);
         add("flint_vec_clear", voidTy, {ptrTy3}, false);
         // Map
@@ -8069,6 +9233,8 @@ public:
         add("flint_value_arr",   tPtr, {}, false);
         add("flint_value_obj",   tPtr, {}, false);
         add("flint_value_arr_add", voidTy, {tPtr, tPtr}, false);
+        add("flint_value_arr_set", voidTy, {tPtr, i64Ty, tPtr}, false);
+        add("flint_value_type",    i64Ty,  {tPtr}, false);
         add("flint_value_obj_set", voidTy, {tPtr, i8PtrTy, tPtr}, false);
         add("flint_value_obj_get", tPtr,  {tPtr, i8PtrTy}, false);
         add("flint_value_obj_has", i64Ty, {tPtr, i8PtrTy}, false);
@@ -8161,6 +9327,14 @@ public:
                               const std::unordered_map<std::string, Type>* vars = nullptr,
                               SymbolTable* st = nullptr) {
         if (!e) return Type::i64();
+        // SAFE-1/19: a type the checker proved wins over the AST fallback.
+        // Void is "no value" and tells generic inference nothing, so keep the
+        // existing path for it.
+        if (gCheckedExprTypes) {
+            auto it = gCheckedExprTypes->find(e);
+            if (it != gCheckedExprTypes->end() && it->second.kind != TypeKind::Void)
+                return it->second;
+        }
         switch (e->kind) {
             case NodeKind::String: return Type::str();
             case NodeKind::Variable: {
@@ -8188,7 +9362,17 @@ public:
                 double ip;
                 return std::modf(n->value, &ip) != 0.0 ? Type::f64() : Type::i64();
             }
-            case NodeKind::Array: return Type::array(Type::i64());
+            case NodeKind::Array: {
+                auto* arr = static_cast<ArrayExprAST*>(e);
+                if (arr->hasElemType) return Type::array(arr->elemType);
+                if (!arr->elements.empty()) {
+                    Type t = exprFlintType(arr->elements[0].get());
+                    if (t.kind == TypeKind::I64 || t.kind == TypeKind::F64 || t.kind == TypeKind::Str ||
+                        t.kind == TypeKind::Bool || t.kind == TypeKind::Ptr)
+                        return Type::array(t);
+                }
+                return Type::array(Type::i64());
+            }
             case NodeKind::MapLiteral: return Type::map();
             case NodeKind::Binary: {
                 auto* b = static_cast<BinaryExprAST*>(e);
@@ -8242,6 +9426,13 @@ public:
             // already-mis-instanciated call ("expects i64").
             case NodeKind::Cast:
                 return static_cast<CastExprAST*>(e)->target;
+            case NodeKind::Index: {
+                Type base = exprFlintType(static_cast<IndexExprAST*>(e)->base.get());
+                if (base.kind == TypeKind::VecF) return Type::f64();
+                if (base.kind == TypeKind::VecP) return Type::ptr_();
+                if (base.kind == TypeKind::Array && base.elemType) return *base.elemType;
+                return Type::i64();
+            }
             default: return Type::i64();
         }
     }
@@ -8270,6 +9461,20 @@ public:
     // return type, a builtin through the builtin's table.
     bool inferGenericArgType(ExprAST* argIn, Type& out, int depth = 0) {
         if (!argIn || depth > 8) return false;
+        // SAFE-1/19: the checker already proved the argument's type. Use it
+        // before the shape-based resolver, which cannot model deref, slice,
+        // match, or the other forms the checker handles. Void means "no
+        // value" and TypeParam means "not instantiated": neither can choose
+        // a concrete type argument.
+        if (gCheckedExprTypes) {
+            auto it = gCheckedExprTypes->find(argIn);
+            if (it != gCheckedExprTypes->end() &&
+                it->second.kind != TypeKind::Void &&
+                it->second.kind != TypeKind::TypeParam) {
+                out = it->second;
+                return true;
+            }
+        }
         switch (argIn->kind) {
             case NodeKind::Variable: {
                 auto* var = static_cast<VariableExprAST*>(argIn);
@@ -8287,15 +9492,37 @@ public:
                 return true;
             }
             case NodeKind::String: out = Type::str(); return true;
+            case NodeKind::Ref:
+                // `&x` has the referent's type in this dialect; `&*r` is a
+                // reborrow and keeps r's type.
+                return inferGenericArgType(static_cast<RefExprAST*>(argIn)->target.get(),
+                                           out, depth + 1);
+            case NodeKind::Deref: {
+                Type t;
+                ExprAST* target = static_cast<DerefExprAST*>(argIn)->target.get();
+                if (!inferGenericArgType(target, t, depth + 1)) return false;
+                if (t.kind == TypeKind::Ref && t.elemType) {
+                    out = *t.elemType;
+                    return true;
+                }
+                if (t.kind == TypeKind::Func) return false;
+                out = t;
+                return true;
+            }
             case NodeKind::Index: {
-                // The element type of an indexed value. Arrays and strings
-                // are i64-valued in this dialect, so the element is i64 --
-                // but only when the base really is one of them; anything
-                // else is not modelled and must be reported.
+                // The element type of an indexed value (M7): a [T] array
+                // yields T; bytes/str/map reads stay i64 in this dialect.
                 auto* ix = static_cast<IndexExprAST*>(argIn);
                 Type base;
                 if (!inferGenericArgType(ix->base.get(), base, depth + 1)) return false;
-                if (base.kind == TypeKind::Array || base.kind == TypeKind::Str) {
+                if (base.kind == TypeKind::VecF) { out = Type::f64(); return true; }
+                if (base.kind == TypeKind::VecP) { out = Type::ptr_(); return true; }
+                if (base.kind == TypeKind::Array) {
+                    out = base.elemType ? *base.elemType : Type::i64();
+                    return true;
+                }
+                if (base.kind == TypeKind::Str || base.kind == TypeKind::Bytes ||
+                    base.kind == TypeKind::Map) {
                     out = Type::i64();
                     return true;
                 }
@@ -8320,7 +9547,21 @@ public:
             case NodeKind::StructLiteral:
                 out = Type::struct_(static_cast<StructLiteralAST*>(argIn)->structName);
                 return true;
-            case NodeKind::Array: out = Type::array(Type::i64()); return true;
+            case NodeKind::Array: {
+                auto* arr = static_cast<ArrayExprAST*>(argIn);
+                if (arr->hasElemType) { out = Type::array(arr->elemType); return true; }
+                if (!arr->elements.empty()) {
+                    Type t;
+                    if (inferGenericArgType(arr->elements[0].get(), t, depth + 1) &&
+                        (t.kind == TypeKind::I64 || t.kind == TypeKind::F64 || t.kind == TypeKind::Str ||
+                         t.kind == TypeKind::Bool || t.kind == TypeKind::Ptr)) {
+                        out = Type::array(t);
+                        return true;
+                    }
+                }
+                out = Type::array(Type::i64());
+                return true;
+            }
             case NodeKind::MapLiteral: out = Type::map(); return true;
             case NodeKind::FieldAccess: {
                 auto* f = static_cast<FieldAccessAST*>(argIn);
@@ -8731,7 +9972,9 @@ public:
         }
 
         if (fn->body) {
-            emitStmt(fn->body.get());
+            const HirNode* hb = hirBodyOf(findHirFunction(fn));
+            if (hb) emitHirStmt(hb);
+            else emitStmt(fn->body.get());
         } else if (fn->bodyStart > 0 && fn->bodyEnd > 0 && parser) {
             // The single-pass EMIT path (Parser::emitXxx) is entered only from
             // here: a function whose body was not built as an AST. Set
@@ -8850,124 +10093,597 @@ public:
         }
     }
 
-    llvm::Value* emitExpr(ExprAST* node) {
-        // One error per program: after the first codegen error, emit nothing
-        // further (see emitStmt for why).
-        if (cgHadError) return nullptr;
-        // A null node is how a failed subexpression propagates. Every case
-        // below switches on node->kind, so stop here instead of crashing.
-        if (!node) return nullptr;
-        if (node->loc.line > 0) { cgCurLine = node->loc.line; cgCurCol = node->loc.col; }
-        // --debug: block-tail statements reach here via emitBlockExpr's
-        // emitExpr path (bypassing emitStmt), so the line stamp lives here
-        // too. Multi-line expressions map to their own lines, which is
-        // still correct stepping.
-        if (debugInfo && curDISub && node && node->loc.line) {
-            unsigned el = (unsigned)node->loc.line;
+    // SAFE-1/19: statement-level HIR consumption. Control flow and blocks use
+    // HIR nodes; leaves (let/store/expressions/match/pyblock) delegate to the
+    // checked AST node until their emission is migrated.
+    // HIR ops that produce a value and can therefore be emitted as an
+    // expression statement (value discarded), mirroring emitStmt's default
+    // `emitExpr(node)` path.
+    static bool isHirExprOp(const std::string& op) {
+        static const std::unordered_set<std::string> kOps = {
+            "num", "str", "field", "struct", "enum", "tensor", "map",
+            "index", "array", "var", "binary", "compare", "cast", "deref",
+            "slice", "call", "store", "if", "block", "match", "ref",
+            "unwrap", "lambda", "pyblock"};
+        return kOps.count(op) != 0;
+    }
+
+    void emitHirStmt(const HirNode* h) {
+        if (!h || cgHadError) return;
+        if (getenv("FLINT_TRACE_HIR_EMIT"))
+            std::cerr << "hir-emit " << h->op << "\n";
+        ExprAST* origin = h->origin;
+        if (origin && origin->loc.line > 0) {
+            cgCurLine = origin->loc.line;
+            cgCurCol = origin->loc.col;
+        }
+        if (debugInfo && curDISub && origin) {
+            unsigned dl = (unsigned)(origin->loc.line ? origin->loc.line : 1);
+            builder->SetCurrentDebugLocation(
+                llvm::DebugLoc(llvm::DILocation::get(*ctx, dl, 1, curDISub)));
+        }
+        auto kid = [&](size_t i) -> const HirNode* {
+            return i < h->kids.size() ? h->kids[i].get() : nullptr;
+        };
+        if (h->op == "block") {
+            emitBlock(origin ? static_cast<BlockStmtAST*>(origin) : nullptr, h);
+            return;
+        }
+        if (h->op == "if") {
+            auto* s = static_cast<IfStmtAST*>(origin);
+            if (s) emitIf(s, kid(1), kid(2), kid(0));
+            return;
+        }
+        if (h->op == "while") {
+            auto* s = static_cast<WhileStmtAST*>(origin);
+            if (s) emitWhile(s, kid(1), kid(0));
+            return;
+        }
+        if (h->op == "ret") {
+            auto* s = static_cast<ReturnStmtAST*>(origin);
+            if (s) emitReturn(s, kid(0));
+            return;
+        }
+        if (h->op == "let") {
+            auto* s = static_cast<VarDeclAST*>(origin);
+            if (s) emitVarDecl(s, h);
+            return;
+        }
+        if (h->op == "destructure") {
+            auto* s = static_cast<DestructureAST*>(origin);
+            if (s) emitDestructure(s, h);
+            return;
+        }
+        if (h->op == "store") {
+            // SAFE-1: assignments in statement position keep the full assign
+            // emitter, with the RHS routed through its HIR kid.
+            emitHirExpr(h);
+            return;
+        }
+        if (h->op == "pyblock") {
+            auto* s = static_cast<PyBlockStmtAST*>(origin);
+            if (s) emitPythonBlock(s);
+            return;
+        }
+        // Expression statements (calls, literals, matches, ...) emit from HIR
+        // and discard the value, matching emitStmt's expression path.
+        if (isHirExprOp(h->op)) {
+            emitHirExpr(h);
+            return;
+        }
+        if (origin) emitStmt(origin);
+    }
+
+    // SAFE-1/19: expression emission from the typed HIR. Core leaves are
+    // migrated here; aggregate/complex nodes still fall back to the checked
+    // AST leaf until their emitters are converted.
+    llvm::Value* emitHirExpr(const HirNode* h) {
+        if (!h || cgHadError) return nullptr;
+        auto trace = [&](const char* what) {
+            if (getenv("FLINT_TRACE_HIR_EMIT"))
+                std::cerr << "hir-expr " << what << "\n";
+        };
+        if (h->origin && h->origin->loc.line > 0) {
+            cgCurLine = h->origin->loc.line;
+            cgCurCol = h->origin->loc.col;
+        }
+        if (debugInfo && curDISub && h->origin && h->origin->loc.line) {
+            unsigned el = (unsigned)h->origin->loc.line;
             builder->SetCurrentDebugLocation(
                 llvm::DebugLoc(llvm::DILocation::get(*ctx, el, 1, curDISub)));
         }
-        switch (node->kind) {
-            case NodeKind::Number: {
-                auto* n = static_cast<NumberExprAST*>(node);
-                if (n->isFloat) {
-                    return llvm::ConstantFP::get(llvm::Type::getDoubleTy(*ctx), n->value);
-                }
-                // Exact integer path (fixes 2^53+1 literals); legacy whole
-                // doubles fall back to truncating cast as before.
-                if (n->isInt) {
-                    return llvm::ConstantInt::get(i64Ty, static_cast<uint64_t>(n->intValue), true);
-                }
-                double v = n->value;
-                double intPart;
-                if (std::modf(v, &intPart) != 0.0) {
-                    return llvm::ConstantFP::get(llvm::Type::getDoubleTy(*ctx), v);
-                }
-                // B1 UB audit: double->i64 outside range is UB. Keep huge
-                // whole doubles as f64 (matches parse fallback to double).
-                if (!std::isfinite(v) || v >= 9223372036854775807.0 ||
-                    v < -9223372036854775808.0) {
-                    return llvm::ConstantFP::get(llvm::Type::getDoubleTy(*ctx), v);
-                }
-                return llvm::ConstantInt::get(i64Ty, static_cast<int64_t>(v));
+        auto kid = [&](size_t i) -> const HirNode* {
+            return i < h->kids.size() ? h->kids[i].get() : nullptr;
+        };
+        if (h->op == "num") {
+            trace("num");
+            if (h->isFloat)
+                return llvm::ConstantFP::get(llvm::Type::getDoubleTy(*ctx), h->floatValue);
+            if (h->isInt)
+                return llvm::ConstantInt::get(i64Ty, static_cast<uint64_t>(h->intValue), true);
+            double v = h->floatValue;
+            double intPart;
+            if (std::modf(v, &intPart) != 0.0)
+                return llvm::ConstantFP::get(llvm::Type::getDoubleTy(*ctx), v);
+            if (!std::isfinite(v) || v >= 9223372036854775807.0 ||
+                v < -9223372036854775808.0)
+                return llvm::ConstantFP::get(llvm::Type::getDoubleTy(*ctx), v);
+            return llvm::ConstantInt::get(i64Ty, static_cast<int64_t>(v));
+        }
+        if (h->op == "str") {
+            trace("str");
+            return builder->CreateGlobalString(h->stringValue, "str");
+        }
+        if (h->op == "field") {
+            trace("field");
+            return emitFieldAccessValue(emitHirExpr(kid(0)), h->fieldName);
+        }
+        if (h->op == "struct") {
+            trace("struct");
+            std::vector<llvm::Value*> vals;
+            for (auto& k : h->kids) vals.push_back(emitHirExpr(k.get()));
+            return emitStructValues(h->structName, h->structFieldNames, vals);
+        }
+        if (h->op == "enum") {
+            trace("enum");
+            std::vector<llvm::Value*> vals;
+            for (auto& k : h->kids) vals.push_back(emitHirExpr(k.get()));
+            return emitEnumValues(h->enumName, h->variantName, vals);
+        }
+        if (h->op == "tensor") {
+            trace("tensor");
+            return emitTensorValues(h->rank, h->rows, h->cols, h->tensorValues);
+        }
+        if (h->op == "map") {
+            trace("map");
+            std::vector<llvm::Value*> vals;
+            for (auto& k : h->kids) vals.push_back(emitHirExpr(k.get()));
+            return emitMapValues(h->mapKeys, vals);
+        }
+        if (h->op == "index") {
+            trace("index");
+            auto* idx = h->origin ? static_cast<IndexExprAST*>(h->origin) : nullptr;
+            if (idx)
+                return emitIndexValues(emitHirExpr(kid(0)), emitHirExpr(kid(1)), idx);
+        }
+        if (h->op == "array") {
+            trace("array");
+            std::vector<llvm::Value*> vals;
+            for (auto& k : h->kids) vals.push_back(emitHirExpr(k.get()));
+            // M7: the checked type carries the element type when known
+            // (annotation hint or first-element inference in the checker).
+            llvm::Type* elemTy = i64Ty;
+            if (h->typed && h->type.kind == TypeKind::Array && h->type.elemType)
+                elemTy = llvmType(*h->type.elemType, *ctx, mod.get());
+            else if (!vals.empty() && vals[0]) {
+                auto* t0 = vals[0]->getType();
+                if (t0 == i64Ty || t0->isDoubleTy() || t0->isPointerTy()) elemTy = t0;
             }
-            case NodeKind::String: {
-                auto* s = static_cast<StringExprAST*>(node);
-                return builder->CreateGlobalString(s->value, "str");
+            return emitArrayValues(vals, h->spreadFlags, elemTy);
+        }
+        if (h->op == "var") {
+            trace("var");
+            return emitVariableValue(h->text);
+        }
+        if (h->op == "binary") {
+            trace("binary");
+            char opc = h->text.empty() ? 0 : h->text[0];
+            // Short-circuit truthy &&/|| (see emitExpr's Binary case): the
+            // RHS kid is emitted only when the LHS does not already decide
+            // the result. Exotic LHS types keep the legacy eager path.
+            if (opc == '&' || opc == '|') {
+                auto* l = emitHirExpr(kid(0));
+                if (!l) return nullptr;
+                if (auto* lBool = emitTruthyValue(l, "logic_ltruthy")) {
+                    bool isAnd = (opc == '&');
+                    auto* res = createEntryAlloca(i64Ty, "logic_res");
+                    auto* rhsBB = llvm::BasicBlock::Create(*ctx, "logic_rhs", currentFunc);
+                    auto* mergeBB = llvm::BasicBlock::Create(*ctx, "logic_merge", currentFunc);
+                    builder->CreateStore(llvm::ConstantInt::get(i64Ty, isAnd ? 0 : 1), res);
+                    builder->CreateCondBr(lBool, isAnd ? rhsBB : mergeBB, isAnd ? mergeBB : rhsBB);
+                    builder->SetInsertPoint(rhsBB);
+                    auto* r = emitHirExpr(kid(1));
+                    if (!r) return nullptr;
+                    auto* rBool = emitTruthyValue(r, "logic_rtruthy");
+                    if (rBool)
+                        builder->CreateStore(builder->CreateZExt(rBool, i64Ty, "logic_rext"), res);
+                    if (!builder->GetInsertBlock()->getTerminator()) builder->CreateBr(mergeBB);
+                    builder->SetInsertPoint(mergeBB);
+                    return builder->CreateLoad(i64Ty, res, "logic_val");
+                }
+                auto* r = emitHirExpr(kid(1));
+                return emitBinaryValues(opc, l, r, h->origin);
             }
-            case NodeKind::Variable: {
-                auto* v = static_cast<VariableExprAST*>(node);
-                auto* sym = symTable.lookup(v->name);
-                if (!sym) {
-                    auto git = globalSymTable.find(v->name);
-                    if (git != globalSymTable.end()) {
-                        auto* gv = git->second.global;
-                        return builder->CreateLoad(llvmType(git->second.type, *ctx, mod.get()), gv, v->name.c_str());
+            auto* l = emitHirExpr(kid(0));
+            auto* r = emitHirExpr(kid(1));
+            return emitBinaryValues(opc, l, r, h->origin);
+        }
+        if (h->op == "compare") {
+            trace("compare");
+            auto* l = emitHirExpr(kid(0));
+            auto* r = emitHirExpr(kid(1));
+            return emitCompareValues(h->text, l, r);
+        }
+        if (h->op == "cast") {
+            trace("cast");
+            auto* v = emitHirExpr(kid(0));
+            return emitCastValue(v, h->castTarget);
+        }
+        if (h->op == "deref") {
+            trace("deref");
+            auto* ptr = emitHirExpr(kid(0));
+            if (!ptr) return nullptr;
+            Type rt = (h->typed && h->type.kind != TypeKind::Void)
+                          ? h->type : Type::i64();
+            llvm::Type* loadTy = llvmType(rt, *ctx, mod.get());
+            if (!loadTy || loadTy->isVoidTy()) loadTy = i64Ty;
+            return builder->CreateLoad(loadTy, ptr, "deref");
+        }
+        if (h->op == "slice") {
+            trace("slice");
+            llvm::Value* arr = emitHirExpr(kid(0));
+            llvm::Value* start = h->sliceHasStart ? emitHirExpr(kid(1)) : nullptr;
+            size_t endKid = h->sliceHasStart ? 2 : 1;
+            llvm::Value* end = h->sliceHasEnd ? emitHirExpr(kid(endKid)) : nullptr;
+            return emitSliceValues(arr, start, end);
+        }
+        if (h->op == "call") {
+            trace("call");
+            CallExprAST* call = h->origin ? static_cast<CallExprAST*>(h->origin) : nullptr;
+            if (call && h->kids.size() == call->args.size()) {
+                // Route every argument expression through its typed HIR kid
+                // while the unchanged emitCall handles builtins, methods,
+                // generics, fn-value/lambda calls, named reordering and
+                // defaults. A named arg's value kid is keyed by the same
+                // heap ExprAST emitCall moves into its ordered slot, so the
+                // override still matches after reordering. Default-injected
+                // args are freshly cloned by emitCall and stay on the AST.
+                auto saved = hirExprOverride;
+                for (size_t i = 0; i < call->args.size(); i++) {
+                    ExprAST* key = call->args[i].get();
+                    if (key && key->kind == NodeKind::Binary) {
+                        auto* b = static_cast<BinaryExprAST*>(key);
+                        if (b->op == '=' && b->lhs && b->lhs->kind == NodeKind::Variable && b->rhs)
+                            key = b->rhs.get();
                     }
-                    if (functionMap.count(v->name)) {
-                        // M4 follow-up: a named function used as a value
-                        // becomes a thunk with the same env-box shape as a
-                        // lambda, so the fn-value call path needs no
-                        // special case.
-                        llvm::Value* fv = namedFnValue(v->name);
-                        if (fv) return fv;
-                        return codegenError("E0080", "function '" + v->name + "' cannot be used as a value here; bind a lambda or pass it in a direct call");
-                    }
-                    if (genericFunctions.count(v->name))
-                        return codegenError("E0083", "generic function '" + v->name +
-                            "' cannot be used as a value yet; instantiate it first");
-                    if (functionDefs.count(v->name))
-                        return codegenError("E0080", "function '" + v->name +
-                            "' cannot be used as a value here; bind a lambda or pass it in a direct call");
-                    // Suggest the closest name in scope: a typo is one or
-                    // two edits away from a real binding.
-                    std::string near = closestName(v->name, symTable.visibleNames());
-                    return codegenError("E0121", std::string("undefined var '") + v->name + "'", near);
+                    if (key) hirExprOverride[key] = h->kids[i].get();
                 }
-                if (sym->moved) {
-                    return codegenError("E0134", std::string("use of moved variable '") + v->name + "'");
-                }
-                // First-class fn value (M4): the binding IS an env box
-                // {fnptr, cap0, cap1, ...} allocated in the defining frame.
-                // Yield the box pointer; indirect calls pull the code pointer
-                // from field 0 and pass the box as the env argument.
-                if (sym->isLambda) {
-                    return builder->CreatePointerCast(
-                        sym->lambdaEnv,
-                        llvmType(sym->type, *ctx, mod.get()),
-                        v->name + "_fnval");
-                }
-                if (sym->borrowCount > 0 && !sym->type.isCopyType()) {
-                    return codegenError("E0036", std::string("cannot move '") + v->name + "' while borrowed");
-                }
-                llvm::Value* ptr = sym->alloca ? (llvm::Value*)sym->alloca : (llvm::Value*)sym->global;
-                return builder->CreateLoad(llvmType(sym->type, *ctx, mod.get()), ptr, v->name.c_str());
+                auto* r = emitCall(call);
+                hirExprOverride = std::move(saved);
+                return r;
             }
-            case NodeKind::Lambda: {
-                // Inline lambda in value position (M4): outline, snapshot the
-                // caps into a fresh env box allocated in the CURRENT frame,
-                // and yield the box pointer. Escaping uses are still refused:
-                // the box dies with this frame, so returning it or storing it
-                // into a global are errors (checked at emitReturn / Assign).
-                auto* lam = static_cast<LambdaExprAST*>(node);
-                static int inlineLamCount = 0;
-                std::string iname = "__inline_lam_" + std::to_string(inlineLamCount++);
+        }
+        if (h->op == "store") {
+            // SAFE-1: assignment RHS comes from the typed HIR kid; the full
+            // assign emitter (mutability, move, borrow, global promotion,
+            // tensor/array bookkeeping) stays unchanged.
+            trace("store");
+            auto* a = h->origin ? static_cast<AssignExprAST*>(h->origin) : nullptr;
+            if (a && a->rhs && !h->kids.empty()) {
+                auto saved = hirExprOverride;
+                hirExprOverride[a->rhs.get()] = h->kids[0].get();
+                auto* r = emitExpr(a);
+                hirExprOverride = std::move(saved);
+                return r;
+            }
+        }
+        if (h->op == "if") {
+            trace("if");
+            auto* s = h->origin ? static_cast<IfStmtAST*>(h->origin) : nullptr;
+            if (s) return emitIfExpr(s, h);
+        }
+        if (h->op == "block") {
+            trace("block");
+            return emitBlockExprHir(h);
+        }
+
+        if (h->op == "match") {
+            trace("match");
+            auto* mn = h->origin ? static_cast<MatchExprAST*>(h->origin) : nullptr;
+            if (mn) return emitMatch(mn, h);
+        }
+        if (h->op == "ref") {
+            trace("ref");
+            auto* rf = h->origin ? static_cast<RefExprAST*>(h->origin) : nullptr;
+            if (rf) return emitRef(rf);
+        }
+        if (h->op == "unwrap") {
+            trace("unwrap");
+            return emitUnwrapValue(emitHirExpr(kid(0)));
+        }
+        if (h->op == "lambda") {
+            trace("lambda");
+            auto* lam = h->origin ? static_cast<LambdaExprAST*>(h->origin) : nullptr;
+            if (lam) {
+                static int hirLamCount = 0;
+                std::string iname = "__hir_lam_" + std::to_string(hirLamCount++);
                 emitLambdaDef(iname, lam);
                 if (cgHadError) return nullptr;
                 auto* isym = symTable.lookup(iname);
-                if (!isym || !isym->isLambda || !isym->lambdaEnv) {
-                    return nullptr; // emitLambdaDef already reported the error
-                }
+                if (!isym || !isym->isLambda || !isym->lambdaEnv) return nullptr;
                 lastInlineLambdaSym = isym;
                 return builder->CreatePointerCast(
-                    isym->lambdaEnv,
-                    llvmType(isym->type, *ctx, mod.get()),
-                    "lam_val");
+                    isym->lambdaEnv, llvmType(isym->type, *ctx, mod.get()), "lam_val");
             }
-            case NodeKind::Unwrap: {
-                auto* uw = static_cast<UnwrapExprAST*>(node);
-                auto* val = emitExpr(uw->inner.get());
-                if (!val) return nullptr;
+        }
+        if (h->origin) {
+            trace("fallback");
+            return emitExpr(h->origin);
+        }
+        return nullptr;
+    }
+
+    llvm::Value* emitVariableValue(const std::string& name) {
+    auto* sym = symTable.lookup(name);
+    if (!sym) {
+        auto git = globalSymTable.find(name);
+        if (git != globalSymTable.end()) {
+            auto* gv = git->second.global;
+            return builder->CreateLoad(llvmType(git->second.type, *ctx, mod.get()), gv, name.c_str());
+        }
+        if (functionMap.count(name)) {
+            // M4 follow-up: a named function used as a value
+            // becomes a thunk with the same env-box shape as a
+            // lambda, so the fn-value call path needs no
+            // special case.
+            llvm::Value* fv = namedFnValue(name);
+            if (fv) return fv;
+            return codegenError("E0080", "function '" + name + "' cannot be used as a value here; bind a lambda or pass it in a direct call");
+        }
+        if (genericFunctions.count(name))
+            return codegenError("E0083", "generic function '" + name +
+                "' cannot be used as a value yet; instantiate it first");
+        if (functionDefs.count(name))
+            return codegenError("E0080", "function '" + name +
+                "' cannot be used as a value here; bind a lambda or pass it in a direct call");
+        // Suggest the closest name in scope: a typo is one or
+        // two edits away from a real binding.
+        std::string near = closestName(name, symTable.visibleNames());
+        return codegenError("E0121", std::string("undefined var '") + name + "'", near);
+    }
+    if (sym->moved) {
+        return codegenError("E0134", std::string("use of moved variable '") + name + "'");
+    }
+    // First-class fn value (M4): the binding IS an env box
+    // {fnptr, cap0, cap1, ...} allocated in the defining frame.
+    // Yield the box pointer; indirect calls pull the code pointer
+    // from field 0 and pass the box as the env argument.
+    if (sym->isLambda) {
+        return builder->CreatePointerCast(
+            sym->lambdaEnv,
+            llvmType(sym->type, *ctx, mod.get()),
+            name + "_fnval");
+    }
+    if (sym->mutBorrowCount > 0) {
+        return codegenError("E0310", std::string("cannot use '") + name + "' while mutably borrowed");
+    }
+    llvm::Value* ptr = sym->alloca ? (llvm::Value*)sym->alloca : (llvm::Value*)sym->global;
+    return builder->CreateLoad(llvmType(sym->type, *ctx, mod.get()), ptr, name.c_str());
+
+    }
+
+    // Truthiness as i1 for the short-circuit &&/|| lowering below: nonzero
+    // for integers, != 0.0 for float, non-null for pointers. Struct and
+    // other exotic operand types return nullptr; callers keep the legacy
+    // eager path for those (emitBinaryValues), preserving prior behavior.
+    llvm::Value* emitTruthyValue(llvm::Value* v, const char* name) {
+        if (!v) return nullptr;
+        if (v->getType()->isDoubleTy()) {
+            auto* zero = llvm::ConstantFP::get(v->getType(), 0.0);
+            return builder->CreateFCmpONE(v, zero, name);
+        }
+        if (v->getType()->isPointerTy()) {
+            auto* z = llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(v->getType()));
+            return builder->CreateICmpNE(v, z, name);
+        }
+        if (v->getType()->isIntegerTy()) {
+            return builder->CreateICmpNE(v, llvm::ConstantInt::get(v->getType(), 0), name);
+        }
+        return nullptr;
+    }
+
+    llvm::Value* emitBinaryValues(char op, llvm::Value* l, llvm::Value* r,
+                                  ExprAST* origin) {
+        auto* b = dynamic_cast<BinaryExprAST*>(origin);
+        if (!l || !r) return nullptr;
+
+        // String concatenation: str + str
+        if (op == '+' && l->getType()->isPointerTy() && r->getType()->isPointerTy()) {
+            auto it = functionMap.find("flint_str_concat");
+            if (it != functionMap.end()) return builder->CreateCall(it->second, {l, r});
+            return codegenError("E0069", "flint_str_concat not linked");
+        }
+        // Mixed str + i64/f64: convert scalar to string first
+        if (op == '+' && l->getType()->isPointerTy() && r->getType()->isIntegerTy(64)) {
+            auto itc = functionMap.find("flint_str_concat");
+            auto iti = functionMap.find("flint_i64_to_string");
+            if (itc != functionMap.end() && iti != functionMap.end())
+                return builder->CreateCall(itc->second, {l, builder->CreateCall(iti->second, {r})});
+            return codegenError("E0071", "flint_str_concat/flint_i64_to_string not linked");
+        }
+        if (op == '+' && l->getType()->isIntegerTy(64) && r->getType()->isPointerTy()) {
+            auto itc = functionMap.find("flint_str_concat");
+            auto iti = functionMap.find("flint_i64_to_string");
+            if (itc != functionMap.end() && iti != functionMap.end())
+                return builder->CreateCall(itc->second, {builder->CreateCall(iti->second, {l}), r});
+            return codegenError("E0071", "flint_str_concat/flint_i64_to_string not linked");
+        }
+        if (op == '+' && l->getType()->isPointerTy() && r->getType()->isDoubleTy()) {
+            auto itc = functionMap.find("flint_str_concat");
+            auto itf = functionMap.find("flint_f64_to_string");
+            if (itc != functionMap.end() && itf != functionMap.end())
+                return builder->CreateCall(itc->second, {l, builder->CreateCall(itf->second, {r})});
+            return codegenError("E0070", "flint_str_concat/flint_f64_to_string not linked");
+        }
+        if (op == '+' && l->getType()->isDoubleTy() && r->getType()->isPointerTy()) {
+            auto itc = functionMap.find("flint_str_concat");
+            auto itf = functionMap.find("flint_f64_to_string");
+            if (itc != functionMap.end() && itf != functionMap.end())
+                return builder->CreateCall(itc->second, {builder->CreateCall(itf->second, {l}), r});
+            return codegenError("E0070", "flint_str_concat/flint_f64_to_string not linked");
+        }
+        // Mixed f64/i64: promote i64 to f64
+        if ((l->getType()->isDoubleTy() && r->getType()->isIntegerTy(64)) ||
+            (r->getType()->isDoubleTy() && l->getType()->isIntegerTy(64))) {
+            auto* f64Ty = llvm::Type::getDoubleTy(*ctx);
+            if (l->getType()->isIntegerTy(64)) l = builder->CreateSIToFP(l, f64Ty, "i64_to_f64");
+            if (r->getType()->isIntegerTy(64)) r = builder->CreateSIToFP(r, f64Ty, "i64_to_f64");
+        }
+        // f64 fast-path: arithmetic comparison ops on doubles
+        if (l->getType()->isDoubleTy() && r->getType()->isDoubleTy()) {
+            switch (op) {
+                case '+': return builder->CreateFAdd(l, r, "fadd");
+                case '-': return builder->CreateFSub(l, r, "fsub");
+                case '*': return builder->CreateFMul(l, r, "fmul");
+                case '/': return builder->CreateFDiv(l, r, "fdiv");
+                case '%': return builder->CreateFRem(l, r, "frem");
+                case '|': {
+                    auto* lZero = llvm::ConstantFP::get(l->getType(), 0.0);
+                    auto* rZero = llvm::ConstantFP::get(r->getType(), 0.0);
+                    auto* lB = builder->CreateFCmpONE(l, lZero, "ftruthy");
+                    auto* rB = builder->CreateFCmpONE(r, rZero, "rtruthy");
+                    auto* result = builder->CreateOr(lB, rB, "forOr");
+                    return builder->CreateZExt(result, i64Ty, "forOrExt");
+                }
+                case '&': {
+                    auto* lZero = llvm::ConstantFP::get(l->getType(), 0.0);
+                    auto* rZero = llvm::ConstantFP::get(r->getType(), 0.0);
+                    auto* lB = builder->CreateFCmpONE(l, lZero, "ftruthy");
+                    auto* rB = builder->CreateFCmpONE(r, rZero, "rtruthy");
+                    auto* result = builder->CreateAnd(lB, rB, "fand");
+                    return builder->CreateZExt(result, i64Ty, "fandExt");
+                }
+                default:
+                    return codegenError("E0133", std::string("unsupported f64 operator '") + op + "'");
+            }
+        }
+        if (op == '+' || op == '-' || op == '*') {
+            if (!safety.overflow) {
+                switch (op) {
+                    case '+': return builder->CreateAdd(l, r, "add");
+                    case '-': return builder->CreateSub(l, r, "sub");
+                    default:  return builder->CreateMul(l, r, "mul");
+                }
+            }
+            // B2 identity: x+0=x, 0+x=x, x-0=x, x*0=0, x*1=x, 1*x=x.
+            // Provably no overflow (result is x or 0). 0-x and x*-1
+            // CAN overflow (MIN), never elided. Local ConstantInt only.
+            if (auto* lc = llvm::dyn_cast<llvm::ConstantInt>(l)) {
+                if (op == '+' && lc->isZero()) return r;
+                if (op == '*' && lc->isZero()) return llvm::ConstantInt::get(i64Ty, 0);
+                if (op == '*' && lc->isOne()) return r;
+            }
+            if (auto* rc = llvm::dyn_cast<llvm::ConstantInt>(r)) {
+                if ((op == '+' || op == '-') && rc->isZero()) return l;
+                if (op == '*' && rc->isZero()) return llvm::ConstantInt::get(i64Ty, 0);
+                if (op == '*' && rc->isOne()) return l;
+            }
+            // B2 time-diff: t1-t0 where both are flint_time_ns results
+            // ([0,MAX] by CLOCK_MONOTONIC/QPC contract) cannot overflow:
+            // diff in [-MAX,MAX] fits i64. Both operands must be direct
+            // time calls or vars assigned once from time calls (tracked
+            // in timeVars, invalidated on any other assign).
+            if (op == '-') {
+                auto isTimeExpr = [&](ExprAST* e) -> bool {
+                    if (!e) return false;
+                    if (e->kind == NodeKind::Call) {
+                        auto* c = static_cast<CallExprAST*>(e);
+                        return c->callee == "flint_time_ns" ||
+                               c->callee == "flint_time_ns_monotonic";
+                    }
+                    if (e->kind == NodeKind::Variable) {
+                        auto* v = static_cast<VariableExprAST*>(e);
+                        if (timeVars.count(v->name) == 0) return false;
+                        // Borrowed vars could be mutated via & (aliasing
+                        // hole): require no outstanding borrows.
+                        auto* sym = symTable.lookup(v->name);
+                        if (sym && sym->borrowCount > 0) return false;
+                        return true;
+                    }
+                    return false;
+                };
+                if (isTimeExpr((b ? b->lhs.get() : nullptr)) && isTimeExpr((b ? b->rhs.get() : nullptr)))
+                    return builder->CreateSub(l, r, "sub_notime");
+            }
+            // Phase 3 / P1: a bounded-range fact says every dynamic
+            // evaluation of this expression yields an i64 that fits.
+            // The mathematical result is that value, so the
+            // operation cannot overflow and the trap is dead.
+            // Operands are known i64 here: the f64 and mixed paths
+            // returned above.
+            if (l->getType()->isIntegerTy(64) && r->getType()->isIntegerTy(64)) {
+                auto it = (b ? rangeFacts.find(b) : rangeFacts.end());
+                if (it != rangeFacts.end() &&
+                    it->second.lo >= INT64_MIN && it->second.hi <= INT64_MAX) {
+                    switch (op) {
+                        case '+': return builder->CreateAdd(l, r, "add");
+                        case '-': return builder->CreateSub(l, r, "sub");
+                        default:  return builder->CreateMul(l, r, "mul");
+                    }
+                }
+            }
+            llvm::Intrinsic::ID iid;
+            safety.overflowInserted++;
+            switch (op) {
+                case '+': iid = llvm::Intrinsic::sadd_with_overflow; break;
+                case '-': iid = llvm::Intrinsic::ssub_with_overflow; break;
+                default:  iid = llvm::Intrinsic::smul_with_overflow; break;
+            }
+            auto* ovFn = llvm::Intrinsic::getOrInsertDeclaration(mod.get(), iid, {i64Ty});
+            auto* callRes = builder->CreateCall(ovFn, {l, r}, "arith_ov");
+            auto* val = builder->CreateExtractValue(callRes, {0}, "arith_val");
+            auto* ov = builder->CreateExtractValue(callRes, {1}, "arith_ovfl");
+            auto* okBB = llvm::BasicBlock::Create(*ctx, "arith_ok", currentFunc);
+            auto* panicBB = llvm::BasicBlock::Create(*ctx, "arith_panic", currentFunc);
+            builder->CreateCondBr(ov, panicBB, okBB, coldWeightsTrue(*ctx));
+            builder->SetInsertPoint(panicBB);
+            auto* panicFn = functionMap["flint_panic"];
+            if (panicFn) {
+                auto* msg = builder->CreateGlobalString("integer overflow", "ovmsg");
+                builder->CreateCall(panicFn, {msg});
+            }
+            builder->CreateBr(okBB);
+            builder->SetInsertPoint(okBB);
+            return val;
+        } else if (op == '/') {
+            emitDivByZeroCheck(r);
+            return builder->CreateSDiv(l, r, "div");
+        } else if (op == '%') {
+            emitDivByZeroCheck(r);
+            return builder->CreateSRem(l, r, "mod");
+        } else if (op == '@') {
+            auto it = functionMap.find("fao_matmul");
+            if (it != functionMap.end()) return builder->CreateCall(it->second, {l, r});
+            return codegenError("E0059", "fao_matmul not linked");
+        } else if (op == '|') {
+            auto* lZero = l->getType()->isPointerTy()
+                ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(l->getType()))
+                : (llvm::Value*)llvm::ConstantInt::get(l->getType(), 0);
+            auto* rZero = r->getType()->isPointerTy()
+                ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(r->getType()))
+                : (llvm::Value*)llvm::ConstantInt::get(r->getType(), 0);
+            auto* lBool = builder->CreateICmpNE(l, lZero, "lbool");
+            auto* rBool = builder->CreateICmpNE(r, rZero, "rbool");
+            auto* orVal = builder->CreateOr(lBool, rBool, "or");
+            return builder->CreateZExt(orVal, i64Ty, "or_ext");
+        } else if (op == '&') {
+            auto* lZero = l->getType()->isPointerTy()
+                ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(l->getType()))
+                : (llvm::Value*)llvm::ConstantInt::get(l->getType(), 0);
+            auto* rZero = r->getType()->isPointerTy()
+                ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(r->getType()))
+                : (llvm::Value*)llvm::ConstantInt::get(r->getType(), 0);
+            auto* lBool = builder->CreateICmpNE(l, lZero, "lbool");
+            auto* rBool = builder->CreateICmpNE(r, rZero, "rbool");
+            auto* andVal = builder->CreateAnd(lBool, rBool, "and");
+            return builder->CreateZExt(andVal, i64Ty, "and_ext");
+        }
+        return nullptr;
+    
+    }
+
+    llvm::Value* emitUnwrapValue(llvm::Value* val) {
+        if (!val) return nullptr;
                 llvm::Type* enumTy = val->getType();
                 if (!enumTy->isStructTy()) {
                     return val; // non-enum type, no-op
@@ -9009,9 +10725,99 @@ public:
                 // Assume single i64 payload: treat as { i8, i64 }
                 auto* varTy = llvm::StructType::get(*ctx, {i8Ty, i64Ty});
                 auto* valPtr = builder->CreateStructGEP(varTy, bcPtr, 1);
-                auto* payload = builder->CreateLoad(i64Ty, valPtr, "unwrap_val");
-                return payload;
+        auto* payload = builder->CreateLoad(i64Ty, valPtr, "unwrap_val");
+        return payload;
+    }
+
+    llvm::Value* emitExpr(ExprAST* node) {
+        // One error per program: after the first codegen error, emit nothing
+        // further (see emitStmt for why).
+        if (cgHadError) return nullptr;
+        // A null node is how a failed subexpression propagates. Every case
+        // below switches on node->kind, so stop here instead of crashing.
+        if (!node) return nullptr;
+        if (node->loc.line > 0) { cgCurLine = node->loc.line; cgCurCol = node->loc.col; }
+        // --debug: block-tail statements reach here via emitBlockExpr's
+        // emitExpr path (bypassing emitStmt), so the line stamp lives here
+        // too. Multi-line expressions map to their own lines, which is
+        // still correct stepping.
+        if (debugInfo && curDISub && node && node->loc.line) {
+            unsigned el = (unsigned)node->loc.line;
+            builder->SetCurrentDebugLocation(
+                llvm::DebugLoc(llvm::DILocation::get(*ctx, el, 1, curDISub)));
+        }
+        // SAFE-1: a caller migrating an operand to HIR registers the child
+        // AST here; emit its typed HIR instead. Temporarily drop the entry
+        // while emitting so a HIR node that falls back to its own origin
+        // (emitHirExpr -> emitExpr(h->origin)) cannot re-trigger this hook.
+        if (!hirExprOverride.empty()) {
+            auto ov = hirExprOverride.find(node);
+            if (ov != hirExprOverride.end()) {
+                const HirNode* hn = ov->second;
+                hirExprOverride.erase(ov);
+                auto* ovVal = emitHirExpr(hn);
+                hirExprOverride[node] = hn;
+                return ovVal;
             }
+        }
+        switch (node->kind) {
+            case NodeKind::Number: {
+                auto* n = static_cast<NumberExprAST*>(node);
+                if (n->isFloat) {
+                    return llvm::ConstantFP::get(llvm::Type::getDoubleTy(*ctx), n->value);
+                }
+                // Exact integer path (fixes 2^53+1 literals); legacy whole
+                // doubles fall back to truncating cast as before.
+                if (n->isInt) {
+                    return llvm::ConstantInt::get(i64Ty, static_cast<uint64_t>(n->intValue), true);
+                }
+                double v = n->value;
+                double intPart;
+                if (std::modf(v, &intPart) != 0.0) {
+                    return llvm::ConstantFP::get(llvm::Type::getDoubleTy(*ctx), v);
+                }
+                // B1 UB audit: double->i64 outside range is UB. Keep huge
+                // whole doubles as f64 (matches parse fallback to double).
+                if (!std::isfinite(v) || v >= 9223372036854775807.0 ||
+                    v < -9223372036854775808.0) {
+                    return llvm::ConstantFP::get(llvm::Type::getDoubleTy(*ctx), v);
+                }
+                return llvm::ConstantInt::get(i64Ty, static_cast<int64_t>(v));
+            }
+            case NodeKind::String: {
+                auto* s = static_cast<StringExprAST*>(node);
+                return builder->CreateGlobalString(s->value, "str");
+            }
+            case NodeKind::Variable: {
+                auto* v = static_cast<VariableExprAST*>(node);
+                return emitVariableValue(v->name);
+            }
+            case NodeKind::Lambda: {
+                // Inline lambda in value position (M4): outline, snapshot the
+                // caps into a fresh env box allocated in the CURRENT frame,
+                // and yield the box pointer. Escaping uses are still refused:
+                // the box dies with this frame, so returning it or storing it
+                // into a global are errors (checked at emitReturn / Assign).
+                auto* lam = static_cast<LambdaExprAST*>(node);
+                static int inlineLamCount = 0;
+                std::string iname = "__inline_lam_" + std::to_string(inlineLamCount++);
+                emitLambdaDef(iname, lam);
+                if (cgHadError) return nullptr;
+                auto* isym = symTable.lookup(iname);
+                if (!isym || !isym->isLambda || !isym->lambdaEnv) {
+                    return nullptr; // emitLambdaDef already reported the error
+                }
+                lastInlineLambdaSym = isym;
+                return builder->CreatePointerCast(
+                    isym->lambdaEnv,
+                    llvmType(isym->type, *ctx, mod.get()),
+                    "lam_val");
+            }
+            case NodeKind::Unwrap: {
+                auto* uw = static_cast<UnwrapExprAST*>(node);
+                return emitUnwrapValue(emitExpr(uw->inner.get()));
+            }
+
             case NodeKind::Assign: {
                 auto* a = static_cast<AssignExprAST*>(node);
                 auto* sym = symTable.lookup(a->varName);
@@ -9111,201 +10917,38 @@ public:
             }
             case NodeKind::Binary: {
                 auto* b = static_cast<BinaryExprAST*>(node);
+                // Short-circuit truthy &&/||: the RHS is evaluated only when
+                // the LHS does not already decide the result. Result
+                // semantics are unchanged (i64 0/1); this used to evaluate
+                // both operands unconditionally, so guards such as
+                // `i < n && s.char_at(i)` panicked on the RHS. Struct and
+                // other exotic LHS types keep the legacy eager path.
+                if (b->op == '&' || b->op == '|') {
+                    auto* l = emitExpr(b->lhs.get());
+                    if (!l) return nullptr;
+                    if (auto* lBool = emitTruthyValue(l, "logic_ltruthy")) {
+                        bool isAnd = (b->op == '&');
+                        auto* res = createEntryAlloca(i64Ty, "logic_res");
+                        auto* rhsBB = llvm::BasicBlock::Create(*ctx, "logic_rhs", currentFunc);
+                        auto* mergeBB = llvm::BasicBlock::Create(*ctx, "logic_merge", currentFunc);
+                        builder->CreateStore(llvm::ConstantInt::get(i64Ty, isAnd ? 0 : 1), res);
+                        builder->CreateCondBr(lBool, isAnd ? rhsBB : mergeBB, isAnd ? mergeBB : rhsBB);
+                        builder->SetInsertPoint(rhsBB);
+                        auto* r = emitExpr(b->rhs.get());
+                        if (!r) return nullptr;
+                        auto* rBool = emitTruthyValue(r, "logic_rtruthy");
+                        if (rBool)
+                            builder->CreateStore(builder->CreateZExt(rBool, i64Ty, "logic_rext"), res);
+                        if (!builder->GetInsertBlock()->getTerminator()) builder->CreateBr(mergeBB);
+                        builder->SetInsertPoint(mergeBB);
+                        return builder->CreateLoad(i64Ty, res, "logic_val");
+                    }
+                    auto* r = emitExpr(b->rhs.get());
+                    return emitBinaryValues(b->op, l, r, node);
+                }
                 auto* l = emitExpr(b->lhs.get());
                 auto* r = emitExpr(b->rhs.get());
-                if (!l || !r) return nullptr;
-                // String concatenation: str + str
-                if (b->op == '+' && l->getType()->isPointerTy() && r->getType()->isPointerTy()) {
-                    auto it = functionMap.find("flint_str_concat");
-                    if (it != functionMap.end()) return builder->CreateCall(it->second, {l, r});
-                    return codegenError("E0069", "flint_str_concat not linked");
-                }
-                // Mixed str + i64/f64: convert scalar to string first
-                if (b->op == '+' && l->getType()->isPointerTy() && r->getType()->isIntegerTy(64)) {
-                    auto itc = functionMap.find("flint_str_concat");
-                    auto iti = functionMap.find("flint_i64_to_string");
-                    if (itc != functionMap.end() && iti != functionMap.end())
-                        return builder->CreateCall(itc->second, {l, builder->CreateCall(iti->second, {r})});
-                    return codegenError("E0071", "flint_str_concat/flint_i64_to_string not linked");
-                }
-                if (b->op == '+' && l->getType()->isIntegerTy(64) && r->getType()->isPointerTy()) {
-                    auto itc = functionMap.find("flint_str_concat");
-                    auto iti = functionMap.find("flint_i64_to_string");
-                    if (itc != functionMap.end() && iti != functionMap.end())
-                        return builder->CreateCall(itc->second, {builder->CreateCall(iti->second, {l}), r});
-                    return codegenError("E0071", "flint_str_concat/flint_i64_to_string not linked");
-                }
-                if (b->op == '+' && l->getType()->isPointerTy() && r->getType()->isDoubleTy()) {
-                    auto itc = functionMap.find("flint_str_concat");
-                    auto itf = functionMap.find("flint_f64_to_string");
-                    if (itc != functionMap.end() && itf != functionMap.end())
-                        return builder->CreateCall(itc->second, {l, builder->CreateCall(itf->second, {r})});
-                    return codegenError("E0070", "flint_str_concat/flint_f64_to_string not linked");
-                }
-                if (b->op == '+' && l->getType()->isDoubleTy() && r->getType()->isPointerTy()) {
-                    auto itc = functionMap.find("flint_str_concat");
-                    auto itf = functionMap.find("flint_f64_to_string");
-                    if (itc != functionMap.end() && itf != functionMap.end())
-                        return builder->CreateCall(itc->second, {builder->CreateCall(itf->second, {l}), r});
-                    return codegenError("E0070", "flint_str_concat/flint_f64_to_string not linked");
-                }
-                // Mixed f64/i64: promote i64 to f64
-                if ((l->getType()->isDoubleTy() && r->getType()->isIntegerTy(64)) ||
-                    (r->getType()->isDoubleTy() && l->getType()->isIntegerTy(64))) {
-                    auto* f64Ty = llvm::Type::getDoubleTy(*ctx);
-                    if (l->getType()->isIntegerTy(64)) l = builder->CreateSIToFP(l, f64Ty, "i64_to_f64");
-                    if (r->getType()->isIntegerTy(64)) r = builder->CreateSIToFP(r, f64Ty, "i64_to_f64");
-                }
-                // f64 fast-path: arithmetic comparison ops on doubles
-                if (l->getType()->isDoubleTy() && r->getType()->isDoubleTy()) {
-                    switch (b->op) {
-                        case '+': return builder->CreateFAdd(l, r, "fadd");
-                        case '-': return builder->CreateFSub(l, r, "fsub");
-                        case '*': return builder->CreateFMul(l, r, "fmul");
-                        case '/': return builder->CreateFDiv(l, r, "fdiv");
-                        case '%': return builder->CreateFRem(l, r, "frem");
-                        case '|': {
-                            auto* lZero = llvm::ConstantFP::get(l->getType(), 0.0);
-                            auto* rZero = llvm::ConstantFP::get(r->getType(), 0.0);
-                            auto* lB = builder->CreateFCmpONE(l, lZero, "ftruthy");
-                            auto* rB = builder->CreateFCmpONE(r, rZero, "rtruthy");
-                            auto* result = builder->CreateOr(lB, rB, "forOr");
-                            return builder->CreateZExt(result, i64Ty, "forOrExt");
-                        }
-                        case '&': {
-                            auto* lZero = llvm::ConstantFP::get(l->getType(), 0.0);
-                            auto* rZero = llvm::ConstantFP::get(r->getType(), 0.0);
-                            auto* lB = builder->CreateFCmpONE(l, lZero, "ftruthy");
-                            auto* rB = builder->CreateFCmpONE(r, rZero, "rtruthy");
-                            auto* result = builder->CreateAnd(lB, rB, "fand");
-                            return builder->CreateZExt(result, i64Ty, "fandExt");
-                        }
-                        default:
-                            return codegenError("E0133", std::string("unsupported f64 operator '") + b->op + "'");
-                    }
-                }
-                if (b->op == '+' || b->op == '-' || b->op == '*') {
-                    if (!safety.overflow) {
-                        switch (b->op) {
-                            case '+': return builder->CreateAdd(l, r, "add");
-                            case '-': return builder->CreateSub(l, r, "sub");
-                            default:  return builder->CreateMul(l, r, "mul");
-                        }
-                    }
-                    // B2 identity: x+0=x, 0+x=x, x-0=x, x*0=0, x*1=x, 1*x=x.
-                    // Provably no overflow (result is x or 0). 0-x and x*-1
-                    // CAN overflow (MIN), never elided. Local ConstantInt only.
-                    if (auto* lc = llvm::dyn_cast<llvm::ConstantInt>(l)) {
-                        if (b->op == '+' && lc->isZero()) return r;
-                        if (b->op == '*' && lc->isZero()) return llvm::ConstantInt::get(i64Ty, 0);
-                        if (b->op == '*' && lc->isOne()) return r;
-                    }
-                    if (auto* rc = llvm::dyn_cast<llvm::ConstantInt>(r)) {
-                        if ((b->op == '+' || b->op == '-') && rc->isZero()) return l;
-                        if (b->op == '*' && rc->isZero()) return llvm::ConstantInt::get(i64Ty, 0);
-                        if (b->op == '*' && rc->isOne()) return l;
-                    }
-                    // B2 time-diff: t1-t0 where both are flint_time_ns results
-                    // ([0,MAX] by CLOCK_MONOTONIC/QPC contract) cannot overflow:
-                    // diff in [-MAX,MAX] fits i64. Both operands must be direct
-                    // time calls or vars assigned once from time calls (tracked
-                    // in timeVars, invalidated on any other assign).
-                    if (b->op == '-') {
-                        auto isTimeExpr = [&](ExprAST* e) -> bool {
-                            if (!e) return false;
-                            if (e->kind == NodeKind::Call) {
-                                auto* c = static_cast<CallExprAST*>(e);
-                                return c->callee == "flint_time_ns" ||
-                                       c->callee == "flint_time_ns_monotonic";
-                            }
-                            if (e->kind == NodeKind::Variable) {
-                                auto* v = static_cast<VariableExprAST*>(e);
-                                if (timeVars.count(v->name) == 0) return false;
-                                // Borrowed vars could be mutated via & (aliasing
-                                // hole): require no outstanding borrows.
-                                auto* sym = symTable.lookup(v->name);
-                                if (sym && sym->borrowCount > 0) return false;
-                                return true;
-                            }
-                            return false;
-                        };
-                        if (isTimeExpr(b->lhs.get()) && isTimeExpr(b->rhs.get()))
-                            return builder->CreateSub(l, r, "sub_notime");
-                    }
-                    // Phase 3 / P1: a bounded-range fact says every dynamic
-                    // evaluation of this expression yields an i64 that fits.
-                    // The mathematical result is that value, so the
-                    // operation cannot overflow and the trap is dead.
-                    // Operands are known i64 here: the f64 and mixed paths
-                    // returned above.
-                    if (l->getType()->isIntegerTy(64) && r->getType()->isIntegerTy(64)) {
-                        auto it = rangeFacts.find(b);
-                        if (it != rangeFacts.end() &&
-                            it->second.lo >= INT64_MIN && it->second.hi <= INT64_MAX) {
-                            switch (b->op) {
-                                case '+': return builder->CreateAdd(l, r, "add");
-                                case '-': return builder->CreateSub(l, r, "sub");
-                                default:  return builder->CreateMul(l, r, "mul");
-                            }
-                        }
-                    }
-                    llvm::Intrinsic::ID iid;
-                    safety.overflowInserted++;
-                    switch (b->op) {
-                        case '+': iid = llvm::Intrinsic::sadd_with_overflow; break;
-                        case '-': iid = llvm::Intrinsic::ssub_with_overflow; break;
-                        default:  iid = llvm::Intrinsic::smul_with_overflow; break;
-                    }
-                    auto* ovFn = llvm::Intrinsic::getOrInsertDeclaration(mod.get(), iid, {i64Ty});
-                    auto* callRes = builder->CreateCall(ovFn, {l, r}, "arith_ov");
-                    auto* val = builder->CreateExtractValue(callRes, {0}, "arith_val");
-                    auto* ov = builder->CreateExtractValue(callRes, {1}, "arith_ovfl");
-                    auto* okBB = llvm::BasicBlock::Create(*ctx, "arith_ok", currentFunc);
-                    auto* panicBB = llvm::BasicBlock::Create(*ctx, "arith_panic", currentFunc);
-                    builder->CreateCondBr(ov, panicBB, okBB, coldWeightsTrue(*ctx));
-                    builder->SetInsertPoint(panicBB);
-                    auto* panicFn = functionMap["flint_panic"];
-                    if (panicFn) {
-                        auto* msg = builder->CreateGlobalString("integer overflow", "ovmsg");
-                        builder->CreateCall(panicFn, {msg});
-                    }
-                    builder->CreateBr(okBB);
-                    builder->SetInsertPoint(okBB);
-                    return val;
-                } else if (b->op == '/') {
-                    emitDivByZeroCheck(r);
-                    return builder->CreateSDiv(l, r, "div");
-                } else if (b->op == '%') {
-                    emitDivByZeroCheck(r);
-                    return builder->CreateSRem(l, r, "mod");
-                } else if (b->op == '@') {
-                    auto it = functionMap.find("fao_matmul");
-                    if (it != functionMap.end()) return builder->CreateCall(it->second, {l, r});
-                    return codegenError("E0059", "fao_matmul not linked");
-                } else if (b->op == '|') {
-                    auto* lZero = l->getType()->isPointerTy()
-                        ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(l->getType()))
-                        : (llvm::Value*)llvm::ConstantInt::get(l->getType(), 0);
-                    auto* rZero = r->getType()->isPointerTy()
-                        ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(r->getType()))
-                        : (llvm::Value*)llvm::ConstantInt::get(r->getType(), 0);
-                    auto* lBool = builder->CreateICmpNE(l, lZero, "lbool");
-                    auto* rBool = builder->CreateICmpNE(r, rZero, "rbool");
-                    auto* orVal = builder->CreateOr(lBool, rBool, "or");
-                    return builder->CreateZExt(orVal, i64Ty, "or_ext");
-                } else if (b->op == '&') {
-                    auto* lZero = l->getType()->isPointerTy()
-                        ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(l->getType()))
-                        : (llvm::Value*)llvm::ConstantInt::get(l->getType(), 0);
-                    auto* rZero = r->getType()->isPointerTy()
-                        ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(r->getType()))
-                        : (llvm::Value*)llvm::ConstantInt::get(r->getType(), 0);
-                    auto* lBool = builder->CreateICmpNE(l, lZero, "lbool");
-                    auto* rBool = builder->CreateICmpNE(r, rZero, "rbool");
-                    auto* andVal = builder->CreateAnd(lBool, rBool, "and");
-                    return builder->CreateZExt(andVal, i64Ty, "and_ext");
-                }
-                return nullptr;
+                return emitBinaryValues(b->op, l, r, node);
             }
             case NodeKind::Compare: {
                 auto* c = static_cast<CompareExprAST*>(node);
@@ -9712,15 +11355,18 @@ public:
         builder->restoreIP(savedIP);
     }
 
-    void emitVarDecl(VarDeclAST* decl) {
+    void emitVarDecl(VarDeclAST* decl, const HirNode* h = nullptr) {
+        const std::string dName = (h && !h->text.empty()) ? h->text : decl->varName;
+        const Type dType = (h && h->typed) ? h->type : decl->varType;
+        const bool dMutable = h ? h->isMutable : decl->isMutable;
         // Lambda binding: outline to __lam_<name>_<N> (P0-6 closure
         // conversion; re-added after 2026-09-14 wipe). The name binds the
         // outlined function, not a value — see emitLambdaDef.
         if (decl->init && decl->init->kind == NodeKind::Lambda) {
-            emitLambdaDef(decl->varName, static_cast<LambdaExprAST*>(decl->init.get()));
+            emitLambdaDef(dName, static_cast<LambdaExprAST*>(decl->init.get()));
             return;
         }
-        Type rt = resolveType(decl->varType);
+        Type rt = resolveType(dType);
         llvm::Type* lty = llvmType(rt, *ctx, mod.get());
         // P0-NEW-3: a tensor literal init carries no LLVM type of its own
         // (the handle is an opaque i64), so provenance is recorded here —
@@ -9730,8 +11376,10 @@ public:
         // Remember the source so the new Symbol carries the box metadata
         // (needed to promote h, and to know h is a closure at all).
         const Symbol* fnAliasSrc = nullptr;
-        // Emit init first to get its LLVM type (may differ from declared type for builtins)
-        auto* init = emitExpr(decl->init.get());
+        // Emit init first to get its LLVM type (may differ from declared type for builtins).
+        // SAFE-1: when a HIR let node is available its value kid is authoritative.
+        auto* init = (h && !h->kids.empty()) ? emitHirExpr(h->kids[0].get())
+                                             : emitExpr(decl->init.get());
         // M4: binding through a lambda VALUE (`let g = f`). The source
         // symbol holds the fn type; an i64-inferred variable declaration
         // would silently demote the value (the i64-or-void ladder below
@@ -9751,7 +11399,7 @@ public:
             if (!cs && functionMap.count(vn->name)) {
                 Type fnTy;
                 if (namedFnThunk(vn->name, fnTy)) {
-                    Type ann = resolveType(decl->varType);
+                    Type ann = resolveType(dType);
                     if (ann.kind == TypeKind::Func) {
                         if (!(ann == fnTy)) {
                             codegenError("E0024", "cannot bind function '" + vn->name +
@@ -9767,7 +11415,7 @@ public:
                 }
             }
             if (Symbol::isFunctionValue(cs)) {
-                Type ann = resolveType(decl->varType);
+                Type ann = resolveType(dType);
                 if (ann.kind == TypeKind::Func) {
                     if (!(ann == cs->type)) {
                         codegenError("E0025", "cannot bind function value '" + vn->name +
@@ -9799,11 +11447,11 @@ public:
         }
         // Phase 2 / 2A.0: compare the two inference engines.
         if (auditTypes) {
-            Type parseTy = resolveType(decl->varType);
+            Type parseTy = resolveType(dType);
             std::string pt = typeTag(parseTy), ct = typeTag(rt);
             if (pt != ct) {
                 TypeDrift d;
-                d.name = decl->varName;
+                d.name = dName;
                 d.line = decl->loc.line;
                 d.parseType = pt;
                 d.codegenType = ct;
@@ -9811,14 +11459,14 @@ public:
                 typeDrift.push_back(d);
             }
         }
-        llvm::AllocaInst* alloca = createEntryAlloca(lty, decl->varName);
-        symTable.declare(decl->varName, {rt, alloca, nullptr, decl->isMutable, false, 0});
+        llvm::AllocaInst* alloca = createEntryAlloca(lty, dName);
+        symTable.declare(dName, {rt, alloca, nullptr, dMutable, false, 0});
         // Phase 2 / 2D: an alias of a closure binding. The value in the
         // alloca and the source's box are the same pointer; carrying the
         // metadata lets a later escape promote h, and lets the promotion
         // update both names through forEachSymbol.
         if (fnAliasSrc && fnAliasSrc->isLambda) {
-            auto* dst = symTable.lookup(decl->varName);
+            auto* dst = symTable.lookup(dName);
             if (dst) {
                 dst->isLambda = true;
                 dst->lambdaFn = fnAliasSrc->lambdaFn;
@@ -9841,14 +11489,14 @@ public:
             bool hasSpread = false;
             for (bool sp : arrLit->spreadFlags) if (sp) { hasSpread = true; break; }
             if (!hasSpread) {
-                auto* arrSym = symTable.lookup(decl->varName);
+                auto* arrSym = symTable.lookup(dName);
                 if (arrSym)
                     arrSym->knownArrayLenValue =
                         llvm::ConstantInt::get(i64Ty, (uint64_t)arrLit->elements.size());
             }
         }
         if (initIsTensor) {
-            auto* tref = symTable.lookup(decl->varName);
+            auto* tref = symTable.lookup(dName);
             if (tref) tref->isTensor = true;
         }
         // `arr = flint_array_alloc(n)` / `b = flint_bytes_alloc(n)`: the
@@ -9862,7 +11510,7 @@ public:
                 (call->getCalledFunction()->getName() == "flint_array_alloc" ||
                  call->getCalledFunction()->getName() == "flint_bytes_alloc");
             if (lenProducer && call->arg_size() == 1) {
-                auto* arrSym = symTable.lookup(decl->varName);
+                auto* arrSym = symTable.lookup(dName);
                 if (arrSym && arrSym->alloca) {
                     llvm::Value* n = call->getArgOperand(0);
                     if (n->getType()->isIntegerTy(64))
@@ -9888,7 +11536,7 @@ public:
         if (decl->init && decl->init->kind == NodeKind::Call) {
             auto* cc = static_cast<CallExprAST*>(decl->init.get());
             if (cc->callee == "flint_time_ns" || cc->callee == "flint_time_ns_monotonic")
-                timeVars.insert(decl->varName);
+                timeVars.insert(dName);
         }
     }
 
@@ -9937,7 +11585,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     return llvm::ConstantInt::get(i32Ty, 0);
 }
 
-    void emitReturn(ReturnStmtAST* ret) {
+    void emitReturn(ReturnStmtAST* ret, const HirNode* valueHir = nullptr) {
         if (currentFunc && currentFunc->getName() == "main" && hasPython) {
             auto it = functionMap.find("flint_py_fini");
             if (it != functionMap.end()) builder->CreateCall(it->second, {});
@@ -9960,7 +11608,14 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 if (srcSym && srcSym->isLambda) promoteLambdaBox(srcSym);
             }
             llvm::Value* v = nullptr;
-            if (ret->value->kind == NodeKind::Lambda) {
+            if (valueHir) {
+                if (valueHir->origin && valueHir->origin->kind == NodeKind::Lambda) {
+                    ScopedEscape esc(lambdaEscapesNow);
+                    v = emitHirExpr(valueHir);
+                } else {
+                    v = emitHirExpr(valueHir);
+                }
+            } else if (ret->value->kind == NodeKind::Lambda) {
                 ScopedEscape esc(lambdaEscapesNow);
                 v = emitExpr(ret->value.get());
             } else {
@@ -9980,8 +11635,11 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         }
     }
 
-    void emitIf(IfStmtAST* ifs) {
-        auto* cond = emitExpr(ifs->condition.get());
+    void emitIf(IfStmtAST* ifs, const HirNode* thenHir = nullptr,
+                const HirNode* elseHir = nullptr,
+                const HirNode* condHir = nullptr) {
+        auto* cond = condHir ? emitHirExpr(condHir)
+                             : emitExpr(ifs->condition.get());
         if (!cond) return;
         auto* condZero = cond->getType()->isPointerTy()
             ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(cond->getType()))
@@ -9996,14 +11654,16 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
 
         builder->SetInsertPoint(thenBB);
         symTable.enterScope();
-        emitStmt(ifs->thenBlock.get());
+        if (thenHir) emitHirStmt(thenHir);
+        else emitStmt(ifs->thenBlock.get());
         symTable.exitScope();
         if (!builder->GetInsertBlock()->getTerminator()) builder->CreateBr(mergeBB);
 
         if (elseBB) {
             builder->SetInsertPoint(elseBB);
             symTable.enterScope();
-            emitStmt(ifs->elseBlock.get());
+            if (elseHir) emitHirStmt(elseHir);
+            else emitStmt(ifs->elseBlock.get());
             symTable.exitScope();
             if (!builder->GetInsertBlock()->getTerminator()) builder->CreateBr(mergeBB);
         }
@@ -10012,8 +11672,14 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     }
 
     // Emit if as an expression returning a value via phi node.
-    llvm::Value* emitIfExpr(IfStmtAST* ifs) {
-        auto* cond = emitExpr(ifs->condition.get());
+    llvm::Value* emitIfExpr(IfStmtAST* ifs, const HirNode* ifHir = nullptr) {
+        // SAFE-1: when the typed HIR for this if is available its kids are
+        // [cond, thenBlock, elseBlock?]; emit every operand from HIR so the
+        // value-producing branches no longer re-dispatch through the AST.
+        const HirNode* thenBlkHir = ifHir && ifHir->kids.size() > 1 ? ifHir->kids[1].get() : nullptr;
+        const HirNode* elseBlkHir = ifHir && ifHir->kids.size() > 2 ? ifHir->kids[2].get() : nullptr;
+        const HirNode* condHir = ifHir && !ifHir->kids.empty() ? ifHir->kids[0].get() : nullptr;
+        auto* cond = condHir ? emitHirExpr(condHir) : emitExpr(ifs->condition.get());
         if (!cond) return nullptr;
         auto* condZero = cond->getType()->isPointerTy()
             ? (llvm::Value*)llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(cond->getType()))
@@ -10029,7 +11695,9 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         llvm::Value* thenVal = nullptr;
         llvm::BasicBlock* thenLastBB = nullptr;
         builder->SetInsertPoint(thenBB);
-        if (auto* thenBlk = static_cast<BlockStmtAST*>(ifs->thenBlock.get())) {
+        if (thenBlkHir) {
+            thenVal = emitBlockExprHir(thenBlkHir);
+        } else if (auto* thenBlk = static_cast<BlockStmtAST*>(ifs->thenBlock.get())) {
             thenVal = emitBlockExpr(thenBlk);
         }
         thenLastBB = builder->GetInsertBlock();
@@ -10039,7 +11707,9 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         llvm::BasicBlock* elseLastBB = nullptr;
         if (elseBB) {
             builder->SetInsertPoint(elseBB);
-            if (auto* elseBlk = static_cast<BlockStmtAST*>(ifs->elseBlock.get())) {
+            if (elseBlkHir) {
+                elseVal = emitBlockExprHir(elseBlkHir);
+            } else if (auto* elseBlk = static_cast<BlockStmtAST*>(ifs->elseBlock.get())) {
                 elseVal = emitBlockExpr(elseBlk);
             }
             elseLastBB = builder->GetInsertBlock();
@@ -10257,7 +11927,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         builder->CreateCall(assumeFn, {cmp});
     }
 
-    void emitWhile(WhileStmtAST* ws) {
+    void emitWhile(WhileStmtAST* ws, const HirNode* bodyHir = nullptr,
+                   const HirNode* condHir = nullptr) {
         auto* condBB = llvm::BasicBlock::Create(*ctx, "while_cond", currentFunc);
         auto* bodyBB = llvm::BasicBlock::Create(*ctx, "while_body", currentFunc);
         auto* endBB = llvm::BasicBlock::Create(*ctx, "while_end", currentFunc);
@@ -10289,7 +11960,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                                  : builder->CreateICmpULE(lhsVal, boundVal, "loop_cond");
             }
         } else {
-            cond = emitExpr(ws->condition.get());
+            cond = condHir ? emitHirExpr(condHir)
+                           : emitExpr(ws->condition.get());
         }
         if (!cond) { builder->SetInsertPoint(endBB); return; }
         auto* condZero = cond->getType()->isPointerTy()
@@ -10325,11 +11997,18 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                         if (assignsTo(blk->stmts[i].get(), sh.var))
                             loopRanges.back().active = false;
                     }
-                    emitStmt(blk->stmts[i].get());
+                    if (bodyHir && bodyHir->op == "block" && i < bodyHir->kids.size())
+                        emitHirStmt(bodyHir->kids[i].get());
+                    else
+                        emitStmt(blk->stmts[i].get());
                 }
+            } else if (bodyHir) {
+                emitHirStmt(bodyHir);
             } else {
                 emitStmt(ws->body.get());
             }
+        } else if (bodyHir) {
+            emitHirStmt(bodyHir);
         } else {
             emitStmt(ws->body.get());
         }
@@ -10346,13 +12025,37 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         builder->SetInsertPoint(endBB);
     }
 
-    void emitBlock(BlockStmtAST* blk) {
+    void emitBlock(BlockStmtAST* blk, const HirNode* hb = nullptr) {
         symTable.enterScope();
-        for (auto& s : blk->stmts) emitStmt(s.get());
+        if (hb && hb->op == "block") {
+            for (auto& s : hb->kids) emitHirStmt(s.get());
+        } else if (blk) {
+            for (auto& s : blk->stmts) emitStmt(s.get());
+        }
         symTable.exitScope();
     }
 
     // Emit a block for use as an expression: emit all stmts, return last expression value.
+    // SAFE-1: block-as-expression from the typed HIR. Mirrors emitBlockExpr
+    // exactly, but the tail statement and every non-tail statement are
+    // emitted from HIR kids instead of re-dispatching through the AST.
+    llvm::Value* emitBlockExprHir(const HirNode* hb) {
+        if (!hb) return nullptr;
+        symTable.enterScope();
+        llvm::Value* lastVal = nullptr;
+        for (size_t i = 0; i < hb->kids.size(); i++) {
+            const HirNode* st = hb->kids[i].get();
+            if (i == hb->kids.size() - 1) {
+                lastVal = emitHirExpr(st);
+                if (!lastVal) emitHirStmt(st);
+            } else {
+                emitHirStmt(st);
+            }
+        }
+        symTable.exitScope();
+        return lastVal;
+    }
+
     llvm::Value* emitBlockExpr(BlockStmtAST* blk) {
         symTable.enterScope();
         llvm::Value* lastVal = nullptr;
@@ -10369,55 +12072,66 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         return lastVal;
     }
 
-    void emitDestructure(DestructureAST* ds) {
-        auto* initVal = emitExpr(ds->init.get());
+    void emitDestructure(DestructureAST* ds, const HirNode* h = nullptr) {
+        const std::vector<std::string>& names =
+            (h && !h->names.empty()) ? h->names : ds->names;
+        const bool isStruct = h ? h->isStructPattern : ds->isStruct;
+        const bool isMutable = h ? h->isMutable : ds->isMutable;
+        auto* initVal = (h && !h->kids.empty()) ? emitHirExpr(h->kids[0].get())
+                                               : emitExpr(ds->init.get());
         if (!initVal) return;
-        if (ds->isStruct) {
+        if (isStruct) {
             // Struct destructure: { a, b } = s
             llvm::Type* structTy = initVal->getType();
             if (!structTy->isStructTy()) { std::cerr << "destructure: expected struct\n"; cgHadError = true; return; }
             auto* alloca = createEntryAlloca(structTy, "ds_tmp");
             builder->CreateStore(initVal, alloca);
-            for (size_t i = 0; i < ds->names.size(); i++) {
+            for (size_t i = 0; i < names.size(); i++) {
                 auto* fPtr = builder->CreateStructGEP(structTy, alloca, i);
-                auto* fVal = builder->CreateLoad(i64Ty, fPtr, ds->names[i]);
-                auto* valAlloca = createEntryAlloca(i64Ty, ds->names[i]);
+                auto* fVal = builder->CreateLoad(i64Ty, fPtr, names[i]);
+                auto* valAlloca = createEntryAlloca(i64Ty, names[i]);
                 builder->CreateStore(fVal, valAlloca);
-                symTable.declare(ds->names[i], {Type::i64(), valAlloca, nullptr, ds->isMutable, false, 0});
+                symTable.declare(names[i], {Type::i64(), valAlloca, nullptr, isMutable, false, 0});
             }
         } else {
             // Array destructure: [a, b] = arr
             // arr is { ptr, len }
             auto* dataPtr = builder->CreateExtractValue(initVal, {0}, "arr_data");
-            for (size_t i = 0; i < ds->names.size(); i++) {
+            for (size_t i = 0; i < names.size(); i++) {
                 auto* idxVal = llvm::ConstantInt::get(i64Ty, i);
                 auto* elemPtr = builder->CreateGEP(i64Ty, dataPtr, idxVal, "arr_elem");
-                auto* elemVal = builder->CreateLoad(i64Ty, elemPtr, ds->names[i]);
-                auto* valAlloca = createEntryAlloca(i64Ty, ds->names[i]);
+                auto* elemVal = builder->CreateLoad(i64Ty, elemPtr, names[i]);
+                auto* valAlloca = createEntryAlloca(i64Ty, names[i]);
                 builder->CreateStore(elemVal, valAlloca);
-                symTable.declare(ds->names[i], {Type::i64(), valAlloca, nullptr, ds->isMutable, false, 0});
+                symTable.declare(names[i], {Type::i64(), valAlloca, nullptr, isMutable, false, 0});
             }
         }
     }
 
-    llvm::Value* emitMapLiteral(MapLiteralAST* ml) {
+    llvm::Value* emitMapValues(const std::vector<std::string>& keys,
+                               const std::vector<llvm::Value*>& values) {
         auto itNew = functionMap.find("flint_map_new");
         auto itSet = functionMap.find("flint_map_set");
         if (itNew == functionMap.end() || itSet == functionMap.end()) {
             return codegenError("E0094", "map runtime not registered");
         }
         llvm::Value* m = builder->CreateCall(itNew->second, {}, "map_new");
-        for (size_t i = 0; i < ml->keys.size(); i++) {
-            llvm::Value* val = emitExpr(ml->values[i].get());
+        for (size_t i = 0; i < keys.size() && i < values.size(); i++) {
+            llvm::Value* val = values[i];
             if (!val) return nullptr;
-            // Ensure i64 (bool is i64-typed already)
             if (val->getType()->isDoubleTy()) {
                 return codegenError("E0095", "map values must be i64 (got f64)");
             }
-            llvm::Value* keyStr = builder->CreateGlobalString(ml->keys[i], "mapkey");
+            llvm::Value* keyStr = builder->CreateGlobalString(keys[i], "mapkey");
             builder->CreateCall(itSet->second, {m, keyStr, val});
         }
         return m;
+    }
+
+    llvm::Value* emitMapLiteral(MapLiteralAST* ml) {
+        std::vector<llvm::Value*> vals;
+        for (auto& v : ml->values) vals.push_back(emitExpr(v.get()));
+        return emitMapValues(ml->keys, vals);
     }
 
     // Phase-2 `as` cast codegen: direct sitofp/fptosi (no runtime call).
@@ -10433,11 +12147,10 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     // checks). f64 cannot represent anything in (2^63 - 1024, 2^63), so
     // OGE against exactly 2^63 misses no representable value below it;
     // exactly -(2^63) itself is in range (ocr fptosi -> INT64_MIN).
-    llvm::Value* emitCast(CastExprAST* c) {
-        auto* v = emitExpr(c->expr.get());
+    llvm::Value* emitCastValue(llvm::Value* v, const Type& target) {
         if (!v) return nullptr;
-        bool wantF64 = c->target.kind == TypeKind::F64;
-        bool wantI64 = c->target.kind == TypeKind::I64;
+        bool wantF64 = target.kind == TypeKind::F64;
+        bool wantI64 = target.kind == TypeKind::I64;
         if (!wantF64 && !wantI64)
             return codegenError("E0013", "as-cast target must be 'i64' or 'f64'");
         llvm::Type* t = v->getType();
@@ -10488,9 +12201,16 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         return codegenError("E0012", "as i64 needs an i64 or f64 value");
     }
 
+    llvm::Value* emitCast(CastExprAST* c) {
+        auto* v = emitExpr(c->expr.get());
+        if (!v) return nullptr;
+        return emitCastValue(v, c->target);
+    }
+
     // Phase-2 tensor literal codegen: desugar to the existing builtins
     // flint_create_1d/2d + flt_set (flat row-major). No runtime change.
-    llvm::Value* emitTensorLiteral(TensorLiteralAST* t) {
+    llvm::Value* emitTensorValues(int rank, size_t rows, size_t cols,
+                                  const std::vector<double>& values) {
         auto itC1 = functionMap.find("flt_create_1d");
         auto itC2 = functionMap.find("flt_create_2d");
         auto itSet = functionMap.find("flt_set");
@@ -10499,48 +12219,67 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             return codegenError("E0114", "tensor runtime not registered");
         llvm::Value* ten = nullptr;
         auto* dblTy = llvm::Type::getDoubleTy(*ctx);
-        if (t->rank == 1) {
+        if (rank == 1) {
             ten = builder->CreateCall(itC1->second,
-                {llvm::ConstantInt::get(i64Ty, (uint64_t)t->rows)}, "tensor1");
+                {llvm::ConstantInt::get(i64Ty, (uint64_t)rows)}, "tensor1");
         } else {
             ten = builder->CreateCall(itC2->second,
-                {llvm::ConstantInt::get(i64Ty, (uint64_t)t->rows),
-                 llvm::ConstantInt::get(i64Ty, (uint64_t)t->cols)}, "tensor2");
+                {llvm::ConstantInt::get(i64Ty, (uint64_t)rows),
+                 llvm::ConstantInt::get(i64Ty, (uint64_t)cols)}, "tensor2");
         }
-        for (size_t i = 0; i < t->values.size(); i++) {
+        for (size_t i = 0; i < values.size(); i++) {
             builder->CreateCall(itSet->second,
                 {ten, llvm::ConstantInt::get(i64Ty, i),
-                 llvm::ConstantFP::get(dblTy, t->values[i])});
+                 llvm::ConstantFP::get(dblTy, values[i])});
         }
         return ten;
     }
 
-    llvm::Value* emitArrayLiteral(ArrayExprAST* arr) {
-        size_t count = arr->elements.size();
+    llvm::Value* emitTensorLiteral(TensorLiteralAST* t) {
+        return emitTensorValues(t->rank, t->rows, t->cols, t->values);
+    }
 
-        // Check if any element is a spread
+    // M7 element coercion for array stores: exact type passes through,
+    // i64 widens to f64, everything else is a loud E0010 -- never a silent
+    // bit reinterpretation (the old i64-only stores printed garbage for
+    // `[1.5, 2.5]`).
+    llvm::Value* coerceArrayElem(llvm::Value* val, llvm::Type* elemTy, size_t index1) {
+        if (!val) return nullptr;
+        if (val->getType() == elemTy) return val;
+        if (elemTy->isDoubleTy() && val->getType()->isIntegerTy(64))
+            return builder->CreateSIToFP(val, elemTy, "elem_widen");
+        return codegenError("E0010", "array elements must all have the same type (element " +
+                            std::to_string(index1) + " is " +
+                            llvmTypeToString(val->getType()) + ", expected " +
+                            llvmTypeToString(elemTy) + ")");
+    }
+
+    llvm::Value* emitArrayValues(const std::vector<llvm::Value*>& elems,
+                                     const std::vector<bool>& spreadFlags,
+                                     llvm::Type* elemTy) {
+        size_t count = elems.size();
         bool hasSpread = false;
-        for (auto f : arr->spreadFlags) if (f) { hasSpread = true; break; }
+        for (auto f : spreadFlags) if (f) { hasSpread = true; break; }
 
         if (hasSpread) {
             auto* arrConcatFn = functionMap["flint_array_concat"];
             llvm::Type* arrTy2 = llvmType(Type::array(Type::i64()), *ctx, mod.get());
-            // Start with empty array
             llvm::Value* result = llvm::UndefValue::get(arrTy2);
             result = builder->CreateInsertValue(result, llvm::ConstantPointerNull::get(llvm::PointerType::get(*ctx, 0)), {0});
             result = builder->CreateInsertValue(result, llvm::ConstantInt::get(i64Ty, 0), {1});
             for (size_t i = 0; i < count; i++) {
-                auto* val = emitExpr(arr->elements[i].get());
+                auto* val = elems[i];
                 if (!val) return nullptr;
                 llvm::Value* chunk;
-                if (i < arr->spreadFlags.size() && arr->spreadFlags[i]) {
-                    chunk = val; // already an array struct
+                if (i < spreadFlags.size() && spreadFlags[i]) {
+                    chunk = val;
                 } else {
-                    // Wrap single element in a 1-element array
-                    llvm::AllocaInst* singleAlloca = createEntryAlloca(llvm::ArrayType::get(i64Ty, 1), "elem");
+                    auto* coerced = coerceArrayElem(val, elemTy, i + 1);
+                    if (!coerced) return nullptr;
+                    llvm::AllocaInst* singleAlloca = createEntryAlloca(llvm::ArrayType::get(elemTy, 1), "elem");
                     auto* zero = llvm::ConstantInt::get(i64Ty, 0);
-                    auto* elemPtr = builder->CreateGEP(llvm::ArrayType::get(i64Ty, 1), singleAlloca, {zero, zero});
-                    builder->CreateStore(val, elemPtr);
+                    auto* elemPtr = builder->CreateGEP(llvm::ArrayType::get(elemTy, 1), singleAlloca, {zero, zero});
+                    builder->CreateStore(coerced, elemPtr);
                     chunk = llvm::UndefValue::get(arrTy2);
                     chunk = builder->CreateInsertValue(chunk, builder->CreateBitCast(singleAlloca, i8PtrTy), {0});
                     chunk = builder->CreateInsertValue(chunk, llvm::ConstantInt::get(i64Ty, 1), {1});
@@ -10550,41 +12289,40 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             return result;
         }
 
-        // Allocate array data on stack
-        llvm::ArrayType* arrDataType = llvm::ArrayType::get(i64Ty, count);
-        llvm::AllocaInst* dataAlloca = createEntryAlloca(arrDataType, "arr_data");
-
-        // Store each element
+        // Heap-owned storage (flint_array_alloc), not a stack alloca: a
+        // literal that is returned or stored must outlive this frame.
+        // (Stack storage dangled on return -- [i64] literals included.)
+        // Release with flint_array_free, like any other array allocation.
+        auto* allocFn = functionMap["flint_array_alloc"];
+        if (!allocFn) return codegenError("E0067", "flint_array_alloc not linked");
+        llvm::Value* slice = builder->CreateCall(allocFn, {llvm::ConstantInt::get(i64Ty, (uint64_t)count)}, "arr_alloc");
+        llvm::Value* dataPtr = builder->CreateExtractValue(slice, {0}, "arr_data");
         for (size_t i = 0; i < count; i++) {
             llvm::Value* idxVal = llvm::ConstantInt::get(i64Ty, i);
-            llvm::Value* elemPtr = builder->CreateGEP(arrDataType, dataAlloca, {llvm::ConstantInt::get(i64Ty, 0), idxVal}, "arr_elem");
-            llvm::Value* val = emitExpr(arr->elements[i].get());
-            if (!val) return nullptr;
-            // Same guard as Parser::emitArrayLiteralEmit: element types are
-            // erased at the LLVM boundary, so a non-i64 element would be
-            // reinterpreted as bits and read back as a wrong number with no
-            // error. Both emit paths must agree, or the same program compiles
-            // under one and fails under the other.
-            if (val->getType() != i64Ty) {
-                return codegenError("E0010", "array literals must hold i64 values, but element " +
-                                    std::to_string(i + 1) + " is " +
-                                    llvmTypeToString(val->getType()) +
-                                    " (arrays of other types are not supported yet)");
-            }
-            builder->CreateStore(val, elemPtr);
+            llvm::Value* elemPtr = builder->CreateGEP(elemTy, dataPtr, idxVal, "arr_elem");
+            auto* coerced = coerceArrayElem(elems[i], elemTy, i + 1);
+            if (!coerced) return nullptr;
+            builder->CreateStore(coerced, elemPtr);
         }
+        return slice;
+    }
 
-        // Get pointer to first element as ptr
-        llvm::Value* dataPtr = builder->CreateGEP(arrDataType, dataAlloca, {llvm::ConstantInt::get(i64Ty, 0), llvm::ConstantInt::get(i64Ty, 0)}, "arr_data_ptr");
+    // M7: the element LLVM type for a literal -- the annotation hint when
+    // present, else the first element's scalar type, else legacy i64
+    // (mismatches then fail loudly in coerceArrayElem, as before).
+    llvm::Type* arrayLiteralElemTy(const std::vector<llvm::Value*>& vals, ArrayExprAST* arr) {
+        if (arr && arr->hasElemType) return llvmType(arr->elemType, *ctx, mod.get());
+        if (!vals.empty() && vals[0]) {
+            auto* t0 = vals[0]->getType();
+            if (t0 == i64Ty || t0->isDoubleTy() || t0->isPointerTy()) return t0;
+        }
+        return i64Ty;
+    }
 
-        // Build struct { ptr, i64 } on stack, then load it
-        llvm::Type* structTy = llvmType(Type::array(Type::i64()), *ctx, mod.get());
-        llvm::AllocaInst* tempAlloca = createEntryAlloca(structTy, "arr_tmp");
-        llvm::Value* ptrField = builder->CreateStructGEP(structTy, tempAlloca, 0);
-        builder->CreateStore(dataPtr, ptrField);
-        llvm::Value* lenField = builder->CreateStructGEP(structTy, tempAlloca, 1);
-        builder->CreateStore(llvm::ConstantInt::get(i64Ty, count), lenField);
-        return builder->CreateLoad(structTy, tempAlloca, "arr_val");
+    llvm::Value* emitArrayLiteral(ArrayExprAST* arr) {
+        std::vector<llvm::Value*> vals;
+        for (auto& e : arr->elements) vals.push_back(emitExpr(e.get()));
+        return emitArrayValues(vals, arr->spreadFlags, arrayLiteralElemTy(vals, arr));
     }
 
     // Bounds trap: inline `icmp ult` on the hot path, call the panic helper
@@ -10666,10 +12404,10 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         return nullptr;
     }
 
-    llvm::Value* emitIndexAccess(IndexExprAST* idx) {
-        llvm::Value* base = emitExpr(idx->base.get());
-        llvm::Value* index = emitExpr(idx->index.get());
+    llvm::Value* emitIndexValues(llvm::Value* base, llvm::Value* index,
+                                  IndexExprAST* idx) {
         if (!base || !index) return nullptr;
+        bool unchecked = idx->unchecked;
         // Phase 2 / 2C: the loop-range fact for this access.
         emitLoopRangeAssume(idx->index.get());
         // The exact length of the base, when the compiler knows it.
@@ -10729,6 +12467,21 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         }
         if (index->getType()->isIntegerTy(64) && baseIsMap)
             return codegenError("E0093", "map index needs a str key (map keys are strings)");
+        if (baseStaticType.kind == TypeKind::VecF || baseStaticType.kind == TypeKind::VecP) {
+            // M7: vecf/vecp handles index inline -- load data+len straight
+            // out of the {data,len,cap} handle struct (no runtime call per
+            // element; LLVM can hoist the loads out of loops).
+            bool isF = baseStaticType.kind == TypeKind::VecF;
+            auto* handleTy = llvm::StructType::get(*ctx, {i8PtrTy, i64Ty, i64Ty});
+            auto* dataField = builder->CreateStructGEP(handleTy, base, 0, "vec_data");
+            auto* dataPtr = builder->CreateLoad(i8PtrTy, dataField, "vec_data");
+            auto* lenField = builder->CreateStructGEP(handleTy, base, 1, "vec_len");
+            auto* vlen = builder->CreateLoad(i64Ty, lenField, "vec_len");
+            if (!unchecked) emitBoundsCheckInline(index, vlen);
+            llvm::Type* elemTy = isF ? llvm::Type::getDoubleTy(*ctx) : i8PtrTy;
+            auto* elemPtr = builder->CreateGEP(elemTy, dataPtr, index, "vec_elem");
+            return builder->CreateLoad(elemTy, elemPtr, "vec_elem_val");
+        }
         bool isArray = base->getType()->isStructTy();
         if (isArray) {
             llvm::Value* dataPtr = builder->CreateExtractValue(base, {0}, "arr_ptr");
@@ -10752,16 +12505,17 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             // flag existed for years and was never set): a LITERAL index into
             // an array whose length is a KNOWN CONSTANT is provably in
             // bounds, so the check is unnecessary.
-            if (!idx->unchecked && knownLenValue &&
+            if (!unchecked && knownLenValue &&
                 llvm::isa<llvm::ConstantInt>(knownLenValue) &&
                 idx->index->kind == NodeKind::Number) {
                 auto* num = static_cast<NumberExprAST*>(idx->index.get());
                 auto* lenConst = llvm::cast<llvm::ConstantInt>(knownLenValue);
                 if (!num->isFloat && num->isInt && num->intValue >= 0 &&
                     num->intValue < lenConst->getSExtValue())
-                    idx->unchecked = true;
+                    unchecked = true;
+                idx->unchecked = true;
             }
-            if (!idx->unchecked) {
+            if (!unchecked) {
                 emitBoundsCheckInline(index, len);
             }
             if (baseIsBytes) {
@@ -10771,15 +12525,21 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 auto* byteVal = builder->CreateLoad(i8Ty, elemPtr, "bytes_byte");
                 return builder->CreateZExt(byteVal, i64Ty, "bytes_val");
             }
-            llvm::Value* elemPtr = builder->CreateGEP(i64Ty, dataPtr, index, "arr_elem");
-            return builder->CreateLoad(i64Ty, elemPtr, "arr_elem_val");
+            // M7: load with the array's element type when statically
+            // known ([f64] -> double, [str]/[ptr] -> ptr, [bool] -> i64);
+            // dynamic bases keep the legacy i64 load.
+            llvm::Type* loadTy = i64Ty;
+            if (baseStaticType.kind == TypeKind::Array && baseStaticType.elemType)
+                loadTy = llvmType(*baseStaticType.elemType, *ctx, mod.get());
+            llvm::Value* elemPtr = builder->CreateGEP(loadTy, dataPtr, index, "arr_elem");
+            return builder->CreateLoad(loadTy, elemPtr, "arr_elem_val");
         } else {
             // string: ptr + i64 index → i8 load → zext i64 (char code)
             auto* lenFn = functionMap["flint_str_length"];
             llvm::Value* len = nullptr;
             if (lenFn) len = builder->CreateCall(lenFn, {base}, "str_len");
             else len = llvm::ConstantInt::get(i64Ty, 0);
-            if (!idx->unchecked && len) {
+            if (!unchecked && len) {
                 emitBoundsCheckInline(index, len);
             }
             llvm::Value* elemPtr = builder->CreateGEP(i8Ty, base, index, "str_elem");
@@ -10788,13 +12548,14 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         }
     }
 
-    llvm::Value* emitSliceAccess(SliceExprAST* slice) {
-        llvm::Value* arr = emitExpr(slice->arr.get());
-        llvm::Value* start = emitExpr(slice->start.get());
-        llvm::Value* end = emitExpr(slice->end.get());
-        if (!arr || !start || !end) return nullptr;
 
-        // Extract data pointer and length from { ptr, i64 } array struct
+    llvm::Value* emitIndexAccess(IndexExprAST* idx) {
+        llvm::Value* base = emitExpr(idx->base.get());
+        llvm::Value* index = emitExpr(idx->index.get());
+        return emitIndexValues(base, index, idx);
+    }
+
+    llvm::Value* emitSliceValues(llvm::Value* arr, llvm::Value* start, llvm::Value* end) {
         llvm::Value* dataPtr = builder->CreateExtractValue(arr, {0}, "arr_ptr");
         llvm::Value* len = builder->CreateExtractValue(arr, {1}, "arr_len");
 
@@ -10804,7 +12565,97 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         return builder->CreateCall(sliceFn, {dataPtr, len, start, end}, "slice_vec");
     }
 
+    llvm::Value* emitSliceAccess(SliceExprAST* slice) {
+        llvm::Value* arr = emitExpr(slice->arr.get());
+        llvm::Value* start = slice->start ? emitExpr(slice->start.get()) : nullptr;
+        llvm::Value* end = slice->end ? emitExpr(slice->end.get()) : nullptr;
+        return emitSliceValues(arr, start, end);
+    }
+
     llvm::Value* emitRef(RefExprAST* ref) {
+        // `&*r` / `&mut *r` is a reborrow: the reference value is the same
+        // pointer, and the borrow is recorded against r itself.
+        if (ref->target->kind == NodeKind::Deref) {
+            auto* d = static_cast<DerefExprAST*>(ref->target.get());
+            if (d->target && d->target->kind == NodeKind::Variable) {
+                auto* var = static_cast<VariableExprAST*>(d->target.get());
+                auto* sym = symTable.lookup(var->name);
+                if (!sym)
+                    return codegenError("E0121", std::string("undefined var '") + var->name + "'");
+                if (sym->moved)
+                    return codegenError("E0027", std::string("cannot borrow moved variable '") + var->name + "'");
+                if (sym->isLambda)
+                    return codegenError("E0026", std::string("cannot borrow lambda '") + var->name + "'");
+                sym->borrowCount++;
+                if (ref->isMutable) sym->mutBorrowCount++;
+                symTable.recordBorrow(var->name, ref->isMutable);
+                // Load the reference value directly: the normal variable-use
+                // check would reject r because this reborrow just marked it.
+                return builder->CreateLoad(sym->alloca->getAllocatedType(),
+                                           sym->alloca, var->name + "_reborrow");
+            }
+            return codegenError("E0018", "can only reference variables");
+        }
+        if (ref->target->kind == NodeKind::Index) {
+            auto* ix = static_cast<IndexExprAST*>(ref->target.get());
+            llvm::Value* base = emitExpr(ix->base.get());
+            llvm::Value* index = emitExpr(ix->index.get());
+            if (!base || !index) return nullptr;
+            if (!base->getType()->isStructTy())
+                return codegenError("E0319", "cannot take the address of a non-array element");
+            Type bt;
+            bool isBytes = staticExprType(ix->base.get(), bt) && bt.kind == TypeKind::Bytes;
+            llvm::Value* dataPtr = builder->CreateExtractValue(base, {0}, "idx_ptr");
+            llvm::Value* len = builder->CreateExtractValue(base, {1}, "idx_len");
+            emitBoundsCheckInline(index, len);
+            return builder->CreateGEP(isBytes ? i8Ty : i64Ty, dataPtr, index, "elem_addr");
+        }
+        if (ref->target->kind == NodeKind::FieldAccess) {
+            // Collect the place chain (`s.a.b`) so nested field addresses
+            // work in the AST path exactly as they do in the emit parser.
+            std::vector<FieldAccessAST*> chain;
+            ExprAST* cur = ref->target.get();
+            while (cur && cur->kind == NodeKind::FieldAccess) {
+                auto* fa = static_cast<FieldAccessAST*>(cur);
+                chain.push_back(fa);
+                cur = fa->base.get();
+            }
+            if (!cur || cur->kind != NodeKind::Variable)
+                return codegenError("E0018", "can only reference variables");
+            auto* var = static_cast<VariableExprAST*>(cur);
+            auto* sym = symTable.lookup(var->name);
+            if (!sym) return codegenError("E0121", std::string("undefined var '") + var->name + "'");
+            if (sym->moved) return codegenError("E0027", std::string("cannot borrow moved variable '") + var->name + "'");
+            if (ref->isMutable && !sym->isMutable)
+                return codegenError("E0314", std::string("cannot mutably borrow immutable '") + var->name + "'");
+            // Field loans are enforced by BorrowChecker at place granularity;
+            // recording them on the base here would reject disjoint fields in
+            // codegen after the checker accepted them. A whole-base loan is
+            // still visible in borrowCount.
+            if (ref->isMutable && sym->borrowCount > 0)
+                return codegenError("E0315", std::string("cannot mutably borrow '") + var->name + "' while it is borrowed");
+            llvm::Value* place = sym->alloca;
+            std::string structName = sym->type.structName;
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+                auto* fa = *it;
+                auto sit = structRegistry.find(structName);
+                if (sit == structRegistry.end())
+                    return codegenError("E0316", "cannot take the address of a field on a non-struct value");
+                int idx = -1;
+                for (size_t i = 0; i < sit->second.fields.size(); i++)
+                    if (sit->second.fields[i].name == fa->fieldName) { idx = (int)i; break; }
+                if (idx < 0)
+                    return codegenError("E0110", std::string("struct '") + structName + "' has no field '" + fa->fieldName + "'");
+                auto* st = llvm::StructType::getTypeByName(*ctx, structName);
+                if (!st) return codegenError("E0317", "unknown struct type");
+                place = builder->CreateStructGEP(st, place, (unsigned)idx, fa->fieldName + "_ptr");
+                if (sit->second.fields[idx].type.kind == TypeKind::Struct)
+                    structName = sit->second.fields[idx].type.structName;
+                else if (it + 1 != chain.rend())
+                    return codegenError("E0316", "cannot take the address of a field on a non-struct value");
+            }
+            return place;
+        }
         if (ref->target->kind == NodeKind::Variable) {
             auto* var = static_cast<VariableExprAST*>(ref->target.get());
             // Address-of-function: &func_name returns function pointer as str
@@ -10827,7 +12678,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 return codegenError("E0026", std::string("cannot borrow lambda '") + var->name + "'");
             }
             sym->borrowCount++;
-            symTable.recordBorrow(var->name);
+            if (ref->isMutable) sym->mutBorrowCount++;
+            symTable.recordBorrow(var->name, ref->isMutable);
             return sym->alloca;
         }
         std::cerr << "codegen: can only reference variables\n";
@@ -10838,26 +12690,48 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     llvm::Value* emitDeref(DerefExprAST* deref) {
         llvm::Value* ptr = emitExpr(deref->target.get());
         if (!ptr) return nullptr;
-        return builder->CreateLoad(i64Ty, ptr, "deref");
+        // SAFE-1/19: load the pointee the checker proved, not always i64.
+        // `let a: f64 = 1.5; id(*&a)` used to type the deref as i64 even
+        // though the checker had f64, then fail the instantiation guard.
+        Type rt = Type::i64();
+        bool typed = false;
+        if (gCheckedExprTypes) {
+            auto it = gCheckedExprTypes->find(deref);
+            if (it != gCheckedExprTypes->end() && it->second.kind != TypeKind::Void) {
+                rt = it->second;
+                typed = true;
+            }
+        }
+        if (!typed) {
+            Type t;
+            if (staticExprType(deref->target.get(), t)) {
+                if (t.kind == TypeKind::Ref && t.elemType) rt = *t.elemType;
+                else if (t.kind != TypeKind::Func) rt = t;
+            }
+        }
+        llvm::Type* loadTy = llvmType(rt, *ctx, mod.get());
+        if (!loadTy || loadTy->isVoidTy()) loadTy = i64Ty;
+        return builder->CreateLoad(loadTy, ptr, "deref");
     }
 
-    llvm::Value* emitStructLiteral(StructLiteralAST* sl) {
-        auto it = structRegistry.find(sl->structName);
+    llvm::Value* emitStructValues(const std::string& structName,
+                                  const std::vector<std::string>& fieldNames,
+                                  const std::vector<llvm::Value*>& values) {
+        auto it = structRegistry.find(structName);
         if (it == structRegistry.end()) {
-            return codegenError("E0128", std::string("unknown struct '") + sl->structName + "'");
+            return codegenError("E0128", std::string("unknown struct '") + structName + "'");
         }
         auto& def = it->second;
-        llvm::Type* st = llvmType(Type::struct_(sl->structName), *ctx, mod.get());
-        if (!st) { return codegenError("E0111", std::string("struct type not found '") + sl->structName + "'"); }
-        // Build struct via undef + insertvalue for each field
+        llvm::Type* st = llvmType(Type::struct_(structName), *ctx, mod.get());
+        if (!st) { return codegenError("E0111", "struct type not found '" + structName + "'"); }
         llvm::Value* s = llvm::UndefValue::get(st);
         for (unsigned i = 0; i < def.fields.size(); i++) {
             bool found = false;
-            for (unsigned j = 0; j < sl->fields.size(); j++) {
-                if (sl->fields[j].first == def.fields[i].name) {
-                    auto* fv = emitExpr(sl->fields[j].second.get());
+            for (unsigned j = 0; j < fieldNames.size() && j < values.size(); j++) {
+                if (fieldNames[j] == def.fields[i].name) {
+                    auto* fv = values[j];
                     if (!fv) return nullptr;
-                    s = builder->CreateInsertValue(s, fv, {i}, sl->structName + "." + def.fields[i].name);
+                    s = builder->CreateInsertValue(s, fv, {i}, structName + "." + def.fields[i].name);
                     found = true;
                     break;
                 }
@@ -10869,56 +12743,73 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         return s;
     }
 
-    llvm::Value* emitFieldAccess(FieldAccessAST* fa) {
-        llvm::Value* base = emitExpr(fa->base.get());
+    llvm::Value* emitStructLiteral(StructLiteralAST* sl) {
+        std::vector<std::string> names;
+        std::vector<llvm::Value*> vals;
+        for (auto& f : sl->fields) {
+            names.push_back(f.first);
+            vals.push_back(emitExpr(f.second.get()));
+        }
+        return emitStructValues(sl->structName, names, vals);
+    }
+
+    llvm::Value* emitFieldAccessValue(llvm::Value* base, const std::string& fieldName) {
         if (!base) return nullptr;
         for (auto& [name, def] : structRegistry) {
             auto* st = llvm::StructType::getTypeByName(*ctx, name);
             if (!st) continue;
             if (base->getType() == st) {
                 for (unsigned i = 0; i < def.fields.size(); i++) {
-                    if (def.fields[i].name == fa->fieldName) {
-                        return builder->CreateExtractValue(base, {i}, fa->fieldName);
+                    if (def.fields[i].name == fieldName) {
+                        return builder->CreateExtractValue(base, {i}, fieldName);
                     }
                 }
-                return codegenError("E0110", std::string("struct '") + name + "' has no field '" + fa->fieldName + "'");
+                return codegenError("E0110", std::string("struct '") + name + "' has no field '" + fieldName + "'");
             }
         }
-        return codegenError("E0019", "cannot access field '" + fa->fieldName + "' on non-struct type");
+        return codegenError("E0019", "cannot access field '" + fieldName + "' on non-struct type");
     }
 
-    llvm::Value* emitEnumConstruct(EnumConstructAST* ec) {
-        auto it = enumRegistry.find(ec->enumName);
-        if (it == enumRegistry.end()) { return codegenError("E0123", std::string("unknown enum '") + ec->enumName + "'"); }
+    llvm::Value* emitFieldAccess(FieldAccessAST* fa) {
+        return emitFieldAccessValue(emitExpr(fa->base.get()), fa->fieldName);
+    }
+
+    llvm::Value* emitEnumValues(const std::string& enumName,
+                                  const std::string& variantName,
+                                  const std::vector<llvm::Value*>& args) {
+        auto it = enumRegistry.find(enumName);
+        if (it == enumRegistry.end()) { return codegenError("E0123", std::string("unknown enum '") + enumName + "'"); }
         auto& ed = it->second;
-        llvm::Type* enumTy = llvmType(Type::enum_(ec->enumName), *ctx, mod.get());
-        // Find variant index
+        llvm::Type* enumTy = llvmType(Type::enum_(enumName), *ctx, mod.get());
         int tag = -1;
         for (size_t i = 0; i < ed.variants.size(); i++) {
-            if (ed.variants[i].name == ec->variantName) { tag = (int)i; break; }
+            if (ed.variants[i].name == variantName) { tag = (int)i; break; }
         }
-        if (tag < 0) { return codegenError("E0131", std::string("unknown variant '") + ec->variantName + "'"); }
+        if (tag < 0) { return codegenError("E0131", std::string("unknown variant '") + variantName + "'"); }
 
-        auto* alloca = createEntryAlloca(enumTy, ec->enumName + "_tmp");
-        // Store tag byte
+        auto* alloca = createEntryAlloca(enumTy, enumName + "_tmp");
         auto* tagPtr = builder->CreateStructGEP(enumTy, alloca, 0);
         builder->CreateStore(llvm::ConstantInt::get(i8Ty, tag), tagPtr);
-        // Store payload if any
-        if (!ec->args.empty()) {
-            // Build variant-specific LLVM type: { i8, T1, T2, ... }
+        if (!args.empty()) {
             std::vector<llvm::Type*> fldTys = {i8Ty};
             for (auto& pt : ed.variants[tag].payloadTypes)
                 fldTys.push_back(llvmType(pt, *ctx, mod.get()));
             auto* varTy = llvm::StructType::get(*ctx, fldTys);
             auto* bcPtr = builder->CreateBitCast(alloca, i8PtrTy);
-            for (size_t i = 0; i < ec->args.size(); i++) {
-                auto* val = emitExpr(ec->args[i].get());
+            for (size_t i = 0; i < args.size(); i++) {
+                auto* val = args[i];
                 if (!val) return nullptr;
                 auto* fldPtr = builder->CreateStructGEP(varTy, bcPtr, (unsigned)(i + 1));
                 builder->CreateStore(val, fldPtr);
             }
         }
-        return builder->CreateLoad(enumTy, alloca, ec->enumName + "_val");
+        return builder->CreateLoad(enumTy, alloca, enumName + "_val");
+    }
+
+    llvm::Value* emitEnumConstruct(EnumConstructAST* ec) {
+        std::vector<llvm::Value*> args;
+        for (auto& a : ec->args) args.push_back(emitExpr(a.get()));
+        return emitEnumValues(ec->enumName, ec->variantName, args);
     }
 
     // Structural equality for struct and enum operands.
@@ -11043,6 +12934,28 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     llvm::Value* emitCompareValues(const std::string& op, llvm::Value* l,
                                    llvm::Value* r) {
         if (!l || !r) return nullptr;
+        // Bitwise ops: plain integer ops, no allocation, no overflow trap
+        // possible (and/or/xor/shift cannot overflow). Shift counts are
+        // masked to 0..63 so overshift is defined (never poison/UB);
+        // `>>` is arithmetic (sign-extending). The checker rejects known
+        // non-integer operands earlier; this guards untyped paths.
+        if (op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") {
+            if (!l->getType()->isIntegerTy() || !r->getType()->isIntegerTy())
+                return codegenError("E0145", "bitwise operator '" + op +
+                    "' needs integer operands");
+            auto widen = [&](llvm::Value* v) {
+                return v->getType()->getIntegerBitWidth() == 64
+                    ? v : builder->CreateSExtOrTrunc(v, i64Ty, "bw_w");
+            };
+            llvm::Value* li = widen(l);
+            llvm::Value* ri = widen(r);
+            if (op == "&") return builder->CreateAnd(li, ri, "band");
+            if (op == "|") return builder->CreateOr(li, ri, "bor");
+            if (op == "^") return builder->CreateXor(li, ri, "bxor");
+            auto* amt = builder->CreateAnd(ri, llvm::ConstantInt::get(i64Ty, 63), "sh_amt");
+            if (op == "<<") return builder->CreateShl(li, amt, "shl");
+            return builder->CreateAShr(li, amt, "ashr");
+        }
         // Aggregate operands: `==` and `!=` lower to a field-by-field
         // comparison. ICmp on a struct is invalid IR and LLVM asserted,
         // aborting the compiler; comparing raw bytes would compare padding.
@@ -11174,7 +13087,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     // and therefore never folds (measured: 3 of 6 checks survive in
     // sum_array).
     llvm::Value* emitArrayGetCore(llvm::Value* arr, llvm::Value* idx,
-                                  llvm::Value* knownLen = nullptr) {
+                                  llvm::Value* knownLen = nullptr,
+                                  llvm::Type* elemTy = nullptr) {
         if (!arr || !idx) return nullptr;
         if (!arr->getType()->isStructTy()) {
             return codegenError("E0062", "flint_array_get needs an array");
@@ -11183,11 +13097,13 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         auto* len = builder->CreateExtractValue(arr, {1}, "arr_len");
         if (knownLen && valueDominatesHere(knownLen)) len = knownLen;
         emitLoopBoundsCheck(idx, len);
-        auto* elemPtr = builder->CreateGEP(i64Ty, dataPtr, idx, "arr_elem");
-        return builder->CreateLoad(i64Ty, elemPtr, "arr_elem_val");
+        llvm::Type* loadTy = elemTy ? elemTy : i64Ty;
+        auto* elemPtr = builder->CreateGEP(loadTy, dataPtr, idx, "arr_elem");
+        return builder->CreateLoad(loadTy, elemPtr, "arr_elem_val");
     }
     llvm::Value* emitArraySetCore(llvm::Value* arr, llvm::Value* idx,
-                                  llvm::Value* val, llvm::Value* knownLen = nullptr) {
+                                  llvm::Value* val, llvm::Value* knownLen = nullptr,
+                                  llvm::Type* elemTy = nullptr) {
         if (!arr || !idx || !val) return nullptr;
         if (!arr->getType()->isStructTy()) {
             return codegenError("E0065", "flint_array_set needs an array");
@@ -11196,13 +13112,425 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         auto* len = builder->CreateExtractValue(arr, {1}, "arr_len");
         if (knownLen && valueDominatesHere(knownLen)) len = knownLen;
         emitLoopBoundsCheck(idx, len);
-        auto* elemPtr = builder->CreateGEP(i64Ty, dataPtr, idx, "arr_elem");
-        builder->CreateStore(val, elemPtr);
+        // M7: store at the array's element width. Exact types store
+        // directly; i64 widens to f64 and f64 truncates to i64 (the `as`
+        // cast rules); any other mismatch is a loud E0010.
+        llvm::Type* storeTy = elemTy ? elemTy : i64Ty;
+        llvm::Value* stored = val;
+        if (val->getType() != storeTy) {
+            if (storeTy->isDoubleTy() && val->getType()->isIntegerTy(64)) {
+                stored = builder->CreateSIToFP(val, storeTy, "elem_widen");
+            } else if (storeTy == i64Ty && val->getType()->isDoubleTy()) {
+                stored = builder->CreateFPToSI(val, storeTy, "elem_trunc");
+            } else {
+                return codegenError("E0010", "array elements must all have the same type (value is " +
+                                    llvmTypeToString(val->getType()) + ", expected " +
+                                    llvmTypeToString(storeTy) + ")");
+            }
+        }
+        auto* elemPtr = builder->CreateGEP(storeTy, dataPtr, idx, "arr_elem");
+        builder->CreateStore(stored, elemPtr);
         return llvm::ConstantInt::get(i64Ty, 0); // dummy return
     }
     llvm::Value* emitArrayDataCore(llvm::Value* arr) {
         if (!arr) return nullptr;
         return builder->CreateExtractValue(arr, {0}, "arr_data");
+    }
+
+    // Inline lowering for the vec/array element-read builtins. Without
+    // this, every element access in a hot loop is a runtime call
+    // (flint_vecf_get & friends), which blocks inlining, hoisting and
+    // vectorization. Semantics are preserved: null handles and
+    // out-of-range indices panic exactly as the runtime versions did
+    // (bounds via the shared inline check, null via flint_panic).
+    llvm::Value* emitVecGetCore(llvm::Value* v, llvm::Value* idx, llvm::Type* elemTy, const char* callee) {
+        if (!v || !idx) return nullptr;
+        if (!v->getType()->isPointerTy()) {
+            return codegenError("E0062", std::string(callee) + " needs a vec handle");
+        }
+        auto* curF = builder->GetInsertBlock()->getParent();
+        auto* okBB = llvm::BasicBlock::Create(*ctx, "vec_ok", curF);
+        auto* panicBB = llvm::BasicBlock::Create(*ctx, "vec_null", curF);
+        auto* isNull = builder->CreateICmpEQ(v, llvm::ConstantPointerNull::get(llvm::PointerType::get(*ctx, 0)), "vec_isnull");
+        builder->CreateCondBr(isNull, panicBB, okBB, coldWeightsTrue(*ctx));
+        builder->SetInsertPoint(panicBB);
+        auto* panicFn = functionMap["flint_panic"];
+        if (panicFn) {
+            builder->CreateCall(panicFn, {builder->CreateGlobalString("vec_get: null vector", "vecnullmsg")});
+        }
+        builder->CreateBr(okBB);
+        builder->SetInsertPoint(okBB);
+        auto* handleTy = llvm::StructType::get(*ctx, {i8PtrTy, i64Ty, i64Ty});
+        auto* dataField = builder->CreateStructGEP(handleTy, v, 0, "vecg_dataf");
+        auto* dataPtr = builder->CreateLoad(i8PtrTy, dataField, "vecg_data");
+        auto* lenField = builder->CreateStructGEP(handleTy, v, 1, "vecg_lenf");
+        auto* vlen = builder->CreateLoad(i64Ty, lenField, "vecg_len");
+        emitBoundsCheckInline(idx, vlen);
+        auto* elemPtr = builder->CreateGEP(elemTy, dataPtr, idx, "vecg_elem");
+        return builder->CreateLoad(elemTy, elemPtr, "vecg_val");
+    }
+
+    // flint_array_read_{i64,f64,ptr}: unchecked by contract (the caller
+    // bounds-checked via the hoisted length); inlined as a raw load after
+    // the same null panic the runtime version performs.
+    llvm::Value* emitArrayReadCore(llvm::Value* ptr, llvm::Value* idx, llvm::Type* elemTy, const char* callee) {
+        if (!ptr || !idx) return nullptr;
+        if (!ptr->getType()->isPointerTy()) {
+            return codegenError("E0062", std::string(callee) + " needs a raw data pointer");
+        }
+        auto* curF = builder->GetInsertBlock()->getParent();
+        auto* okBB = llvm::BasicBlock::Create(*ctx, "arrd_ok", curF);
+        auto* panicBB = llvm::BasicBlock::Create(*ctx, "arrd_null", curF);
+        auto* isNull = builder->CreateICmpEQ(ptr, llvm::ConstantPointerNull::get(llvm::PointerType::get(*ctx, 0)), "arrd_isnull");
+        builder->CreateCondBr(isNull, panicBB, okBB, coldWeightsTrue(*ctx));
+        builder->SetInsertPoint(panicBB);
+        auto* panicFn = functionMap["flint_panic"];
+        if (panicFn) {
+            builder->CreateCall(panicFn, {builder->CreateGlobalString("array_read: null pointer", "arrdnullmsg")});
+        }
+        builder->CreateBr(okBB);
+        builder->SetInsertPoint(okBB);
+        auto* elemPtr = builder->CreateGEP(elemTy, ptr, idx, "arrd_elem");
+        return builder->CreateLoad(elemTy, elemPtr, "arrd_val");
+    }
+
+    // ---- Range classify/parse cores (inline IR lowering) ----
+    // flint_str_classify_range / _parse_i64_range / _parse_f64_range over
+    // a byte range [lo,hi) of a NUL-terminated string: the loops are
+    // emitted inline (raw loads, no per-char runtime calls), mirroring
+    // the Flint-level _dfx_range_* semantics exactly (whitespace set
+    // {space, tab, CR, LF}; classify codes 0 null, 1 i64, 2 f64, 3 str,
+    // 4 bool). Callers guarantee 0 <= lo <= hi <= strlen(s).
+
+    llvm::Value* emitRangeLtrimPos(llvm::Value* s, llvm::Value* lo, llvm::Value* hi) {
+        auto* curF = builder->GetInsertBlock()->getParent();
+        auto* entryBB = builder->GetInsertBlock();
+        auto* headBB = llvm::BasicBlock::Create(*ctx, "lt_head", curF);
+        auto* bodyBB = llvm::BasicBlock::Create(*ctx, "lt_body", curF);
+        auto* incBB = llvm::BasicBlock::Create(*ctx, "lt_inc", curF);
+        auto* exitBB = llvm::BasicBlock::Create(*ctx, "lt_exit", curF);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(headBB);
+        auto* phi = builder->CreatePHI(i64Ty, 2, "lt_i");
+        phi->addIncoming(lo, entryBB);
+        auto* cond = builder->CreateICmpSLT(phi, hi, "lt_cond");
+        builder->CreateCondBr(cond, bodyBB, exitBB);
+        builder->SetInsertPoint(bodyBB);
+        auto* p = builder->CreateGEP(i8Ty, s, phi, "lt_ptr");
+        auto* c = builder->CreateZExt(builder->CreateLoad(i8Ty, p, "lt_c"), i64Ty, "lt_cx");
+        auto* isws = builder->CreateOr(
+            builder->CreateOr(builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 32), "lt_w1"),
+                              builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 9), "lt_w2")),
+            builder->CreateOr(builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 13), "lt_w3"),
+                              builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 10), "lt_w4")), "lt_ws");
+        builder->CreateCondBr(isws, incBB, exitBB);
+        builder->SetInsertPoint(incBB);
+        auto* nxt = builder->CreateAdd(phi, llvm::ConstantInt::get(i64Ty, 1), "lt_nxt");
+        phi->addIncoming(nxt, incBB);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(exitBB);
+        auto* res = builder->CreatePHI(i64Ty, 2, "lt_res");
+        res->addIncoming(phi, headBB);
+        res->addIncoming(phi, bodyBB);
+        return res;
+    }
+
+    llvm::Value* emitRangeRtrimPos(llvm::Value* s, llvm::Value* lo, llvm::Value* hi) {
+        auto* curF = builder->GetInsertBlock()->getParent();
+        auto* entryBB = builder->GetInsertBlock();
+        auto* headBB = llvm::BasicBlock::Create(*ctx, "rt_head", curF);
+        auto* bodyBB = llvm::BasicBlock::Create(*ctx, "rt_body", curF);
+        auto* decBB = llvm::BasicBlock::Create(*ctx, "rt_dec", curF);
+        auto* exitBB = llvm::BasicBlock::Create(*ctx, "rt_exit", curF);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(headBB);
+        auto* phi = builder->CreatePHI(i64Ty, 2, "rt_j");
+        phi->addIncoming(hi, entryBB);
+        auto* cond = builder->CreateICmpSLT(lo, phi, "rt_cond");
+        builder->CreateCondBr(cond, bodyBB, exitBB);
+        builder->SetInsertPoint(bodyBB);
+        auto* jm1 = builder->CreateSub(phi, llvm::ConstantInt::get(i64Ty, 1), "rt_jm1");
+        auto* p = builder->CreateGEP(i8Ty, s, jm1, "rt_ptr");
+        auto* c = builder->CreateZExt(builder->CreateLoad(i8Ty, p, "rt_c"), i64Ty, "rt_cx");
+        auto* isws = builder->CreateOr(
+            builder->CreateOr(builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 32), "rt_w1"),
+                              builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 9), "rt_w2")),
+            builder->CreateOr(builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 13), "rt_w3"),
+                              builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 10), "rt_w4")), "rt_ws");
+        builder->CreateCondBr(isws, decBB, exitBB);
+        builder->SetInsertPoint(decBB);
+        phi->addIncoming(jm1, decBB);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(exitBB);
+        auto* res = builder->CreatePHI(i64Ty, 2, "rt_res");
+        res->addIncoming(phi, headBB);
+        res->addIncoming(phi, bodyBB);
+        return res;
+    }
+
+    // Case-insensitive equality of s[lo, lo+len(w)) with lowercase word w.
+    // Loads are predicated on the length match (safe-pointer select), so
+    // straight-line code never reads out of range.
+    llvm::Value* emitRangeWordEqCI(llvm::Value* s, llvm::Value* lo, llvm::Value* len, const char* w) {
+        int64_t wl = (int64_t)std::strlen(w);
+        auto* lenOk = builder->CreateICmpEQ(len, llvm::ConstantInt::get(i64Ty, (uint64_t)wl), "w_len");
+        llvm::Value* ok = lenOk;
+        for (int64_t k = 0; k < wl; k++) {
+            auto* off = builder->CreateAdd(lo, llvm::ConstantInt::get(i64Ty, (uint64_t)k), "w_off");
+            auto* p = builder->CreateGEP(i8Ty, s, off, "w_ptr");
+            auto* safeP = builder->CreateSelect(lenOk, p, s, "w_safe");
+            auto* c = builder->CreateLoad(i8Ty, safeP, "w_c");
+            auto* cl = builder->CreateOr(c, llvm::ConstantInt::get(i8Ty, 32), "w_low");
+            auto* eq = builder->CreateICmpEQ(cl, llvm::ConstantInt::get(i8Ty, (uint8_t)w[k]), "w_eq");
+            ok = builder->CreateAnd(ok, eq, "w_ok");
+        }
+        return ok;
+    }
+
+        // Byte predicates: inline icmp chains, i64 0/1 result (no runtime
+    // call). pred is the suffix after "flint_byte_is_".
+    llvm::Value* emitBytePredCore(const std::string& pred, llvm::Value* c) {
+        if (!c) return nullptr;
+        auto mkRange = [&](int64_t lo, int64_t hi) {
+            auto* a = builder->CreateICmpSGE(c, llvm::ConstantInt::get(i64Ty, lo));
+            auto* b = builder->CreateICmpSLE(c, llvm::ConstantInt::get(i64Ty, hi));
+            return builder->CreateAnd(a, b);
+        };
+        llvm::Value* r = nullptr;
+        if (pred == "digit") r = mkRange(48, 57);
+        else if (pred == "upper") r = mkRange(65, 90);
+        else if (pred == "lower") r = mkRange(97, 122);
+        else if (pred == "alpha") r = builder->CreateOr(mkRange(65, 90), mkRange(97, 122));
+        else if (pred == "alnum")
+            r = builder->CreateOr(builder->CreateOr(mkRange(48, 57), mkRange(65, 90)), mkRange(97, 122));
+        else if (pred == "hex")
+            r = builder->CreateOr(builder->CreateOr(mkRange(48, 57), mkRange(65, 70)), mkRange(97, 102));
+        else if (pred == "space") {
+            r = builder->CreateOr(builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 32)),
+                                  builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 9)));
+            r = builder->CreateOr(r, builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 13)));
+            r = builder->CreateOr(r, builder->CreateICmpEQ(c, llvm::ConstantInt::get(i64Ty, 10)));
+        }
+        if (!r) return nullptr;
+        return builder->CreateZExt(r, i64Ty, "byte_pred");
+    }
+
+    llvm::Value* emitStrClassifyRangeCore(llvm::Value* s, llvm::Value* lo0, llvm::Value* hi0) {
+        if (!s || !lo0 || !hi0) return nullptr;
+        auto* i1Ty = llvm::Type::getInt1Ty(*ctx);
+        auto* lo = emitRangeLtrimPos(s, lo0, hi0);
+        auto* hi = emitRangeRtrimPos(s, lo, hi0);
+        auto* len = builder->CreateSub(hi, lo, "cls_len");
+        auto* isEmpty = builder->CreateICmpEQ(len, llvm::ConstantInt::get(i64Ty, 0), "cls_empty");
+        // inf/nan words -> f64 (2)
+        llvm::Value* wordf = llvm::ConstantInt::get(i1Ty, 0);
+        wordf = builder->CreateOr(wordf, emitRangeWordEqCI(s, lo, len, "inf"), "wf1");
+        wordf = builder->CreateOr(wordf, emitRangeWordEqCI(s, lo, len, "nan"), "wf2");
+        wordf = builder->CreateOr(wordf, emitRangeWordEqCI(s, lo, len, "-inf"), "wf3");
+        wordf = builder->CreateOr(wordf, emitRangeWordEqCI(s, lo, len, "+inf"), "wf4");
+        wordf = builder->CreateOr(wordf, emitRangeWordEqCI(s, lo, len, "infinity"), "wf5");
+        wordf = builder->CreateOr(wordf, emitRangeWordEqCI(s, lo, len, "-infinity"), "wf6");
+        // sign pre-scan (load s[lo] is safe: lo <= strlen(s) by contract;
+        // at len==0 it reads the NUL or a delimiter, never a sign we keep)
+        auto* c0p = builder->CreateGEP(i8Ty, s, lo, "cls_c0p");
+        auto* c0 = builder->CreateZExt(builder->CreateLoad(i8Ty, c0p, "cls_c0"), i64Ty, "cls_c0x");
+        auto* isNeg = builder->CreateICmpEQ(c0, llvm::ConstantInt::get(i64Ty, 45), "cls_neg");
+        auto* isPlus = builder->CreateICmpEQ(c0, llvm::ConstantInt::get(i64Ty, 43), "cls_plus");
+        auto* hasSign = builder->CreateAnd(builder->CreateOr(isNeg, isPlus, "cls_hs0"),
+                                          builder->CreateICmpSGT(len, llvm::ConstantInt::get(i64Ty, 0), "cls_hs1"), "cls_hs");
+        auto* iInit = builder->CreateSelect(hasSign, builder->CreateAdd(lo, llvm::ConstantInt::get(i64Ty, 1), "cls_i1"), lo, "cls_i0");
+        // numeric scan loop
+        auto* curF = builder->GetInsertBlock()->getParent();
+        auto* entryBB = builder->GetInsertBlock();
+        auto* headBB = llvm::BasicBlock::Create(*ctx, "cls_head", curF);
+        auto* bodyBB = llvm::BasicBlock::Create(*ctx, "cls_body", curF);
+        auto* exitBB = llvm::BasicBlock::Create(*ctx, "cls_exit", curF);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(headBB);
+        auto* phiI = builder->CreatePHI(i64Ty, 2, "cls_i");
+        auto* phiSat = builder->CreatePHI(i1Ty, 2, "cls_sat");
+        auto* phiOvf = builder->CreatePHI(i1Ty, 2, "cls_ovf");
+        auto* phiAcc = builder->CreatePHI(i64Ty, 2, "cls_acc");
+        auto* phiFdig = builder->CreatePHI(i64Ty, 2, "cls_fdig");
+        auto* phiFdots = builder->CreatePHI(i64Ty, 2, "cls_fdots");
+        auto* phiInexp = builder->CreatePHI(i1Ty, 2, "cls_inexp");
+        auto* phiExpdig = builder->CreatePHI(i64Ty, 2, "cls_expdig");
+        auto* phiExpsign = builder->CreatePHI(i1Ty, 2, "cls_expsign");
+        auto* phiFok = builder->CreatePHI(i1Ty, 2, "cls_fok");
+        phiI->addIncoming(iInit, entryBB);
+        phiSat->addIncoming(llvm::ConstantInt::get(i1Ty, 1), entryBB);
+        phiOvf->addIncoming(llvm::ConstantInt::get(i1Ty, 0), entryBB);
+        phiAcc->addIncoming(llvm::ConstantInt::get(i64Ty, 0), entryBB);
+        phiFdig->addIncoming(llvm::ConstantInt::get(i64Ty, 0), entryBB);
+        phiFdots->addIncoming(llvm::ConstantInt::get(i64Ty, 0), entryBB);
+        phiInexp->addIncoming(llvm::ConstantInt::get(i1Ty, 0), entryBB);
+        phiExpdig->addIncoming(llvm::ConstantInt::get(i64Ty, 0), entryBB);
+        phiExpsign->addIncoming(llvm::ConstantInt::get(i1Ty, 0), entryBB);
+        phiFok->addIncoming(llvm::ConstantInt::get(i1Ty, 1), entryBB);
+        auto* cond = builder->CreateICmpSLT(phiI, hi, "cls_cond");
+        builder->CreateCondBr(cond, bodyBB, exitBB);
+        builder->SetInsertPoint(bodyBB);
+        auto* cp = builder->CreateGEP(i8Ty, s, phiI, "cls_ptr");
+        auto* cv = builder->CreateZExt(builder->CreateLoad(i8Ty, cp, "cls_c"), i64Ty, "cls_cx");
+        auto* isdig = builder->CreateAnd(
+            builder->CreateICmpUGE(cv, llvm::ConstantInt::get(i64Ty, 48), "cls_d1"),
+            builder->CreateICmpULE(cv, llvm::ConstantInt::get(i64Ty, 57), "cls_d2"), "cls_isdig");
+        auto* isdot = builder->CreateICmpEQ(cv, llvm::ConstantInt::get(i64Ty, 46), "cls_isdot");
+        auto* ise = builder->CreateOr(builder->CreateICmpEQ(cv, llvm::ConstantInt::get(i64Ty, 101), "cls_e1"),
+                                      builder->CreateICmpEQ(cv, llvm::ConstantInt::get(i64Ty, 69), "cls_e2"), "cls_ise");
+        auto* isign = builder->CreateOr(builder->CreateICmpEQ(cv, llvm::ConstantInt::get(i64Ty, 43), "cls_s1"),
+                                        builder->CreateICmpEQ(cv, llvm::ConstantInt::get(i64Ty, 45), "cls_s2"), "cls_isign");
+        auto* notInexp = builder->CreateNot(phiInexp, "cls_nie");
+        auto* d = builder->CreateSub(cv, llvm::ConstantInt::get(i64Ty, 48), "cls_d");
+        auto* maxMinusD = builder->CreateSub(llvm::ConstantInt::get(i64Ty, (uint64_t)INT64_MAX), d, "cls_maxd");
+        auto* q = builder->CreateUDiv(maxMinusD, llvm::ConstantInt::get(i64Ty, 10), "cls_q");
+        auto* accOver = builder->CreateICmpUGT(phiAcc, q, "cls_accov");
+        auto* accLive = builder->CreateAnd(phiSat, builder->CreateAnd(isdig, builder->CreateAnd(notInexp, builder->CreateNot(phiOvf, "cls_nov")), "cls_al1"), "cls_al");
+        auto* ovfNext = builder->CreateOr(phiOvf, builder->CreateAnd(accLive, accOver, "cls_al2"), "cls_ovn");
+        auto* accTerm = builder->CreateAdd(builder->CreateMul(phiAcc, llvm::ConstantInt::get(i64Ty, 10), "cls_a10"), d, "cls_at");
+        auto* accNext = builder->CreateSelect(builder->CreateAnd(accLive, builder->CreateNot(accOver, "cls_nao"), "cls_alu"), accTerm, phiAcc, "cls_accn");
+        auto* satNext = builder->CreateAnd(phiSat, builder->CreateAnd(isdig, notInexp, "cls_sn1"), "cls_sat");
+        auto* fdigNext = builder->CreateSelect(builder->CreateAnd(isdig, notInexp, "cls_fn1"),
+            builder->CreateAdd(phiFdig, llvm::ConstantInt::get(i64Ty, 1), "cls_fn2"), phiFdig, "cls_fdig");
+        auto* expdigNext = builder->CreateSelect(builder->CreateAnd(isdig, phiInexp, "cls_en1"),
+            builder->CreateAdd(phiExpdig, llvm::ConstantInt::get(i64Ty, 1), "cls_en2"), phiExpdig, "cls_expdig");
+        auto* fdotsNext = builder->CreateSelect(builder->CreateAnd(isdot, notInexp, "cls_dn1"),
+            builder->CreateAdd(phiFdots, llvm::ConstantInt::get(i64Ty, 1), "cls_dn2"), phiFdots, "cls_fdots");
+        auto* inexpNext = builder->CreateOr(phiInexp, ise, "cls_inexpn");
+        auto* expdig0 = builder->CreateICmpEQ(phiExpdig, llvm::ConstantInt::get(i64Ty, 0), "cls_ed0");
+        auto* signOk = builder->CreateAnd(isign, builder->CreateAnd(phiInexp, builder->CreateAnd(expdig0, builder->CreateNot(phiExpsign, "cls_nes"), "cls_so1"), "cls_so"), "cls_so2");
+        auto* expsignNext = builder->CreateOr(phiExpsign, signOk, "cls_esn");
+        auto* dotsOver = builder->CreateAnd(isdot, builder->CreateAnd(notInexp, builder->CreateICmpSGE(phiFdots, llvm::ConstantInt::get(i64Ty, 1), "cls_dov"), "cls_do1"), "cls_do2");
+        auto* badOther = builder->CreateNot(builder->CreateOr(builder->CreateOr(isdig, isdot, "cls_b1"),
+            builder->CreateOr(ise, signOk, "cls_b2"), "cls_b3"), "cls_b4");
+        auto* fokBad = builder->CreateOr(
+            builder->CreateOr(builder->CreateAnd(isdot, phiInexp, "cls_fb1"), dotsOver, "cls_fb2"),
+            builder->CreateOr(builder->CreateAnd(ise, phiInexp, "cls_fb3"), badOther, "cls_fb4"), "cls_fb");
+        auto* fokNext = builder->CreateAnd(phiFok, builder->CreateNot(fokBad, "cls_nfb"), "cls_fokn");
+        auto* iNext = builder->CreateAdd(phiI, llvm::ConstantInt::get(i64Ty, 1), "cls_in");
+        phiI->addIncoming(iNext, bodyBB);
+        phiSat->addIncoming(satNext, bodyBB);
+        phiOvf->addIncoming(ovfNext, bodyBB);
+        phiAcc->addIncoming(accNext, bodyBB);
+        phiFdig->addIncoming(fdigNext, bodyBB);
+        phiFdots->addIncoming(fdotsNext, bodyBB);
+        phiInexp->addIncoming(inexpNext, bodyBB);
+        phiExpdig->addIncoming(expdigNext, bodyBB);
+        phiExpsign->addIncoming(expsignNext, bodyBB);
+        phiFok->addIncoming(fokNext, bodyBB);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(exitBB);
+        auto* xSat = builder->CreatePHI(i1Ty, 1, "cls_xsat"); xSat->addIncoming(phiSat, headBB);
+        auto* xOvf = builder->CreatePHI(i1Ty, 1, "cls_xovf"); xOvf->addIncoming(phiOvf, headBB);
+        auto* xFdig = builder->CreatePHI(i64Ty, 1, "cls_xfdig"); xFdig->addIncoming(phiFdig, headBB);
+        auto* xInexp = builder->CreatePHI(i1Ty, 1, "cls_xinexp"); xInexp->addIncoming(phiInexp, headBB);
+        auto* xExpdig = builder->CreatePHI(i64Ty, 1, "cls_xexpdig"); xExpdig->addIncoming(phiExpdig, headBB);
+        auto* xFok = builder->CreatePHI(i1Ty, 1, "cls_xfok"); xFok->addIncoming(phiFok, headBB);
+        auto* isI64 = builder->CreateAnd(xSat, builder->CreateAnd(builder->CreateNot(xOvf, "cls_nxov"),
+            builder->CreateICmpSGT(xFdig, llvm::ConstantInt::get(i64Ty, 0), "cls_fdpos"), "cls_ii"), "cls_is64");
+        auto* expOk = builder->CreateOr(builder->CreateNot(xInexp, "cls_nxie"),
+            builder->CreateICmpSGT(xExpdig, llvm::ConstantInt::get(i64Ty, 0), "cls_expos"), "cls_exok");
+        auto* isF64v = builder->CreateAnd(xFok, builder->CreateAnd(
+            builder->CreateICmpSGT(xFdig, llvm::ConstantInt::get(i64Ty, 0), "cls_fdpos2"), expOk, "cls_fok2"), "cls_is64f");
+        auto* isBool = builder->CreateOr(emitRangeWordEqCI(s, lo, len, "true"),
+                                          emitRangeWordEqCI(s, lo, len, "false"), "cls_isbool");
+        auto* sel3 = builder->CreateSelect(isBool, llvm::ConstantInt::get(i64Ty, 4), llvm::ConstantInt::get(i64Ty, 3), "cls_s3");
+        auto* sel2 = builder->CreateSelect(isF64v, llvm::ConstantInt::get(i64Ty, 2), sel3, "cls_s2");
+        auto* sel1 = builder->CreateSelect(isI64, llvm::ConstantInt::get(i64Ty, 1), sel2, "cls_s1");
+        auto* sel0 = builder->CreateSelect(wordf, llvm::ConstantInt::get(i64Ty, 2), sel1, "cls_s0");
+        return builder->CreateSelect(isEmpty, llvm::ConstantInt::get(i64Ty, 0), sel0, "cls_code");
+    }
+
+    llvm::Value* emitStrParseI64RangeCore(llvm::Value* s, llvm::Value* lo0, llvm::Value* hi0) {
+        if (!s || !lo0 || !hi0) return nullptr;
+        auto* i1Ty = llvm::Type::getInt1Ty(*ctx);
+        auto* lo = emitRangeLtrimPos(s, lo0, hi0);
+        auto* hi = emitRangeRtrimPos(s, lo, hi0);
+        auto* len = builder->CreateSub(hi, lo, "pi_len");
+        auto* c0p = builder->CreateGEP(i8Ty, s, lo, "pi_c0p");
+        auto* c0 = builder->CreateZExt(builder->CreateLoad(i8Ty, c0p, "pi_c0"), i64Ty, "pi_c0x");
+        auto* isNeg = builder->CreateAnd(builder->CreateICmpEQ(c0, llvm::ConstantInt::get(i64Ty, 45), "pi_neg0"),
+                                          builder->CreateICmpSGT(len, llvm::ConstantInt::get(i64Ty, 0), "pi_nz"), "pi_neg");
+        auto* isSign = builder->CreateOr(isNeg, builder->CreateICmpEQ(c0, llvm::ConstantInt::get(i64Ty, 43), "pi_plus"), "pi_sign0");
+        auto* hasSign = builder->CreateAnd(isSign, builder->CreateICmpSGT(len, llvm::ConstantInt::get(i64Ty, 0), "pi_hs1"), "pi_hs");
+        auto* iInit = builder->CreateSelect(hasSign, builder->CreateAdd(lo, llvm::ConstantInt::get(i64Ty, 1), "pi_i1"), lo, "pi_i0");
+        auto* curF = builder->GetInsertBlock()->getParent();
+        auto* entryBB = builder->GetInsertBlock();
+        auto* headBB = llvm::BasicBlock::Create(*ctx, "pi_head", curF);
+        auto* bodyBB = llvm::BasicBlock::Create(*ctx, "pi_body", curF);
+        auto* exitBB = llvm::BasicBlock::Create(*ctx, "pi_exit", curF);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(headBB);
+        auto* phiI = builder->CreatePHI(i64Ty, 2, "pi_i");
+        auto* phiAcc = builder->CreatePHI(i64Ty, 2, "pi_acc");
+        phiI->addIncoming(iInit, entryBB);
+        phiAcc->addIncoming(llvm::ConstantInt::get(i64Ty, 0), entryBB);
+        auto* cond = builder->CreateICmpSLT(phiI, hi, "pi_cond");
+        builder->CreateCondBr(cond, bodyBB, exitBB);
+        builder->SetInsertPoint(bodyBB);
+        auto* cp = builder->CreateGEP(i8Ty, s, phiI, "pi_ptr");
+        auto* cv = builder->CreateZExt(builder->CreateLoad(i8Ty, cp, "pi_c"), i64Ty, "pi_cx");
+        auto* isdig = builder->CreateAnd(builder->CreateICmpUGE(cv, llvm::ConstantInt::get(i64Ty, 48), "pi_d1"),
+                                          builder->CreateICmpULE(cv, llvm::ConstantInt::get(i64Ty, 57), "pi_d2"), "pi_isdig");
+        auto* d = builder->CreateSub(cv, llvm::ConstantInt::get(i64Ty, 48), "pi_d");
+        auto* accNext = builder->CreateSelect(isdig,
+            builder->CreateAdd(builder->CreateMul(phiAcc, llvm::ConstantInt::get(i64Ty, 10), "pi_a10"), d, "pi_at"), phiAcc, "pi_accn");
+        auto* iNext = builder->CreateSelect(isdig, builder->CreateAdd(phiI, llvm::ConstantInt::get(i64Ty, 1), "pi_in1"), phiI, "pi_in");
+        phiI->addIncoming(iNext, bodyBB);
+        phiAcc->addIncoming(accNext, bodyBB);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(exitBB);
+        auto* xAcc = builder->CreatePHI(i64Ty, 1, "pi_xacc"); xAcc->addIncoming(phiAcc, headBB);
+        auto* negated = builder->CreateSub(llvm::ConstantInt::get(i64Ty, 0), xAcc, "pi_negv");
+        (void)i1Ty;
+        return builder->CreateSelect(isNeg, negated, xAcc, "pi_res");
+    }
+
+    llvm::Value* emitStrParseF64RangeCore(llvm::Value* s, llvm::Value* lo0, llvm::Value* hi0) {
+        if (!s || !lo0 || !hi0) return nullptr;
+        auto* dblTy = llvm::Type::getDoubleTy(*ctx);
+        auto* lo = emitRangeLtrimPos(s, lo0, hi0);
+        auto* hi = emitRangeRtrimPos(s, lo, hi0);
+        auto* len = builder->CreateSub(hi, lo, "pf_len");
+        auto* size = builder->CreateAdd(len, llvm::ConstantInt::get(i64Ty, 1), "pf_size");
+        auto* mallocTy = llvm::FunctionType::get(i8PtrTy, {i64Ty}, false);
+        auto* mallocFn = mod->getFunction("malloc");
+        if (!mallocFn) mallocFn = llvm::Function::Create(mallocTy, llvm::Function::ExternalLinkage, "malloc", mod.get());
+        auto* freeTy = llvm::FunctionType::get(llvm::Type::getVoidTy(*ctx), {i8PtrTy}, false);
+        auto* freeFn = mod->getFunction("free");
+        if (!freeFn) freeFn = llvm::Function::Create(freeTy, llvm::Function::ExternalLinkage, "free", mod.get());
+        auto* buf = builder->CreateCall(mallocFn, {size}, "pf_buf");
+        // copy loop: for k in [0,len): buf[k] = s[lo+k]
+        auto* curF = builder->GetInsertBlock()->getParent();
+        auto* entryBB = builder->GetInsertBlock();
+        auto* headBB = llvm::BasicBlock::Create(*ctx, "pf_head", curF);
+        auto* bodyBB = llvm::BasicBlock::Create(*ctx, "pf_body", curF);
+        auto* exitBB = llvm::BasicBlock::Create(*ctx, "pf_exit", curF);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(headBB);
+        auto* phiK = builder->CreatePHI(i64Ty, 2, "pf_k");
+        phiK->addIncoming(llvm::ConstantInt::get(i64Ty, 0), entryBB);
+        auto* cond = builder->CreateICmpSLT(phiK, len, "pf_cond");
+        builder->CreateCondBr(cond, bodyBB, exitBB);
+        builder->SetInsertPoint(bodyBB);
+        auto* srcOff = builder->CreateAdd(lo, phiK, "pf_soff");
+        auto* srcP = builder->CreateGEP(i8Ty, s, srcOff, "pf_src");
+        auto* byte = builder->CreateLoad(i8Ty, srcP, "pf_b");
+        auto* dstP = builder->CreateGEP(i8Ty, buf, phiK, "pf_dst");
+        builder->CreateStore(byte, dstP);
+        auto* kNext = builder->CreateAdd(phiK, llvm::ConstantInt::get(i64Ty, 1), "pf_kn");
+        phiK->addIncoming(kNext, bodyBB);
+        builder->CreateBr(headBB);
+        builder->SetInsertPoint(exitBB);
+        auto* endP = builder->CreateGEP(i8Ty, buf, len, "pf_end");
+        builder->CreateStore(llvm::ConstantInt::get(i8Ty, 0), endP);
+        auto* strtodTy = llvm::FunctionType::get(dblTy, {i8PtrTy, i8PtrTy}, false);
+        auto* strtodFn = mod->getFunction("strtod");
+        if (!strtodFn) strtodFn = llvm::Function::Create(strtodTy, llvm::Function::ExternalLinkage, "strtod", mod.get());
+        auto* nullp = llvm::ConstantPointerNull::get(llvm::PointerType::get(*ctx, 0));
+        auto* res = builder->CreateCall(strtodFn, {buf, nullp}, "pf_res");
+        builder->CreateCall(freeFn, {buf}, "");
+        return res;
     }
     llvm::Value* emitArrayGetPtrCore(llvm::Value* ptr, llvm::Value* idx) {
         if (!ptr || !idx) return nullptr;
@@ -11272,6 +13600,14 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             if (bit != gBuiltinTypes.end()) { out = bit->second; return true; }
             auto fit = functionDefs.find(c->callee);
             if (fit != functionDefs.end()) { out = resolveType(fit->second->returnType); return true; }
+            // Lambda-bound callee (`f = |x| ...; f()[0]` shapes): the
+            // binding's fn type carries the return type.
+            if (const Symbol* sym = symTable.lookup(c->callee)) {
+                if (sym->type.kind == TypeKind::Func && sym->type.funcRet) {
+                    out = *sym->type.funcRet;
+                    return true;
+                }
+            }
             return false;
         }
         if (e->kind == NodeKind::FieldAccess) {
@@ -11284,6 +13620,30 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             for (auto& fd : sit->second) {
                 if (fd.first == f->fieldName) { out = fd.second; return true; }
             }
+            return false;
+        }
+        // M7 dynamic-base typing for typed index loads: casts, nested
+        // indexes and derefs resolve through the same rules as the
+        // checker, instead of falling back to an i64 load.
+        if (e->kind == NodeKind::Cast) {
+            out = static_cast<CastExprAST*>(e)->target;
+            return true;
+        }
+        if (e->kind == NodeKind::Index) {
+            Type base;
+            if (!staticExprType(static_cast<IndexExprAST*>(e)->base.get(), base)) return false;
+            if (base.kind == TypeKind::Array && base.elemType) { out = *base.elemType; return true; }
+            if (base.kind == TypeKind::Array || base.kind == TypeKind::Bytes ||
+                base.kind == TypeKind::Str || base.kind == TypeKind::Map) {
+                out = Type::i64();
+                return true;
+            }
+            return false;
+        }
+        if (e->kind == NodeKind::Deref) {
+            Type t;
+            if (!staticExprType(static_cast<DerefExprAST*>(e)->target.get(), t)) return false;
+            if (t.kind == TypeKind::Ref && t.elemType) { out = *t.elemType; return true; }
             return false;
         }
         return false;
@@ -11345,8 +13705,9 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         return result ? result : llvm::ConstantInt::getTrue(*ctx);
     }
 
-    llvm::Value* emitMatch(MatchExprAST* mn) {
-        auto* scrutinee = emitExpr(mn->scrutinee.get());
+    llvm::Value* emitMatch(MatchExprAST* mn, const HirNode* h = nullptr) {
+        auto* scrutinee = (h && !h->kids.empty()) ? emitHirExpr(h->kids[0].get())
+                                                : emitExpr(mn->scrutinee.get());
         if (!scrutinee) return nullptr;
         llvm::Type* enumTy = scrutinee->getType();
         // Store scrutinee in alloca for bitcast access
@@ -11422,7 +13783,25 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 }
             }
             llvm::Value* armVal = nullptr;
-            if (arm.body->kind == NodeKind::Block) {
+            const HirNode* armBodyHir = nullptr;
+            if (h && i + 1 < h->kids.size() && !h->kids[i + 1]->kids.empty())
+                armBodyHir = h->kids[i + 1]->kids[0].get();
+            if (armBodyHir) {
+                if (armBodyHir->op == "block") {
+                    for (size_t si = 0; si < armBodyHir->kids.size(); si++) {
+                        auto* st = armBodyHir->kids[si].get();
+                        if (si == armBodyHir->kids.size() - 1) {
+                            armVal = emitHirExpr(st);
+                            if (!armVal) emitHirStmt(st);
+                        } else {
+                            emitHirStmt(st);
+                        }
+                    }
+                } else {
+                    armVal = emitHirExpr(armBodyHir);
+                    if (!armVal) emitHirStmt(armBodyHir);
+                }
+            } else if (arm.body->kind == NodeKind::Block) {
                 // Inline block-expr (avoid double scope; we already entered one)
                 auto* blk = static_cast<BlockStmtAST*>(arm.body.get());
                 for (size_t si = 0; si < blk->stmts.size(); si++) {
@@ -11658,6 +14037,10 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     }
 
     llvm::Value* emitCall(CallExprAST* call) {
+        if (!functionMap.count(call->callee) && !symTable.lookup(call->callee)) {
+            if (auto* canon = flintBuiltinCanonical(call->callee))
+                call->callee = *canon;
+        }
         // Phase 2 / 2D: every argument may be retained by the callee, so a
         // closure argument must not point into this frame. A bound closure
         // is promoted BEFORE its value is read; a lambda literal is created
@@ -11913,14 +14296,69 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             return emitPrintCall(arg);
         }
 
+        if (call->callee == "flint_str_classify_range" || call->callee == "flint_str_parse_i64_range" || call->callee == "flint_str_parse_f64_range") {
+            if (call->args.size() != 3) { return codegenError("E0061", call->callee + " needs 3 args"); }
+            auto* sv = emitExpr(call->args[0].get());
+            auto* lov = emitExpr(call->args[1].get());
+            auto* hiv = emitExpr(call->args[2].get());
+            if (!sv || !lov || !hiv) return nullptr;
+            if (call->callee == "flint_str_classify_range")
+                return emitStrClassifyRangeCore(sv, lov, hiv);
+            if (call->callee == "flint_str_parse_i64_range")
+                return emitStrParseI64RangeCore(sv, lov, hiv);
+            return emitStrParseF64RangeCore(sv, lov, hiv);
+        }
+
+        if (call->callee.rfind("flint_byte_is_", 0) == 0) {
+            if (call->args.size() != 1) { return codegenError("E0061", call->callee + " needs 1 arg"); }
+            {
+                std::string pred = call->callee.substr(14);
+                if (pred != "digit" && pred != "alpha" && pred != "alnum" && pred != "space" &&
+                    pred != "upper" && pred != "lower" && pred != "hex")
+                    return codegenError("E0061", call->callee + " is not a known byte predicate");
+            }
+            auto* av = emitExpr(call->args[0].get());
+            if (!av) return nullptr;
+            if (!av->getType()->isIntegerTy())
+                return codegenError("E0061", call->callee + " needs an i64 byte value");
+            auto* widened = av->getType()->getIntegerBitWidth() == 64
+                ? av : builder->CreateSExtOrTrunc(av, i64Ty, "byte_w");
+            return emitBytePredCore(call->callee.substr(14), widened);
+        }
+
+        if (call->callee == "flint_vec_get" || call->callee == "flint_vecf_get" ||
+            call->callee == "flint_vecp_get" || call->callee == "flint_array_read_i64" ||
+            call->callee == "flint_array_read_f64" || call->callee == "flint_array_read_ptr") {
+            if (call->args.size() != 2) { return codegenError("E0061", call->callee + " needs 2 args"); }
+            auto* baseVal = emitExpr(call->args[0].get());
+            auto* idxVal = emitExpr(call->args[1].get());
+            if (!baseVal || !idxVal) return nullptr;
+            if (call->callee == "flint_vec_get")
+                return emitVecGetCore(baseVal, idxVal, i64Ty, "flint_vec_get");
+            if (call->callee == "flint_vecf_get")
+                return emitVecGetCore(baseVal, idxVal, llvm::Type::getDoubleTy(*ctx), "flint_vecf_get");
+            if (call->callee == "flint_vecp_get")
+                return emitVecGetCore(baseVal, idxVal, i8PtrTy, "flint_vecp_get");
+            if (call->callee == "flint_array_read_i64")
+                return emitArrayReadCore(baseVal, idxVal, i64Ty, "flint_array_read_i64");
+            if (call->callee == "flint_array_read_f64")
+                return emitArrayReadCore(baseVal, idxVal, llvm::Type::getDoubleTy(*ctx), "flint_array_read_f64");
+            return emitArrayReadCore(baseVal, idxVal, i8PtrTy, "flint_array_read_ptr");
+        }
+
         if (call->callee == "flint_array_get") {
             if (call->args.size() != 2) { return codegenError("E0061", "flint_array_get needs 2 args"); }
             auto* arrVal = emitExpr(call->args[0].get());
             auto* idxVal = emitExpr(call->args[1].get());
             // Phase 2 / 2C: the loop-range fact for this access.
             emitLoopRangeAssume(call->args[1].get());
+            // M7: load at the array's element type when statically known.
+            llvm::Type* elemTy = nullptr;
+            Type arrTy;
+            if (staticExprType(call->args[0].get(), arrTy) && arrTy.kind == TypeKind::Array && arrTy.elemType)
+                elemTy = llvmType(*arrTy.elemType, *ctx, mod.get());
             // P0-NEW-1: shared core (both paths).
-            return emitArrayGetCore(arrVal, idxVal, knownLenOfArg(call->args[0].get()));
+            return emitArrayGetCore(arrVal, idxVal, knownLenOfArg(call->args[0].get()), elemTy);
         }
 
         if (call->callee == "flint_array_set") {
@@ -11930,8 +14368,12 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             auto* valVal = emitExpr(call->args[2].get());
             // Phase 2 / 2C: the loop-range fact for this access.
             emitLoopRangeAssume(call->args[1].get());
+            llvm::Type* elemTy = nullptr;
+            Type arrTy2;
+            if (staticExprType(call->args[0].get(), arrTy2) && arrTy2.kind == TypeKind::Array && arrTy2.elemType)
+                elemTy = llvmType(*arrTy2.elemType, *ctx, mod.get());
             // P0-NEW-1: shared core (both paths).
-            return emitArraySetCore(arrVal, idxVal, valVal, knownLenOfArg(call->args[0].get()));
+            return emitArraySetCore(arrVal, idxVal, valVal, knownLenOfArg(call->args[0].get()), elemTy);
         }
 
         if (call->callee == "flint_array_data") {
@@ -11998,14 +14440,23 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             auto* nameLit = static_cast<StringExprAST*>(call->args[0].get());
             auto* argVal = emitExpr(call->args[1].get());
             if (!argVal) return nullptr;
+            if (argVal->getType() != i64Ty) {
+                return codegenError("E0312", "flint_thread_spawn argument must be i64 (thread arguments are copied by value)");
+            }
             auto fIt = functionMap.find(nameLit->value);
             if (fIt == functionMap.end()) { return codegenError("E0078", std::string("flint_thread_spawn: unknown function '") + nameLit->value + "'"); }
             auto* targetFn = fIt->second;
+            auto* targetTy = targetFn->getFunctionType();
+            if (targetTy->getNumParams() != 1) {
+                return codegenError("E0082", std::string("function value '") + nameLit->value + "' expects " + std::to_string(1) + " argument(s), got " + std::to_string(targetTy->getNumParams()));
+            }
+            if (targetTy->getParamType(0) != i64Ty) {
+                return codegenError("E0081", std::string("function value '") + nameLit->value + "' argument type mismatch (parameter " + std::to_string(1) + ")");
+            }
             auto* wrapperPtr = builder->CreateBitCast(targetFn, llvm::PointerType::get(*ctx, 0), "thread_fn");
             auto* createFn = functionMap["flint_thread_create"];
             if (!createFn) { return codegenError("E0076", "flint_thread_spawn: runtime function 'flint_thread_create' not found"); }
-            auto* voidArg = builder->CreateIntToPtr(argVal, i8PtrTy, "thread_arg");
-            return builder->CreateCall(createFn, {wrapperPtr, voidArg}, "thread_id");
+            return builder->CreateCall(createFn, {wrapperPtr, argVal}, "thread_id");
         }
 
         if (call->callee == "py_eval" || call->callee == "py_eval_float") {
@@ -12153,6 +14604,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 if (tk == TypeKind::Array || tk == TypeKind::Bytes) lenKind = 4;
                 else if (tk == TypeKind::Str) lenKind = 3;
                 else if (tk == TypeKind::Map) lenKind = 6;
+                else if (tk == TypeKind::VecF) lenKind = 7;
+                else if (tk == TypeKind::VecP) lenKind = 8;
             } else if (a0->kind == NodeKind::Call) {
                 auto* c = static_cast<CallExprAST*>(a0);
                 if (c->callee == "flint_map_new") lenKind = 6;
@@ -12172,6 +14625,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                         if (rk == TypeKind::Array) lenKind = 4;
                         else if (rk == TypeKind::Str) lenKind = 3;
                         else if (rk == TypeKind::Map) lenKind = 6;
+                        else if (rk == TypeKind::VecF) lenKind = 7;
+                        else if (rk == TypeKind::VecP) lenKind = 8;
                     }
                 }
             }
@@ -12189,6 +14644,12 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 auto lit = functionMap.find("flint_str_length");
                 if (lit != functionMap.end()) return builder->CreateCall(lit->second, {aval});
                 return codegenError("E0072", "flint_str_length not linked");
+            }
+            if (lenKind == 7 || lenKind == 8) {
+                // Inline handle-field load (no call): field 1 is len.
+                auto* handleTy = llvm::StructType::get(*ctx, {i8PtrTy, i64Ty, i64Ty});
+                auto* lenField = builder->CreateStructGEP(handleTy, aval, 1, "veclen_f");
+                return builder->CreateLoad(i64Ty, lenField, "veclen");
             }
             return codegenError("E0091", "len needs array, str or map");
         }
@@ -12310,6 +14771,10 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         // P0-NEW-1: shared call guard (both paths).
         return createCallChecked(call->callee, it->second, args);
     }
+
+    // Implemented after ThreadSafetyChecker: the checker needs the full AST
+    // and this method turns its first finding into a normal E0311 diagnostic.
+    bool checkThreadSafety(const ProgramAST& prog);
 };
 
 // ============================================================================
@@ -12435,16 +14900,19 @@ static std::unique_ptr<llvm::Module> loadInterface(const std::string& path, llvm
 // Parser emit-mode method implementations (out-of-line, after Codegen)
 // ============================================================================
 
-int Parser::tokPrec(TokenType t) {
-    switch (t) {
-        case TokenType::PIPE: return 5;
+int Parser::tokPrec(const Token& tok) {
+    switch (tok.type) {
+        case TokenType::PIPE: return tok.lexeme == "|>" ? 5 : 16;
         case TokenType::PIPE_PIPE:
         case TokenType::KW_OR: return PREC_OR;
         case TokenType::AMPERSAND_AMP:
         case TokenType::KW_AND: return PREC_AND;
+        case TokenType::AMPERSAND: return 18;
+        case TokenType::CARET: return 17;
         case TokenType::EQ_EQ: case TokenType::NE:
         case TokenType::LT: case TokenType::GT:
         case TokenType::LE: case TokenType::GE: return PREC_COMPARE;
+        case TokenType::SHL: case TokenType::SHR: return 25;
         case TokenType::PLUS: case TokenType::MINUS: return PREC_TERM;
         case TokenType::STAR: case TokenType::SLASH: case TokenType::MODULO: return PREC_FACTOR;
         case TokenType::AT: return 55;
@@ -12483,7 +14951,9 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
     if (minPrec == PREC_NONE && check(TokenType::IDENTIFIER) &&
         (peek(1).type == TokenType::PLUS_EQ || peek(1).type == TokenType::MINUS_EQ ||
          peek(1).type == TokenType::STAR_EQ || peek(1).type == TokenType::SLASH_EQ ||
-         peek(1).type == TokenType::MODULO_EQ)) {
+         peek(1).type == TokenType::MODULO_EQ || peek(1).type == TokenType::AMP_EQ ||
+         peek(1).type == TokenType::PIPE_EQ || peek(1).type == TokenType::CARET_EQ ||
+         peek(1).type == TokenType::SHL_EQ || peek(1).type == TokenType::SHR_EQ)) {
         std::string name = peek().lexeme;
         auto* sym = cg->symTable.lookup(name);
         auto git = cg->globalSymTable.find(name);
@@ -12502,6 +14972,11 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
         else if (opTok.type == TokenType::STAR_EQ) { binTy = TokenType::STAR; binLex = "*"; }
         else if (opTok.type == TokenType::SLASH_EQ) { binTy = TokenType::SLASH; binLex = "/"; }
         else if (opTok.type == TokenType::MODULO_EQ) { binTy = TokenType::MODULO; binLex = "%"; }
+        else if (opTok.type == TokenType::AMP_EQ) { binTy = TokenType::AMPERSAND; binLex = "&"; }
+        else if (opTok.type == TokenType::PIPE_EQ) { binTy = TokenType::PIPE; binLex = "|"; }
+        else if (opTok.type == TokenType::CARET_EQ) { binTy = TokenType::CARET; binLex = "^"; }
+        else if (opTok.type == TokenType::SHL_EQ) { binTy = TokenType::SHL; binLex = "<<"; }
+        else if (opTok.type == TokenType::SHR_EQ) { binTy = TokenType::SHR; binLex = ">>"; }
         auto* rhs = parseExpressionEmit();
         if (!rhs) return nullptr;
         llvm::Value* dest = isGlobal ? (llvm::Value*)git->second.global : (llvm::Value*)sym->alloca;
@@ -12520,7 +14995,7 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
 
     while (true) {
         TokenType tt = peek().type;
-        int p = tokPrec(tt);
+        int p = tokPrec(peek());
         if (p < minPrec) break;
 
         if (tt == TokenType::LBRACKET) {
@@ -12539,6 +15014,7 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
                 }
             }
             consume(TokenType::RBRACKET, "expected ']' after index");
+            bool unchIdx = match(TokenType::BANG);
             // P0-NEW-3 (B1 narrow stop-gap, emit path): a tensor handle is
             // an opaque i64; indexing it printed garbage with no diagnostic
             // (a[0] over [1.5, 2.5] used to read 48). varTypeMap symbol
@@ -12557,7 +15033,7 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
                 if (!rhs) return nullptr;
                 left = emitIndexStoreEmit(left, idx, rhs);
             } else {
-                left = emitIndexEmit(left, idx);
+                left = emitIndexEmit(left, idx, unchIdx);
             }
         } else if (tt == TokenType::DOT) {
             advance();
@@ -12574,7 +15050,7 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
             } else {
                 left = emitFieldAccessEmit(left, fName.lexeme);
             }
-        } else if (tt == TokenType::PIPE) {
+        } else if (tt == TokenType::PIPE && peek().lexeme == "|>") {
             advance(); // consume '|>'
             // Desugar a |> f(b...) into f(a, b...)
             // Desugar a |> f into f(a) — no parens needed
@@ -12665,9 +15141,38 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
                 }
             } else if (p > PREC_NONE) {
                 Token opTok = advance();
-                auto right = parseExpressionEmit(p + 1);
-            if (!right) return nullptr;
-            left = emitBinaryOpEmit(opTok, left, right);
+                // Short-circuit truthy &&/|| (mirrors the AST/HIR paths):
+                // parse+emit the RHS only when the LHS does not decide.
+                bool isLogic = (opTok.type == TokenType::AMPERSAND_AMP || opTok.type == TokenType::KW_AND ||
+                                opTok.type == TokenType::PIPE_PIPE || opTok.type == TokenType::KW_OR);
+                if (isLogic && left) {
+                    if (auto* lBool = cg->emitTruthyValue(left, "logic_ltruthy")) {
+                        bool isAnd = (opTok.type == TokenType::AMPERSAND_AMP || opTok.type == TokenType::KW_AND);
+                        auto* curFn = cg->builder->GetInsertBlock()->getParent();
+                        auto* res = cg->createEntryAlloca(cg->i64Ty, "logic_res");
+                        auto* rhsBB = llvm::BasicBlock::Create(*cg->ctx, "logic_rhs", curFn);
+                        auto* mergeBB = llvm::BasicBlock::Create(*cg->ctx, "logic_merge", curFn);
+                        cg->builder->CreateStore(llvm::ConstantInt::get(cg->i64Ty, isAnd ? 0 : 1), res);
+                        cg->builder->CreateCondBr(lBool, isAnd ? rhsBB : mergeBB, isAnd ? mergeBB : rhsBB);
+                        cg->builder->SetInsertPoint(rhsBB);
+                        auto right = parseExpressionEmit(p + 1);
+                        if (!right) return nullptr;
+                        auto* rBool = cg->emitTruthyValue(right, "logic_rtruthy");
+                        if (rBool)
+                            cg->builder->CreateStore(cg->builder->CreateZExt(rBool, cg->i64Ty, "logic_rext"), res);
+                        if (!cg->builder->GetInsertBlock()->getTerminator()) cg->builder->CreateBr(mergeBB);
+                        cg->builder->SetInsertPoint(mergeBB);
+                        left = cg->builder->CreateLoad(cg->i64Ty, res, "logic_val");
+                    } else {
+                        auto right = parseExpressionEmit(p + 1);
+                        if (!right) return nullptr;
+                        left = emitBinaryOpEmit(opTok, left, right);
+                    }
+                } else {
+                    auto right = parseExpressionEmit(p + 1);
+                    if (!right) return nullptr;
+                    left = emitBinaryOpEmit(opTok, left, right);
+                }
         } else {
             break;
         }
@@ -12882,7 +15387,7 @@ llvm::Value* Parser::parseNudEmit() {
         // AST path, so both agree exactly).
         size_t afterOpen = getPos();
         TensorLiteralAST tensor;
-        int trc = tryParseTensorEmit(tensor);
+        int trc = arrayHintActive ? 0 : tryParseTensorEmit(tensor);
         if (trc > 0) {
             lastEmitValueTensor = true;
             return emitTensorLiteralEmit(tensor);
@@ -12959,22 +15464,76 @@ llvm::Value* Parser::parseNudEmit() {
         auto* c = cg->builder->CreateICmpEQ(rhs, z, "notcmp");
         return cg->builder->CreateZExt(c, cg->i64Ty, "notext");
     }
+    // Bitwise NOT: `~e` -> e ^ -1 (mirrors the AST-path desugar; routed
+    // through emitBinaryOpEmit so the shared core validates operands).
+    if (match(TokenType::TILDE)) {
+        auto* rhs = parseNudEmit();
+        if (!rhs) return nullptr;
+        auto* neg1 = llvm::ConstantInt::get(cg->i64Ty, -1);
+        return emitBinaryOpEmit(Token{TokenType::CARET, "^", {}}, rhs, neg1);
+    }
     if (match(TokenType::AMPERSAND)) {
+        bool isMut = match(TokenType::KW_MUT);
+        if (match(TokenType::STAR)) {
+            // Reborrow: `&*r` / `&mut *r` yields r's reference value.
+            if (check(TokenType::IDENTIFIER)) {
+                std::string vname = peek().lexeme;
+                advance();
+                auto* sym = cg->symTable.lookup(vname);
+                if (!sym) { parseError("E0122", "undefined variable '" + vname + "'"); return nullptr; }
+                if (sym->moved) { parseError("E0027", "cannot borrow moved variable '" + vname + "'"); return nullptr; }
+                if (sym->isLambda) { parseError("E0026", "cannot borrow lambda '" + vname + "'"); return nullptr; }
+                sym->borrowCount++;
+                if (isMut) sym->mutBorrowCount++;
+                cg->symTable.recordBorrow(vname, isMut);
+                return cg->builder->CreateLoad(sym->alloca->getAllocatedType(),
+                                               sym->alloca, vname + "_reborrow");
+            }
+            parseError("E0018", "can only reference variables");
+            return nullptr;
+        }
         if (check(TokenType::IDENTIFIER)) {
             std::string vname = peek().lexeme;
             advance();
             // Address-of-function: &func_name returns function pointer as str
             auto fIt = cg->functionMap.find(vname);
             if (fIt != cg->functionMap.end()) {
+                if (isMut) { parseError("E0313", "cannot mutably borrow a function"); return nullptr; }
                 return cg->builder->CreateBitCast(fIt->second, cg->i8PtrTy, vname + "_ptr");
             }
             // Variable reference (borrow)
             auto* sym = cg->symTable.lookup(vname);
             if (!sym) { parseError("E0122", "undefined variable '" + vname + "'"); return nullptr; }
             if (sym->moved) { parseError("E0027", "cannot borrow moved variable '" + vname + "'"); return nullptr; }
-            sym->borrowCount++;
-            cg->symTable.recordBorrow(vname);
-            return sym->alloca;
+            if (isMut && sym->borrowCount > 0) {
+                parseError("E0315", "cannot mutably borrow '" + vname + "' while it is borrowed");
+                return nullptr;
+            }
+            // `&s.field` / `&mut s.field`: address of a struct field. The
+            // place-level loan is enforced by BorrowChecker; codegen must
+            // not mark the base, or disjoint fields would be rejected here.
+            llvm::Value* place = sym->alloca;
+            std::string structName = sym->type.structName;
+            while (match(TokenType::DOT)) {
+                if (!check(TokenType::IDENTIFIER)) { parseError("E0318", "expected field name after '.'"); return nullptr; }
+                std::string fname = peek().lexeme; advance();
+                auto sit = structRegistry.find(structName);
+                if (sit == structRegistry.end()) { parseError("E0316", "cannot take the address of a field on a non-struct value"); return nullptr; }
+                int idx = -1;
+                for (size_t i = 0; i < sit->second.fields.size(); i++)
+                    if (sit->second.fields[i].name == fname) { idx = (int)i; break; }
+                if (idx < 0) { parseError("E0110", "struct '" + structName + "' has no field '" + fname + "'"); return nullptr; }
+                auto* st = llvm::StructType::getTypeByName(*cg->ctx, structName);
+                if (!st) { parseError("E0317", "unknown struct type"); return nullptr; }
+                place = cg->builder->CreateStructGEP(st, place, (unsigned)idx, fname + "_ptr");
+                if (sit->second.fields[idx].type.kind == TypeKind::Struct)
+                    structName = sit->second.fields[idx].type.structName;
+                else if (check(TokenType::DOT)) {
+                    parseError("E0316", "cannot take the address of a field on a non-struct value");
+                    return nullptr;
+                }
+            }
+            return place;
         }
         parseError("E0018", "can only reference variables");
         return nullptr;
@@ -13016,15 +15575,27 @@ llvm::Value* Parser::parseIdentEmit() {
             }
             auto* argVal = parseExpressionEmit();
             if (!argVal) return nullptr;
+            if (argVal->getType() != cg->i64Ty) {
+                parseError("E0312", "flint_thread_spawn argument must be i64 (thread arguments are copied by value)");
+                return nullptr;
+            }
             consume(TokenType::RPAREN, "expected ')' after arguments");
             auto fIt = cg->functionMap.find(funcName);
             if (fIt == cg->functionMap.end()) { parseError("E0078", "flint_thread_spawn: unknown function '" + funcName + "'"); return nullptr; }
             auto* targetFn = fIt->second;
+            auto* targetTy = targetFn->getFunctionType();
+            if (targetTy->getNumParams() != 1) {
+                parseError("E0082", std::string("function value '") + funcName + "' expects " + std::to_string(1) + " argument(s), got " + std::to_string(targetTy->getNumParams()));
+                return nullptr;
+            }
+            if (targetTy->getParamType(0) != cg->i64Ty) {
+                parseError("E0081", std::string("function value '") + funcName + "' argument type mismatch (parameter " + std::to_string(1) + ")");
+                return nullptr;
+            }
             auto* wrapperPtr = cg->builder->CreateBitCast(targetFn, llvm::PointerType::get(*cg->ctx, 0), "thread_fn");
             auto* createFn = cg->functionMap["flint_thread_create"];
             if (!createFn) { parseError("E0077", "flint_thread_spawn: runtime function not found"); return nullptr; }
-            auto* voidArg = cg->builder->CreateIntToPtr(argVal, cg->i8PtrTy, "thread_arg");
-            return cg->builder->CreateCall(createFn, {wrapperPtr, voidArg}, "thread_id");
+            return cg->builder->CreateCall(createFn, {wrapperPtr, argVal}, "thread_id");
         }
         // M2b: explicit type arguments in emit mode — the same syntax and
         // the same rules as the AST path (both paths must agree).
@@ -13049,13 +15620,17 @@ llvm::Value* Parser::parseIdentEmit() {
     auto* sym = cg->symTable.lookup(name);
     if (sym) {
         if (sym->moved) { parseError("E0134", "use of moved variable '" + name + "'"); return nullptr; }
-        if (sym->borrowCount > 0 && !sym->type.isCopyType()) { parseError("E0036", "cannot move '" + name + "' while borrowed"); return nullptr; }
+        if (sym->mutBorrowCount > 0) { parseError("E0310", "cannot use '" + name + "' while mutably borrowed"); return nullptr; }
         llvm::Value* ptr = sym->alloca ? (llvm::Value*)sym->alloca : (llvm::Value*)sym->global;
-        return cg->builder->CreateLoad(cg->resolvedLlvmType(sym->type), ptr, name.c_str());
+        auto* loaded = cg->builder->CreateLoad(cg->resolvedLlvmType(sym->type), ptr, name.c_str());
+        emitValueTypes[loaded] = sym->type;
+        return loaded;
     }
     auto git = cg->globalSymTable.find(name);
     if (git != cg->globalSymTable.end()) {
-        return cg->builder->CreateLoad(cg->resolvedLlvmType(git->second.type), git->second.global, name.c_str());
+        auto* loadedG = cg->builder->CreateLoad(cg->resolvedLlvmType(git->second.type), git->second.global, name.c_str());
+        emitValueTypes[loadedG] = git->second.type;
+        return loadedG;
     }
     parseError("E0122", "undefined variable '" + name + "'");
     return nullptr;
@@ -13117,7 +15692,8 @@ llvm::Value* Parser::emitBinaryOpEmit(Token opTok, llvm::Value* l, llvm::Value* 
     {
         const std::string& o = opTok.lexeme;
         bool isCompare = (o == "==" || o == "!=" || o == "<" || o == ">" ||
-                          o == "<=" || o == ">=");
+                          o == "<=" || o == ">=" || o == "&" || o == "|" ||
+                          o == "^" || o == "<<" || o == ">>");
         if (isCompare || l->getType()->isStructTy() || r->getType()->isStructTy())
             return cg->emitCompareValues(o, l, r);
     }
@@ -13213,7 +15789,10 @@ llvm::Value* Parser::emitBinaryOpEmit(Token opTok, llvm::Value* l, llvm::Value* 
         return cg->builder->CreateZExt(orVal, cg->i64Ty, "or_ext");
     }
     if (tt == TokenType::AMPERSAND_AMP || tt == TokenType::KW_AND) {
-        // Truthy AND (mirror of || above, non-short-circuit like the AST path)
+        // Truthy AND for pre-evaluated operands. Short-circuit &&/|| are
+        // intercepted at the emit call sites (both operands are never
+        // evaluated when the LHS decides); this eager form remains only
+        // for exotic operand types that fall through those intercepts.
         if (l->getType()->isDoubleTy() || r->getType()->isDoubleTy()) {
             if (!l->getType()->isDoubleTy())
                 l = cg->builder->CreateSIToFP(l, llvm::Type::getDoubleTy(*cg->ctx), "lToFP");
@@ -13240,7 +15819,7 @@ llvm::Value* Parser::emitBinaryOpEmit(Token opTok, llvm::Value* l, llvm::Value* 
     return nullptr;
 }
 
-llvm::Value* Parser::emitIndexEmit(llvm::Value* base, llvm::Value* index) {
+llvm::Value* Parser::emitIndexEmit(llvm::Value* base, llvm::Value* index, bool unchecked) {
     // Map read (emit-mode mirror of Codegen::emitIndexAccess): str index
     // (ptr) on a ptr base is `m["k"]` -> flint_map_get, same as `m.get(k)`.
     if (index->getType()->isPointerTy()) {
@@ -13257,9 +15836,15 @@ llvm::Value* Parser::emitIndexEmit(llvm::Value* base, llvm::Value* index) {
     }
     llvm::Value* dataPtr = cg->builder->CreateExtractValue(base, {0}, "arr_ptr");
     llvm::Value* len = cg->builder->CreateExtractValue(base, {1}, "arr_len");
-    cg->emitBoundsCheckInline(index, len);
-    llvm::Value* elemPtr = cg->builder->CreateGEP(cg->i64Ty, dataPtr, index, "arr_elem");
-    return cg->builder->CreateLoad(cg->i64Ty, elemPtr, "arr_elem_val");
+    if (!unchecked) cg->emitBoundsCheckInline(index, len);
+    // M7 emit-mode mirror: typed load when the side channel knows the
+    // element type (variable bases); dynamic bases keep the i64 load.
+    llvm::Type* elemTy = cg->i64Ty;
+    auto eit = emitValueTypes.find(base);
+    if (eit != emitValueTypes.end() && eit->second.kind == TypeKind::Array && eit->second.elemType)
+        elemTy = cg->resolvedLlvmType(*eit->second.elemType);
+    llvm::Value* elemPtr = cg->builder->CreateGEP(elemTy, dataPtr, index, "arr_elem");
+    return cg->builder->CreateLoad(elemTy, elemPtr, "arr_elem_val");
 }
 
 llvm::Value* Parser::emitIndexStoreEmit(llvm::Value* base, llvm::Value* index, llvm::Value* val) {
@@ -13295,38 +15880,44 @@ llvm::Value* Parser::emitFieldAccessEmit(llvm::Value* base, const std::string& f
 
 llvm::Value* Parser::emitArrayLiteralEmit(const std::vector<llvm::Value*>& elems) {
     size_t count = elems.size();
-    // Array element types are erased at the LLVM boundary: every array is a
-    // {ptr, i64} slice and every element access GEPs with i64Ty. So a non-i64
-    // element cannot be stored here -- it would be reinterpreted as bits and
-    // read back as a wrong number with no error. `[1.5, 2.5]` used to print 48.
-    //
-    // Rejecting loudly is strictly better than emitting a plausible wrong
-    // answer. Widening arrays to f64 is a separate, deliberately-gated
-    // change; until then the language refuses instead of lying.
-    for (size_t i = 0; i < count; i++) {
-        if (elems[i] && elems[i]->getType() != cg->i64Ty) {
-            parseError("E0010", "array literals must hold i64 values, but element " +
-                       std::to_string(i + 1) + " is " +
-                       llvmTypeToString(elems[i]->getType()) +
-                       " (arrays of other types are not supported yet)");
-            return nullptr;
-        }
+    // M7 (emit-mode mirror of Codegen::emitArrayValues): the element type
+    // is the first element's scalar type (i64/f64/ptr); i64 widens to
+    // f64, every other mismatch is a loud E0010 -- never a silent bit
+    // reinterpretation.
+    llvm::Type* elemTy = cg->i64Ty;
+    if (arrayHintActive) {
+        elemTy = cg->resolvedLlvmType(arrayHintType);
+        arrayHintActive = false;
+    } else if (count > 0 && elems[0]) {
+        auto* t0 = elems[0]->getType();
+        if (t0 == cg->i64Ty || t0->isDoubleTy() || t0->isPointerTy()) elemTy = t0;
     }
-    auto* arrDataType = llvm::ArrayType::get(cg->i64Ty, count);
-    auto* dataAlloca = cg->createEntryAlloca(arrDataType, "arr_data");
+    // Heap-owned storage (mirror of Codegen::emitArrayValues): literal
+    // data must outlive the frame (flint_array_alloc stays valid on
+    // return; a stack alloca would dangle).
+    auto* allocFn = cg->functionMap["flint_array_alloc"];
+    if (!allocFn) { parseError("E0067", "flint_array_alloc not linked"); return nullptr; }
+    llvm::Value* slice = cg->builder->CreateCall(allocFn, {llvm::ConstantInt::get(cg->i64Ty, (uint64_t)count)}, "arr_alloc");
+    llvm::Value* dataPtr = cg->builder->CreateExtractValue(slice, {0}, "arr_data");
     for (size_t i = 0; i < count; i++) {
         auto* idxVal = llvm::ConstantInt::get(cg->i64Ty, i);
-        auto* elemPtr = cg->builder->CreateGEP(arrDataType, dataAlloca, {llvm::ConstantInt::get(cg->i64Ty, 0), idxVal}, "arr_elem");
-        cg->builder->CreateStore(elems[i], elemPtr);
+        auto* elemPtr = cg->builder->CreateGEP(elemTy, dataPtr, idxVal, "arr_elem");
+        llvm::Value* val = elems[i];
+        if (!val) return nullptr;
+        if (val->getType() != elemTy) {
+            if (elemTy->isDoubleTy() && val->getType()->isIntegerTy(64)) {
+                val = cg->builder->CreateSIToFP(val, elemTy, "elem_widen");
+            } else {
+                parseError("E0010", "array elements must all have the same type (element " +
+                           std::to_string(i + 1) + " is " +
+                           llvmTypeToString(val->getType()) + ", expected " +
+                           llvmTypeToString(elemTy) + ")");
+                return nullptr;
+            }
+        }
+        cg->builder->CreateStore(val, elemPtr);
     }
-    auto* dataPtr = cg->builder->CreateGEP(arrDataType, dataAlloca, {llvm::ConstantInt::get(cg->i64Ty, 0), llvm::ConstantInt::get(cg->i64Ty, 0)}, "arr_data_ptr");
-    auto* structTy = cg->resolvedLlvmType(Type::array(Type::i64()));
-    auto* tempAlloca = cg->createEntryAlloca(structTy, "arr_tmp");
-    auto* ptrField = cg->builder->CreateStructGEP(structTy, tempAlloca, 0);
-    cg->builder->CreateStore(dataPtr, ptrField);
-    auto* lenField = cg->builder->CreateStructGEP(structTy, tempAlloca, 1);
-    cg->builder->CreateStore(llvm::ConstantInt::get(cg->i64Ty, count), lenField);
-    return cg->builder->CreateLoad(structTy, tempAlloca, "arr_val");
+    return slice;
 }
 
 llvm::Value* Parser::emitStructLiteralEmit(const std::string& name) {
@@ -13393,7 +15984,11 @@ llvm::Value* Parser::emitCallEmit(const std::string& callee,
         } while (match(TokenType::COMMA));
     }
     consume(TokenType::RPAREN, "expected ')' after arguments");
-    return emitDirectCall(callee, args, explicitTypeArgs);
+    std::string canonName = callee;
+    if (!cg->functionMap.count(canonName)) {
+        if (auto* canon = flintBuiltinCanonical(canonName)) canonName = *canon;
+    }
+    return emitDirectCall(canonName, args, explicitTypeArgs);
 }
 
 llvm::Value* Parser::emitDirectCall(const std::string& callee, std::vector<llvm::Value*>& args,
@@ -13423,16 +16018,63 @@ llvm::Value* Parser::emitDirectCall(const std::string& callee, std::vector<llvm:
         return cg->emitPrintCall(args[0]);
     }
 
+    if (callee == "flint_str_classify_range" || callee == "flint_str_parse_i64_range" || callee == "flint_str_parse_f64_range") {
+        if (args.size() != 3) { parseError("E0061", callee + " needs 3 args"); return nullptr; }
+        if (callee == "flint_str_classify_range")
+            return cg->emitStrClassifyRangeCore(args[0], args[1], args[2]);
+        if (callee == "flint_str_parse_i64_range")
+            return cg->emitStrParseI64RangeCore(args[0], args[1], args[2]);
+        return cg->emitStrParseF64RangeCore(args[0], args[1], args[2]);
+    }
+
+    if (callee.rfind("flint_byte_is_", 0) == 0) {
+        if (args.size() != 1) { parseError("E0061", callee + " needs 1 arg"); return nullptr; }
+        {
+            std::string pred = callee.substr(14);
+            if (pred != "digit" && pred != "alpha" && pred != "alnum" && pred != "space" &&
+                pred != "upper" && pred != "lower" && pred != "hex") { parseError("E0061", callee + " is not a known byte predicate"); return nullptr; }
+        }
+        if (!args[0] || !args[0]->getType()->isIntegerTy()) { parseError("E0061", callee + " needs an i64 byte value"); return nullptr; }
+        auto* widened = args[0]->getType()->getIntegerBitWidth() == 64
+            ? args[0] : cg->builder->CreateSExtOrTrunc(args[0], cg->i64Ty, "byte_w");
+        return cg->emitBytePredCore(callee.substr(14), widened);
+    }
+
+    if (callee == "flint_vec_get" || callee == "flint_vecf_get" || callee == "flint_vecp_get" ||
+        callee == "flint_array_read_i64" || callee == "flint_array_read_f64" || callee == "flint_array_read_ptr") {
+        if (args.size() != 2) { parseError("E0061", callee + " needs 2 args"); return nullptr; }
+        if (callee == "flint_vec_get")
+            return cg->emitVecGetCore(args[0], args[1], cg->i64Ty, "flint_vec_get");
+        if (callee == "flint_vecf_get")
+            return cg->emitVecGetCore(args[0], args[1], llvm::Type::getDoubleTy(*cg->ctx), "flint_vecf_get");
+        if (callee == "flint_vecp_get")
+            return cg->emitVecGetCore(args[0], args[1], cg->i8PtrTy, "flint_vecp_get");
+        if (callee == "flint_array_read_i64")
+            return cg->emitArrayReadCore(args[0], args[1], cg->i64Ty, "flint_array_read_i64");
+        if (callee == "flint_array_read_f64")
+            return cg->emitArrayReadCore(args[0], args[1], llvm::Type::getDoubleTy(*cg->ctx), "flint_array_read_f64");
+        return cg->emitArrayReadCore(args[0], args[1], cg->i8PtrTy, "flint_array_read_ptr");
+    }
+
     if (callee == "flint_array_get") {
         if (args.size() != 2) { parseError("E0061", "flint_array_get needs 2 args"); return nullptr; }
         // P0-NEW-1: shared core — the struct guard now applies here too.
-        return cg->emitArrayGetCore(args[0], args[1]);
+        // M7 emit-mode mirror: element width from the side channel.
+        llvm::Type* elemTy = nullptr;
+        auto eit = emitValueTypes.find(args[0]);
+        if (eit != emitValueTypes.end() && eit->second.kind == TypeKind::Array && eit->second.elemType)
+            elemTy = cg->resolvedLlvmType(*eit->second.elemType);
+        return cg->emitArrayGetCore(args[0], args[1], nullptr, elemTy);
     }
 
     if (callee == "flint_array_set") {
         if (args.size() != 3) { parseError("E0064", "flint_array_set needs 3 args"); return nullptr; }
         // P0-NEW-1: shared core — the struct guard now applies here too.
-        return cg->emitArraySetCore(args[0], args[1], args[2]);
+        llvm::Type* elemTy = nullptr;
+        auto eit2 = emitValueTypes.find(args[0]);
+        if (eit2 != emitValueTypes.end() && eit2->second.kind == TypeKind::Array && eit2->second.elemType)
+            elemTy = cg->resolvedLlvmType(*eit2->second.elemType);
+        return cg->emitArraySetCore(args[0], args[1], args[2], nullptr, elemTy);
     }
 
     if (callee == "flint_array_data") {
@@ -13635,6 +16277,10 @@ llvm::Value* Parser::parseMatchEmit() {
             consume(TokenType::RPAREN, "expected ')' after pattern bindings");
         }
         consume(TokenType::FAT_ARROW, "expected '=>'");
+        if (check(TokenType::COMMA) || check(TokenType::RBRACE)) {
+            parseError("E0052", "expected expression");
+            return nullptr;
+        }
         // Save body region (skip over it)
         arm.bodyStart = pos;
         if (check(TokenType::LBRACE)) {
@@ -13827,7 +16473,16 @@ void Parser::parseVarDeclEmit(bool isMutable) {
         consume(TokenType::ASSIGN, "expected '=' or ':=' in variable declaration");
     }
     size_t exprStart = getPos();
+    // M7 emit-mode mirror: an [T] annotation types the literal itself.
+    bool savedHintActive = arrayHintActive;
+    Type savedHintType = arrayHintType;
+    if (hasTypeAnnotation && varType.kind == TypeKind::Array && varType.elemType) {
+        arrayHintActive = true;
+        arrayHintType = *varType.elemType;
+    }
     auto initExpr = parseExpressionEmit();
+    arrayHintActive = savedHintActive;
+    arrayHintType = savedHintType;
     if (!initExpr) { parseError("E0053", "expected expression after '='"); return; }
     if (!hasTypeAnnotation) {
         // Syntactic Map inference: opaque ptrs are LLVM-indistinguishable
@@ -14527,6 +17182,53 @@ static std::string resolveImportPath(const std::string& basePath, const std::str
     return result;
 }
 
+// Token-prescan of a file and its import closure for `fn -> T` signatures.
+// Seeds each importing parser's return-type map so parse-time inference
+// (and string/map method classification on call results) sees user
+// functions defined in other modules. Token-level only: no AST is built,
+// no diagnostics are emitted, and struct/enum return types are only
+// recorded when the donor parser's own prescan can read them (builtin
+// scalar/descendant types always resolve).
+static void prescanImportSignatures(const std::string& path,
+                                    const std::vector<std::string>& libPaths,
+                                    std::unordered_set<std::string>& seen,
+                                    std::unordered_map<std::string, Type>& out,
+                                    std::unordered_set<std::string>* structNames = nullptr,
+                                    std::unordered_set<std::string>* enumNames = nullptr) {
+    std::string absPath = path;
+    if (!absPath.empty() && absPath[0] != '/') {
+        absPath = std::string(getenv("PWD") ? getenv("PWD") : ".") + "/" + absPath;
+    }
+    if (seen.count(absPath)) return;
+    seen.insert(absPath);
+    auto buf = llvm::MemoryBuffer::getFile(path);
+    if (!buf) return;
+    llvm::StringRef src = buf.get()->getBuffer();
+    Lexer lex(src);
+    Parser donor(lex);
+    donor.prescanTypeNames();
+    donor.prescanOnly();
+    for (auto& kv : donor.returnTypes()) out[kv.first] = kv.second;
+    const auto& toks = lex.getTokens();
+    if (structNames || enumNames) {
+        for (size_t ti = 0; ti + 1 < toks.size(); ti++) {
+            if (toks[ti].type == TokenType::KW_STRUCT && toks[ti + 1].type == TokenType::IDENTIFIER) {
+                if (structNames) structNames->insert(toks[ti + 1].lexeme);
+            } else if (toks[ti].type == TokenType::KW_ENUM && toks[ti + 1].type == TokenType::IDENTIFIER) {
+                if (enumNames) enumNames->insert(toks[ti + 1].lexeme);
+            }
+        }
+    }
+    for (size_t i = 0; i + 1 < toks.size(); i++) {
+        if (toks[i].type == TokenType::KW_IMPORT && toks[i + 1].type == TokenType::STRING_LITERAL) {
+            std::string imp = resolveImportPath(path, toks[i + 1].lexeme, libPaths);
+            struct stat st;
+            if (stat(imp.c_str(), &st) == 0)
+                prescanImportSignatures(imp, libPaths, seen, out, structNames, enumNames);
+        }
+    }
+}
+
 static void processFile(const std::string& path, std::unique_ptr<ProgramAST>& combined,
                          std::unordered_set<std::string>& seen, std::string& firstError,
                          const std::vector<std::string>& libPaths = {}) {
@@ -14552,6 +17254,18 @@ static void processFile(const std::string& path, std::unique_ptr<ProgramAST>& co
     Lexer lexer(sourceRef);
     Parser parser(lexer);
     parser.fileId = importFileId;
+    {
+        // Seed cross-file return types before parsing bodies, so locals
+        // bound to imported calls infer their real types (method
+        // classification included). Token prescan only; see above.
+        std::unordered_map<std::string, Type> seeds;
+        std::unordered_set<std::string> pseen;
+        std::unordered_set<std::string> structNames, enumNames;
+        prescanImportSignatures(path, libPaths, pseen, seeds, &structNames, &enumNames);
+        parser.seedReturnTypes(seeds);
+        for (auto& tn : structNames) parser.seedTypeName(tn, false);
+        for (auto& tn : enumNames) parser.seedTypeName(tn, true);
+    }
     auto prog = parser.parseProgram();
 
     if (parser.hadError()) {
@@ -14608,11 +17322,22 @@ class BorrowChecker {
         Type type;
         bool moved = false;
         int borrowCount = 0;
+        int mutBorrowCount = 0; // subset created by &mut
         bool isCopyType = false;
         bool isMutable = false;
+        bool isMutRef = false; // binding holds a &mut reference
     };
     std::vector<std::unordered_map<std::string, Sym>> scopes;
     std::vector<std::vector<std::pair<std::string, int>>> borrowRecords;
+    std::vector<std::vector<std::pair<std::string, int>>> mutBorrowRecords;
+    // Field loans are keyed by the full place (`s.a.b`). A whole-base loan
+    // uses the ordinary counts above, so a field loan and a whole-value
+    // loan still conflict. This is what lets `&mut s.x` and `&mut s.y`
+    // coexist without making `&mut s` alias either of them.
+    struct FieldBorrow { int shared = 0; int mut = 0; };
+    std::unordered_map<std::string, FieldBorrow> fieldBorrows;
+    struct FieldRecord { std::string key; bool mut = false; };
+    std::vector<std::vector<FieldRecord>> fieldBorrowRecords;
     std::string funcName;
     bool hadErr = false;
     std::string errMsg;
@@ -14621,14 +17346,37 @@ class BorrowChecker {
         if (!hadErr) { hadErr = true; errMsg = msg; }
     }
 
-    void enterScope() { scopes.emplace_back(); borrowRecords.emplace_back(); }
+    void enterScope() {
+        scopes.emplace_back();
+        borrowRecords.emplace_back();
+        mutBorrowRecords.emplace_back();
+        fieldBorrowRecords.emplace_back();
+    }
     void exitScope() {
+        if (!fieldBorrowRecords.empty()) {
+            for (auto& rec : fieldBorrowRecords.back()) {
+                auto it = fieldBorrows.find(rec.key);
+                if (it == fieldBorrows.end()) continue;
+                if (rec.mut) it->second.mut--;
+                else it->second.shared--;
+                if (it->second.shared <= 0 && it->second.mut <= 0)
+                    fieldBorrows.erase(it);
+            }
+            fieldBorrowRecords.pop_back();
+        }
         if (!borrowRecords.empty()) {
             for (auto& pair : borrowRecords.back()) {
                 auto* sym = lookup(pair.first);
                 if (sym) sym->borrowCount -= pair.second;
             }
             borrowRecords.pop_back();
+        }
+        if (!mutBorrowRecords.empty()) {
+            for (auto& pair : mutBorrowRecords.back()) {
+                auto* sym = lookup(pair.first);
+                if (sym) sym->mutBorrowCount -= pair.second;
+            }
+            mutBorrowRecords.pop_back();
         }
         if (!scopes.empty()) scopes.pop_back();
     }
@@ -14641,12 +17389,85 @@ class BorrowChecker {
         return nullptr;
     }
 
-    void declare(const std::string& name, const Type& t, bool mut) {
-        if (scopes.empty()) scopes.emplace_back();
-        scopes.back()[name] = {t, false, 0, t.isCopyType(), mut};
+    static bool fieldPath(ExprAST* e, std::string& base, std::string& key) {
+        if (!e) return false;
+        if (e->kind == NodeKind::Variable) {
+            base = static_cast<VariableExprAST*>(e)->name;
+            key = base;
+            return true;
+        }
+        if (e->kind == NodeKind::FieldAccess) {
+            auto* fa = static_cast<FieldAccessAST*>(e);
+            if (!fieldPath(fa->base.get(), base, key)) return false;
+            key += "." + fa->fieldName;
+            return true;
+        }
+        if (e->kind == NodeKind::Index) {
+            auto* ix = static_cast<IndexExprAST*>(e);
+            if (!fieldPath(ix->base.get(), base, key)) return false;
+            if (ix->index && ix->index->kind == NodeKind::Number) {
+                auto* num = static_cast<NumberExprAST*>(ix->index.get());
+                if (num->isInt) {
+                    key += "[" + std::to_string(num->intValue) + "]";
+                    return true;
+                }
+            }
+            // A dynamic index loans the whole container. The key is the
+            // container place, which overlaps every constant projection.
+            return true;
+        }
+        return false;
     }
 
-    void recordBorrow(const std::string& name) {
+    static bool placeSep(char c) { return c == '.' || c == '['; }
+
+    bool fieldBorrowConflict(const std::string& key, bool mut) const {
+        for (const auto& kv : fieldBorrows) {
+            const std::string& k = kv.first;
+            bool overlap = k == key ||
+                (k.size() > key.size() && k.compare(0, key.size(), key) == 0 && placeSep(k[key.size()])) ||
+                (key.size() > k.size() && key.compare(0, k.size(), k) == 0 && placeSep(key[k.size()]));
+            if (!overlap) continue;
+            if (mut || kv.second.mut > 0) return true;
+        }
+        return false;
+    }
+
+    bool hasAnyFieldBorrow(const std::string& base) const {
+        std::string dot = base + ".";
+        std::string bracket = base + "[";
+        for (const auto& kv : fieldBorrows) {
+            const std::string& k = kv.first;
+            if (k == base || k.compare(0, dot.size(), dot) == 0 ||
+                k.compare(0, bracket.size(), bracket) == 0) return true;
+        }
+        return false;
+    }
+
+    bool hasMutFieldBorrow(const std::string& base) const {
+        std::string dot = base + ".";
+        std::string bracket = base + "[";
+        for (const auto& kv : fieldBorrows) {
+            const std::string& k = kv.first;
+            if (kv.second.mut > 0 &&
+                (k == base || k.compare(0, dot.size(), dot) == 0 ||
+                 k.compare(0, bracket.size(), bracket) == 0)) return true;
+        }
+        return false;
+    }
+
+    void recordFieldBorrow(const std::string& key, bool mut) {
+        if (mut) fieldBorrows[key].mut++;
+        else fieldBorrows[key].shared++;
+        if (!fieldBorrowRecords.empty()) fieldBorrowRecords.back().push_back({key, mut});
+    }
+
+    void declare(const std::string& name, const Type& t, bool mut) {
+        if (scopes.empty()) scopes.emplace_back();
+        scopes.back()[name] = {t, false, 0, 0, t.isCopyType(), mut, false};
+    }
+
+    void recordBorrow(const std::string& name, bool mut = false) {
         if (!borrowRecords.empty()) {
             bool found = false;
             for (auto& pair : borrowRecords.back()) {
@@ -14654,32 +17475,37 @@ class BorrowChecker {
             }
             if (!found) borrowRecords.back().emplace_back(name, 1);
         }
+        if (mut && !mutBorrowRecords.empty()) {
+            bool found = false;
+            for (auto& pair : mutBorrowRecords.back()) {
+                if (pair.first == name) { pair.second++; found = true; break; }
+            }
+            if (!found) mutBorrowRecords.back().emplace_back(name, 1);
+        }
     }
 
     void checkVarUse(const std::string& name) {
         auto* sym = lookup(name);
         if (!sym) return;
         if (sym->moved) error("use of moved variable '" + name + "'");
+        else if (sym->mutBorrowCount > 0)
+            error("cannot use '" + name + "' while mutably borrowed");
+        else if (hasMutFieldBorrow(name))
+            error("cannot use '" + name + "' while a field is mutably borrowed");
     }
 
     void checkVarBorrow(const std::string& name) {
         auto* sym = lookup(name);
         if (!sym) return;
         if (sym->moved) error("cannot borrow moved variable '" + name + "'");
-    }
-
-    // Clear `moved` on every binding in scope. Called between loop passes:
-    // re-running a loop body re-initialises the bindings it writes, so a move
-    // from one iteration must not be visible in the next.
-    void reviveMoved() {
-        for (auto& sc : scopes)
-            for (auto& kv : sc) kv.second.moved = false;
+        else if (hasMutFieldBorrow(name))
+            error("cannot borrow '" + name + "' while a field is mutably borrowed");
     }
 
     void markMoved(const std::string& name) {
         auto* sym = lookup(name);
         if (sym && !sym->isCopyType) {
-            if (sym->borrowCount > 0)
+            if (sym->borrowCount > 0 || hasAnyFieldBorrow(name))
                 error("cannot move '" + name + "' while borrowed");
             else
                 sym->moved = true;
@@ -14691,6 +17517,65 @@ class BorrowChecker {
         if (sym) sym->moved = val;
     }
 
+    // Branch join for move state. A symbol is moved after a join if either
+    // arm moved it; an arm that re-initialises it only clears that arm's
+    // state. This is the conservative union Rust uses for move analysis
+    // (may-be-moved), not a path-sensitive "all paths" test.
+    struct MovedSnapshot {
+        std::vector<std::unordered_map<std::string, bool>> flags;
+    };
+
+    MovedSnapshot snapshotMoved() const {
+        MovedSnapshot s;
+        s.flags.reserve(scopes.size());
+        for (const auto& sc : scopes) {
+            auto& m = s.flags.emplace_back();
+            for (const auto& kv : sc) m[kv.first] = kv.second.moved;
+        }
+        return s;
+    }
+
+    void restoreMoved(const MovedSnapshot& s) {
+        for (size_t i = 0; i < s.flags.size() && i < scopes.size(); ++i) {
+            for (const auto& kv : s.flags[i]) {
+                auto it = scopes[i].find(kv.first);
+                if (it != scopes[i].end()) it->second.moved = kv.second;
+            }
+        }
+    }
+
+    void mergeMoved(const MovedSnapshot& a, const MovedSnapshot& b) {
+        for (size_t i = 0; i < scopes.size(); ++i) {
+            for (auto& kv : scopes[i]) {
+                bool am = false, bm = false;
+                if (i < a.flags.size()) {
+                    auto f = a.flags[i].find(kv.first);
+                    if (f != a.flags[i].end()) am = f->second;
+                }
+                if (i < b.flags.size()) {
+                    auto f = b.flags[i].find(kv.first);
+                    if (f != b.flags[i].end()) bm = f->second;
+                }
+                kv.second.moved = am || bm;
+            }
+        }
+    }
+
+    static bool baseVarOf(ExprAST* e, std::string& name) {
+        if (!e) return false;
+        if (e->kind == NodeKind::Variable) {
+            name = static_cast<VariableExprAST*>(e)->name;
+            return true;
+        }
+        if (e->kind == NodeKind::FieldAccess)
+            return baseVarOf(static_cast<FieldAccessAST*>(e)->base.get(), name);
+        if (e->kind == NodeKind::Index)
+            return baseVarOf(static_cast<IndexExprAST*>(e)->base.get(), name);
+        if (e->kind == NodeKind::Deref)
+            return baseVarOf(static_cast<DerefExprAST*>(e)->target.get(), name);
+        return false;
+    }
+
     void checkExpr(ExprAST* node) {
         if (!node || hadErr) return;
         switch (node->kind) {
@@ -14698,6 +17583,10 @@ class BorrowChecker {
                 auto* v = static_cast<VariableExprAST*>(node);
                 auto* sym = lookup(v->name);
                 if (sym && sym->moved) error("use of moved variable '" + v->name + "'");
+                else if (sym && sym->mutBorrowCount > 0)
+                    error("cannot use '" + v->name + "' while mutably borrowed");
+                else if (sym && hasMutFieldBorrow(v->name))
+                    error("cannot use '" + v->name + "' while mutably borrowed");
                 break;
             }
             case NodeKind::Assign: {
@@ -14706,7 +17595,8 @@ class BorrowChecker {
                 Sym* sym = lookup(a->varName);
                 if (!sym) { checkExpr(a->rhs.get()); break; }
                 if (!sym->isMutable) error("cannot assign to immutable '" + a->varName + "'");
-                if (sym->borrowCount > 0) error("cannot assign to '" + a->varName + "' while borrowed");
+                if (sym->borrowCount > 0 || hasAnyFieldBorrow(a->varName))
+                    error("cannot assign to '" + a->varName + "' while borrowed");
                 checkExpr(a->rhs.get());
                 // If RHS is a variable, mark source as moved (not copy types)
                 if (a->rhs && a->rhs->kind == NodeKind::Variable) {
@@ -14718,6 +17608,12 @@ class BorrowChecker {
                         else
                             vs->moved = true;
                     }
+                }
+                if (a->rhs && a->rhs->kind == NodeKind::Ref)
+                    sym->isMutRef = static_cast<RefExprAST*>(a->rhs.get())->isMutable;
+                else if (a->rhs && a->rhs->kind == NodeKind::Variable) {
+                    auto* src = lookup(static_cast<VariableExprAST*>(a->rhs.get())->name);
+                    sym->isMutRef = src && src->isMutRef;
                 }
                 if (sym->moved) sym->moved = false;
                 break;
@@ -14743,10 +17639,42 @@ class BorrowChecker {
                 for (auto& e : static_cast<MapLiteralAST*>(node)->values)
                     checkExpr(e.get());
                 break;
-            case NodeKind::Index:
-                checkExpr(static_cast<IndexExprAST*>(node)->base.get());
-                checkExpr(static_cast<IndexExprAST*>(node)->index.get());
+            case NodeKind::Index: {
+                auto* ix = static_cast<IndexExprAST*>(node);
+                std::string base, key;
+                if (fieldPath(node, base, key)) {
+                    auto* fsym = lookup(base);
+                    if (fsym) {
+                        if (fsym->moved) {
+                            error("use of moved variable '" + base + "'");
+                        } else if (fsym->mutBorrowCount > 0) {
+                            error("cannot use '" + base + "' while mutably borrowed");
+                        } else if (fieldBorrowConflict(key, false)) {
+                            error("cannot use '" + base + "' while mutably borrowed (place '" + key + "')");
+                        }
+                    }
+                    // Check index expressions in the place chain without
+                    // treating the container binding as a whole-value use.
+                    std::function<void(ExprAST*)> walk = [&](ExprAST* e) {
+                        if (!e) return;
+                        if (e->kind == NodeKind::Index) {
+                            auto* inner = static_cast<IndexExprAST*>(e);
+                            checkExpr(inner->index.get());
+                            walk(inner->base.get());
+                        } else if (e->kind == NodeKind::FieldAccess) {
+                            walk(static_cast<FieldAccessAST*>(e)->base.get());
+                        } else if (e->kind != NodeKind::Variable) {
+                            checkExpr(e);
+                        }
+                    };
+                    walk(ix->base.get());
+                    checkExpr(ix->index.get());
+                    break;
+                }
+                checkExpr(ix->base.get());
+                checkExpr(ix->index.get());
                 break;
+            }
             case NodeKind::Slice:
                 checkExpr(static_cast<SliceExprAST*>(node)->arr.get());
                 checkExpr(static_cast<SliceExprAST*>(node)->start.get());
@@ -14754,20 +17682,108 @@ class BorrowChecker {
                 break;
             case NodeKind::Ref: {
                 auto* r = static_cast<RefExprAST*>(node);
-                if (r->target->kind == NodeKind::Variable) {
-                    std::string vname = static_cast<VariableExprAST*>(r->target.get())->name;
-                    checkVarBorrow(vname);
-                    auto* sym = lookup(vname);
-                    if (sym) { sym->borrowCount++; recordBorrow(vname); }
+                // A field loan is tracked by its place, so disjoint fields
+                // do not conflict while a whole-base loan still does.
+                if (r->target && (r->target->kind == NodeKind::FieldAccess ||
+                                  r->target->kind == NodeKind::Index)) {
+                    std::string base, key;
+                    if (!fieldPath(r->target.get(), base, key)) {
+                        checkExpr(r->target.get());
+                        break;
+                    }
+                    auto* fsym = lookup(base);
+                    if (!fsym) break;
+                    if (fsym->moved) {
+                        error("cannot borrow moved variable '" + base + "'");
+                        break;
+                    }
+                    if (r->isMutable) {
+                        if (!fsym->isMutable) {
+                            error("cannot mutably borrow immutable '" + base + "'");
+                        } else if (fsym->borrowCount > 0 || fsym->mutBorrowCount > 0) {
+                            error("cannot mutably borrow '" + base + "' while it is borrowed");
+                        } else if (fieldBorrowConflict(key, true)) {
+                            error("cannot mutably borrow '" + base + "' while field '" + key + "' is borrowed");
+                        } else {
+                            recordFieldBorrow(key, true);
+                        }
+                    } else {
+                        if (fsym->mutBorrowCount > 0) {
+                            error("cannot borrow '" + base + "' while it is mutably borrowed");
+                        } else if (fieldBorrowConflict(key, false)) {
+                            error("cannot borrow '" + base + "' while field '" + key + "' is mutably borrowed");
+                        } else {
+                            recordFieldBorrow(key, false);
+                        }
+                    }
+                    break;
+                }
+                std::string vname;
+                bool viaDeref = r->target && r->target->kind == NodeKind::Deref;
+                if (!baseVarOf(r->target.get(), vname)) break;
+                checkVarBorrow(vname);
+                auto* sym = lookup(vname);
+                if (!sym) break;
+                // `&mut *r` is a reborrow of the referent, not a mutable
+                // borrow of the reference binding. It is legal only when r
+                // itself holds a &mut reference; the referent's exclusivity is
+                // tracked through r's borrow count.
+                if (r->isMutable) {
+                    if (viaDeref && !sym->isMutRef) {
+                        error("cannot mutably reborrow through shared reference '" + vname + "'");
+                    } else if (!viaDeref && !sym->isMutable) {
+                        error("cannot mutably borrow immutable '" + vname + "'");
+                    } else if (sym->borrowCount > 0 || hasAnyFieldBorrow(vname)) {
+                        error("cannot mutably borrow '" + vname + "' while it is borrowed");
+                    } else {
+                        sym->borrowCount++;
+                        sym->mutBorrowCount++;
+                        recordBorrow(vname, true);
+                    }
+                } else if (sym->mutBorrowCount > 0 || hasMutFieldBorrow(vname)) {
+                    error("cannot borrow '" + vname + "' while it is mutably borrowed");
+                } else {
+                    sym->borrowCount++;
+                    recordBorrow(vname);
                 }
                 break;
             }
             case NodeKind::Deref:
                 checkExpr(static_cast<DerefExprAST*>(node)->target.get());
                 break;
-            case NodeKind::FieldAccess:
-                checkExpr(static_cast<FieldAccessAST*>(node)->base.get());
+            case NodeKind::FieldAccess: {
+                auto* fa = static_cast<FieldAccessAST*>(node);
+                std::string base, key;
+                if (fieldPath(node, base, key)) {
+                    auto* fsym = lookup(base);
+                    if (!fsym) break;
+                    if (fsym->moved) {
+                        error("use of moved variable '" + base + "'");
+                    } else if (fsym->mutBorrowCount > 0) {
+                        error("cannot use '" + base + "' while mutably borrowed");
+                    } else if (fieldBorrowConflict(key, false)) {
+                        error("cannot use '" + base + "' while mutably borrowed (field '" + key + "')");
+                    }
+                    // Walk index expressions inside the place chain without
+                    // treating the base binding as a whole-value use.
+                    std::function<void(ExprAST*)> walk = [&](ExprAST* e) {
+                        if (!e) return;
+                        if (e->kind == NodeKind::FieldAccess)
+                            walk(static_cast<FieldAccessAST*>(e)->base.get());
+                        else if (e->kind == NodeKind::Index) {
+                            auto* ix = static_cast<IndexExprAST*>(e);
+                            checkExpr(ix->index.get());
+                            walk(ix->base.get());
+                        } else if (e->kind != NodeKind::Variable) {
+                            checkExpr(e);
+                        }
+                    };
+                    walk(fa->base.get());
+                    break;
+                }
+                checkExpr(fa->base.get());
                 break;
+            }
             case NodeKind::Cast:
                 // The cast reads its operand (a moved non-copy value must
                 // still be rejected here).
@@ -14789,6 +17805,14 @@ class BorrowChecker {
                         markMoved(static_cast<VariableExprAST*>(d->init.get())->name);
                 }
                 declare(d->varName, d->varType, d->isMutable);
+                if (Sym* ns = lookup(d->varName)) {
+                    if (d->init && d->init->kind == NodeKind::Ref)
+                        ns->isMutRef = static_cast<RefExprAST*>(d->init.get())->isMutable;
+                    else if (d->init && d->init->kind == NodeKind::Variable) {
+                        auto* src = lookup(static_cast<VariableExprAST*>(d->init.get())->name);
+                        ns->isMutRef = src && src->isMutRef;
+                    }
+                }
                 break;
             }
             case NodeKind::Return:
@@ -14801,7 +17825,22 @@ class BorrowChecker {
             case NodeKind::Match: {
                 auto* m = static_cast<MatchExprAST*>(node);
                 checkExpr(m->scrutinee.get());
-                for (auto& arm : m->arms) checkExpr(arm.body.get());
+                if (m->arms.empty()) break;
+                auto pre = snapshotMoved();
+                auto merged = pre;
+                for (size_t ai = 0; ai < m->arms.size(); ++ai) {
+                    if (ai > 0) restoreMoved(pre);
+                    checkExpr(m->arms[ai].body.get());
+                    auto armState = snapshotMoved();
+                    if (ai == 0) {
+                        merged = armState;
+                    } else {
+                        restoreMoved(merged);
+                        mergeMoved(merged, armState);
+                        merged = snapshotMoved();
+                    }
+                }
+                restoreMoved(merged);
                 break;
             }
             case NodeKind::Lambda:
@@ -14826,21 +17865,31 @@ class BorrowChecker {
             case NodeKind::If: {
                 auto* i = static_cast<IfStmtAST*>(node);
                 checkExpr(i->condition.get());
+                auto pre = snapshotMoved();
                 checkBlock(i->thenBlock.get());
+                auto thenState = snapshotMoved();
+                restoreMoved(pre);
                 if (i->elseBlock) checkBlock(i->elseBlock.get());
+                auto elseState = snapshotMoved();
+                restoreMoved(pre);
+                mergeMoved(thenState, elseState);
                 break;
             }
             case NodeKind::While: {
                 auto* w = static_cast<WhileStmtAST*>(node);
                 checkExpr(w->condition.get());
-                // Loop fixpoint: walk the body twice. The first pass may mark a
-                // binding declared OUTSIDE the loop as moved; the next
-                // iteration re-runs those statements and re-initialises it, so
-                // the move must not carry across the iteration boundary.
+                auto pre = snapshotMoved();
+                // Walk the body twice. A move in the first pass is visible in
+                // the second, so a use-after-move on the next iteration is
+                // rejected; a binding re-initialised before use each pass
+                // clears its own moved flag.
                 checkBlock(w->body.get());
-                reviveMoved();
                 checkBlock(w->body.get());
-                reviveMoved();
+                auto bodyState = snapshotMoved();
+                // The loop may run zero times, so the state after it is the
+                // union of the entry state and the post-body state.
+                restoreMoved(pre);
+                mergeMoved(pre, bodyState);
                 break;
             }
             case NodeKind::Block:
@@ -14866,7 +17915,8 @@ public:
     bool check(FunctionAST* fn, std::string& errorOut) {
         hadErr = false; errMsg.clear();
         funcName = fn->name;
-        scopes.clear(); borrowRecords.clear();
+        scopes.clear(); borrowRecords.clear(); mutBorrowRecords.clear();
+        fieldBorrows.clear(); fieldBorrowRecords.clear();
         enterScope();
         for (auto& p : fn->params)
             declare(p.first, p.second, false);
@@ -14882,6 +17932,480 @@ public:
     }
 };
 
+// ===================== Thread Safety Checker =====================
+// Safe-code data races start at a thread boundary. Flint's thread APIs pass
+// one i64, so the only shared state a worker can reach is (a) a mutable
+// global and (b) a heap handle laundered into that i64. This pass rejects a
+// worker that reads or writes a mutable global, including through a helper,
+// because the main thread (or another worker) can write it concurrently.
+// Immutable globals and locals are allowed; channels/leases remain the
+// explicit synchronization boundary.
+class ThreadSafetyChecker {
+    const ProgramAST& prog;
+    std::unordered_map<std::string, FunctionAST*> funcs;
+    std::unordered_map<std::string, bool> mutableGlobals;
+    std::vector<std::unordered_set<std::string>> scopes;
+    std::unordered_set<std::string> visiting;
+    std::unordered_map<std::string, std::string> summary;
+    std::string hit;
+    std::string hitTarget;
+    std::string hitGlobal;
+    int errLine = 0;
+    int errCol = 0;
+
+    void enterScope() { scopes.emplace_back(); }
+    void exitScope() { if (!scopes.empty()) scopes.pop_back(); }
+    void declare(const std::string& n) { if (scopes.empty()) scopes.emplace_back(); scopes.back().insert(n); }
+    bool isLocal(const std::string& n) const {
+        for (auto it = scopes.rbegin(); it != scopes.rend(); ++it)
+            if (it->count(n)) return true;
+        return false;
+    }
+
+    FunctionAST* targetFromArg(ExprAST* arg) const {
+        if (!arg) return nullptr;
+        if (arg->kind == NodeKind::Ref) {
+            auto* r = static_cast<RefExprAST*>(arg);
+            if (r->target && r->target->kind == NodeKind::Variable) {
+                std::string n = static_cast<VariableExprAST*>(r->target.get())->name;
+                if (isLocal(n)) return nullptr;
+                auto it = funcs.find(n);
+                if (it != funcs.end()) return it->second;
+            }
+        }
+        return nullptr;
+    }
+
+    void checkTarget(const std::string& name, const SourceLocation& loc) {
+        if (!hit.empty()) return;
+        auto it = funcs.find(name);
+        if (it == funcs.end()) return;
+        std::string g = mutableGlobalOf(it->second);
+        if (!g.empty()) {
+            hit = "thread target '" + name + "' accesses mutable global '" + g +
+                  "'; use a channel or synchronization";
+            hitTarget = name;
+            hitGlobal = g;
+            errLine = loc.line;
+            errCol = loc.col;
+        }
+    }
+
+    std::string mutableGlobalOf(FunctionAST* fn) {
+        if (!fn || !fn->body) return "";
+        auto cached = summary.find(fn->name);
+        if (cached != summary.end()) return cached->second;
+        if (visiting.count(fn->name)) return "";
+        visiting.insert(fn->name);
+        std::vector<std::unordered_set<std::string>> saved;
+        saved.swap(scopes);
+        enterScope();
+        for (auto& p : fn->params) declare(p.first);
+        std::string found = scanGlobals(fn->body.get());
+        exitScope();
+        scopes.swap(saved);
+        visiting.erase(fn->name);
+        summary[fn->name] = found;
+        return found;
+    }
+
+    std::string scanGlobals(ExprAST* e) {
+        if (!e) return "";
+        if (e->kind == NodeKind::Block) {
+            auto* b = static_cast<BlockStmtAST*>(e);
+            enterScope();
+            for (auto& s : b->stmts) {
+                std::string g = scanGlobals(s.get());
+                if (!g.empty()) { exitScope(); return g; }
+            }
+            exitScope();
+            return "";
+        }
+        if (e->kind == NodeKind::VarDecl) {
+            auto* d = static_cast<VarDeclAST*>(e);
+            std::string g = scanGlobals(d->init.get());
+            if (!g.empty()) return g;
+            declare(d->varName);
+            return "";
+        }
+        if (e->kind == NodeKind::If) {
+            auto* n = static_cast<IfStmtAST*>(e);
+            std::string g = scanGlobals(n->condition.get());
+            if (!g.empty()) return g;
+            g = scanGlobals(n->thenBlock.get());
+            if (!g.empty()) return g;
+            return scanGlobals(n->elseBlock.get());
+        }
+        if (e->kind == NodeKind::While) {
+            auto* n = static_cast<WhileStmtAST*>(e);
+            std::string g = scanGlobals(n->condition.get());
+            if (!g.empty()) return g;
+            return scanGlobals(n->body.get());
+        }
+        if (e->kind == NodeKind::Match) {
+            auto* n = static_cast<MatchExprAST*>(e);
+            std::string g = scanGlobals(n->scrutinee.get());
+            if (!g.empty()) return g;
+            for (auto& arm : n->arms) {
+                enterScope();
+                for (auto& b : arm.bindNames) declare(b);
+                g = scanGlobals(arm.body.get());
+                exitScope();
+                if (!g.empty()) return g;
+            }
+            return "";
+        }
+        if (e->kind == NodeKind::Lambda) {
+            auto* l = static_cast<LambdaExprAST*>(e);
+            enterScope();
+            for (auto& p : l->params) declare(p.first);
+            std::string g = scanGlobals(l->body.get());
+            exitScope();
+            return g;
+        }
+        if (e->kind == NodeKind::Destructure) {
+            auto* d = static_cast<DestructureAST*>(e);
+            std::string g = scanGlobals(d->init.get());
+            if (!g.empty()) return g;
+            for (auto& n : d->names) declare(n);
+            return "";
+        }
+        if (e->kind == NodeKind::Variable) {
+            auto* v = static_cast<VariableExprAST*>(e);
+            if (!isLocal(v->name) && mutableGlobals.count(v->name)) return v->name;
+            return "";
+        }
+        if (e->kind == NodeKind::Assign) {
+            auto* a = static_cast<AssignExprAST*>(e);
+            if (!isLocal(a->varName) && mutableGlobals.count(a->varName)) return a->varName;
+            return scanGlobals(a->rhs.get());
+        }
+        if (e->kind == NodeKind::Call) {
+            auto* c = static_cast<CallExprAST*>(e);
+            // A spawned helper is another thread boundary; its globals are
+            // still shared with this worker.
+            if (c->callee == "flint_thread_spawn" && !c->args.empty() &&
+                c->args[0]->kind == NodeKind::String) {
+                auto* s = static_cast<StringExprAST*>(c->args[0].get());
+                auto it = funcs.find(s->value);
+                if (it != funcs.end()) {
+                    std::string g = mutableGlobalOf(it->second);
+                    if (!g.empty()) return g;
+                }
+            } else {
+                auto it = funcs.find(c->callee);
+                if (it != funcs.end()) {
+                    std::string g = mutableGlobalOf(it->second);
+                    if (!g.empty()) return g;
+                }
+            }
+            for (auto& a : c->args) {
+                std::string g = scanGlobals(a.get());
+                if (!g.empty()) return g;
+            }
+            return "";
+        }
+        for (auto* c : Codegen::exprChildren(e)) {
+            std::string g = scanGlobals(c);
+            if (!g.empty()) return g;
+        }
+        return "";
+    }
+
+    void scanSpawns(ExprAST* e) {
+        if (!e || !hit.empty()) return;
+        if (e->kind == NodeKind::Block) {
+            auto* b = static_cast<BlockStmtAST*>(e);
+            enterScope();
+            for (auto& s : b->stmts) { scanSpawns(s.get()); if (!hit.empty()) break; }
+            exitScope();
+            return;
+        }
+        if (e->kind == NodeKind::VarDecl) {
+            auto* d = static_cast<VarDeclAST*>(e);
+            scanSpawns(d->init.get());
+            declare(d->varName);
+            return;
+        }
+        if (e->kind == NodeKind::If) {
+            auto* n = static_cast<IfStmtAST*>(e);
+            scanSpawns(n->condition.get());
+            scanSpawns(n->thenBlock.get());
+            scanSpawns(n->elseBlock.get());
+            return;
+        }
+        if (e->kind == NodeKind::While) {
+            auto* n = static_cast<WhileStmtAST*>(e);
+            scanSpawns(n->condition.get());
+            scanSpawns(n->body.get());
+            return;
+        }
+        if (e->kind == NodeKind::Match) {
+            auto* n = static_cast<MatchExprAST*>(e);
+            scanSpawns(n->scrutinee.get());
+            for (auto& arm : n->arms) {
+                enterScope();
+                for (auto& b : arm.bindNames) declare(b);
+                scanSpawns(arm.body.get());
+                exitScope();
+                if (!hit.empty()) return;
+            }
+            return;
+        }
+        if (e->kind == NodeKind::Lambda) {
+            auto* l = static_cast<LambdaExprAST*>(e);
+            enterScope();
+            for (auto& p : l->params) declare(p.first);
+            scanSpawns(l->body.get());
+            exitScope();
+            return;
+        }
+        if (e->kind == NodeKind::Destructure) {
+            auto* d = static_cast<DestructureAST*>(e);
+            scanSpawns(d->init.get());
+            for (auto& n : d->names) declare(n);
+            return;
+        }
+        if (e->kind == NodeKind::Call) {
+            auto* c = static_cast<CallExprAST*>(e);
+            if (c->callee == "flint_thread_spawn" && !c->args.empty() &&
+                c->args[0]->kind == NodeKind::String) {
+                checkTarget(static_cast<StringExprAST*>(c->args[0].get())->value, c->loc);
+            } else if (c->callee == "flint_thread_create" && !c->args.empty()) {
+                if (auto* f = targetFromArg(c->args[0].get())) checkTarget(f->name, c->loc);
+            } else if (c->callee == "flint_parallel_for" && c->args.size() >= 2) {
+                if (auto* f = targetFromArg(c->args[1].get())) checkTarget(f->name, c->loc);
+            }
+            for (auto& a : c->args) scanSpawns(a.get());
+            return;
+        }
+        for (auto* c : Codegen::exprChildren(e)) scanSpawns(c);
+    }
+
+public:
+    explicit ThreadSafetyChecker(const ProgramAST& p) : prog(p) {
+        for (auto& fn : p.functions)
+            if (!fn->isDeclaration) funcs[fn->name] = fn.get();
+        for (auto& g : p.globals)
+            if (g->isMutable) mutableGlobals[g->varName] = true;
+    }
+
+    int errorLine() const { return errLine; }
+    int errorCol() const { return errCol; }
+    const std::string& targetName() const { return hitTarget; }
+    const std::string& globalName() const { return hitGlobal; }
+
+    bool check(std::string& errorOut) {
+        for (auto& fn : prog.functions) {
+            if (fn->isDeclaration || !fn->body) continue;
+            hit.clear();
+            scopes.clear();
+            enterScope();
+            for (auto& p : fn->params) declare(p.first);
+            scanSpawns(fn->body.get());
+            exitScope();
+            if (!hit.empty()) { errorOut = hit; return false; }
+        }
+        return true;
+    }
+};
+
+bool Codegen::checkThreadSafety(const ProgramAST& prog) {
+    ThreadSafetyChecker checker(prog);
+    std::string err;
+    if (checker.check(err)) return true;
+    cgCurLine = checker.errorLine();
+    cgCurCol = checker.errorCol();
+    codegenError("E0311", "thread target '" + checker.targetName() +
+                 "' accesses mutable global '" + checker.globalName() +
+                 "'; use a channel or synchronization");
+    return false;
+}
+
+// Interprocedural AEGIS summaries (F8/F9).
+//
+// A helper that frees, moves, borrows, or unborrows a lease parameter must
+// affect the caller's lease state. The scanner below derives one summary per
+// function and iterates to a fixpoint, so effects propagate through chains of
+// helpers without whole-program symbolic execution. It is deliberately
+// conservative: a parameter retired on any path is retired on every path.
+struct AegisSummary {
+    std::unordered_set<int> freed;
+    std::unordered_set<int> moved;
+    std::unordered_set<int> borrowed;
+    std::unordered_set<int> unborrowed;
+    bool returnsLease = false;
+
+    bool operator==(const AegisSummary& o) const {
+        return freed == o.freed && moved == o.moved &&
+               borrowed == o.borrowed && unborrowed == o.unborrowed &&
+               returnsLease == o.returnsLease;
+    }
+};
+
+class AegisEffectScanner {
+    const FunctionAST* fn;
+    const std::unordered_map<std::string, AegisSummary>& sums;
+    std::unordered_map<std::string, int> paramIndex;
+    std::unordered_map<std::string, int> aliasOfParam;
+    std::unordered_set<std::string> leaseLocals;
+    AegisSummary out;
+
+    int paramOf(ExprAST* e) const {
+        if (!e) return -1;
+        if (e->kind == NodeKind::Variable) {
+            const std::string& n = static_cast<VariableExprAST*>(e)->name;
+            auto a = aliasOfParam.find(n);
+            if (a != aliasOfParam.end()) return a->second;
+            auto p = paramIndex.find(n);
+            return p == paramIndex.end() ? -1 : p->second;
+        }
+        if (e->kind == NodeKind::FieldAccess)
+            return paramOf(static_cast<FieldAccessAST*>(e)->base.get());
+        if (e->kind == NodeKind::Index)
+            return paramOf(static_cast<IndexExprAST*>(e)->base.get());
+        if (e->kind == NodeKind::Deref)
+            return paramOf(static_cast<DerefExprAST*>(e)->target.get());
+        return -1;
+    }
+
+    void effect(int idx, char kind) {
+        if (idx < 0) return;
+        if (kind == 'f') out.freed.insert(idx);
+        else if (kind == 'm') out.moved.insert(idx);
+        else if (kind == 'b') out.borrowed.insert(idx);
+        else if (kind == 'u') out.unborrowed.insert(idx);
+    }
+
+    bool isLeaseExpr(ExprAST* e) const {
+        if (!e) return false;
+        if (e->kind == NodeKind::Variable)
+            return leaseLocals.count(static_cast<VariableExprAST*>(e)->name) > 0;
+        if (e->kind != NodeKind::Call) return false;
+        auto* c = static_cast<CallExprAST*>(e);
+        if (c->callee == "flint_aegis_alloc" || c->callee == "flint_aegis_move")
+            return true;
+        auto it = sums.find(c->callee);
+        return it != sums.end() && it->second.returnsLease;
+    }
+
+    void scanExpr(ExprAST* e) {
+        if (!e) return;
+        if (e->kind == NodeKind::Call) {
+            auto* c = static_cast<CallExprAST*>(e);
+            const std::string& callee = c->callee;
+            int a0 = c->args.empty() ? -1 : paramOf(c->args[0].get());
+            if (callee == "flint_aegis_free") { effect(a0, 'f'); return; }
+            if (callee == "flint_aegis_move") { effect(a0, 'm'); return; }
+            if (callee == "flint_aegis_borrow") { effect(a0, 'b'); return; }
+            if (callee == "flint_aegis_unborrow") { effect(a0, 'u'); return; }
+            for (auto& a : c->args) scanExpr(a.get());
+            auto it = sums.find(callee);
+            if (it != sums.end()) {
+                const AegisSummary& sm = it->second;
+                for (size_t i = 0; i < c->args.size(); i++) {
+                    int idx = paramOf(c->args[i].get());
+                    if (idx < 0) continue;
+                    if (sm.freed.count((int)i)) effect(idx, 'f');
+                    if (sm.moved.count((int)i)) effect(idx, 'm');
+                    if (sm.borrowed.count((int)i)) effect(idx, 'b');
+                    if (sm.unborrowed.count((int)i)) effect(idx, 'u');
+                }
+            }
+            return;
+        }
+        if (e->kind == NodeKind::VarDecl) {
+            auto* n = static_cast<VarDeclAST*>(e);
+            if (n->init && n->init->kind == NodeKind::Call) {
+                auto* ic = static_cast<CallExprAST*>(n->init.get());
+                int idx = ic->args.empty() ? -1 : paramOf(ic->args[0].get());
+                if (ic->callee == "flint_aegis_borrow" && idx >= 0) {
+                    effect(idx, 'b');
+                    aliasOfParam[n->varName] = idx;
+                    return;
+                }
+                if (ic->callee == "flint_aegis_move" && idx >= 0) effect(idx, 'm');
+                if (ic->callee == "flint_aegis_free" && idx >= 0) effect(idx, 'f');
+            }
+            scanExpr(n->init.get());
+            int idx = paramOf(n->init.get());
+            if (idx >= 0) aliasOfParam[n->varName] = idx;
+            if (isLeaseExpr(n->init.get())) leaseLocals.insert(n->varName);
+            else leaseLocals.erase(n->varName);
+            return;
+        }
+        if (e->kind == NodeKind::Assign) {
+            auto* n = static_cast<AssignExprAST*>(e);
+            if (n->rhs && n->rhs->kind == NodeKind::Call) {
+                auto* rc = static_cast<CallExprAST*>(n->rhs.get());
+                int idx = rc->args.empty() ? -1 : paramOf(rc->args[0].get());
+                if (rc->callee == "flint_aegis_borrow" && idx >= 0) {
+                    effect(idx, 'b');
+                    aliasOfParam[n->varName] = idx;
+                    return;
+                }
+                if (rc->callee == "flint_aegis_move" && idx >= 0) effect(idx, 'm');
+            }
+            scanExpr(n->rhs.get());
+            int idx = paramOf(n->rhs.get());
+            if (idx >= 0) aliasOfParam[n->varName] = idx;
+            else aliasOfParam.erase(n->varName);
+            if (isLeaseExpr(n->rhs.get())) leaseLocals.insert(n->varName);
+            else leaseLocals.erase(n->varName);
+            return;
+        }
+        if (e->kind == NodeKind::Return) {
+            auto* r = static_cast<ReturnStmtAST*>(e);
+            scanExpr(r->value.get());
+            if (isLeaseExpr(r->value.get())) out.returnsLease = true;
+            return;
+        }
+        if (e->kind == NodeKind::Block) {
+            for (auto& st : static_cast<BlockStmtAST*>(e)->stmts) scanExpr(st.get());
+            return;
+        }
+        for (auto* c : Codegen::exprChildren(e)) scanExpr(c);
+    }
+
+public:
+    AegisEffectScanner(const FunctionAST* f,
+                       const std::unordered_map<std::string, AegisSummary>& s)
+        : fn(f), sums(s) {
+        if (!fn) return;
+        for (size_t i = 0; i < fn->params.size(); i++)
+            paramIndex[fn->params[i].first] = (int)i;
+    }
+
+    AegisSummary run() {
+        if (fn && fn->body) scanExpr(fn->body.get());
+        return out;
+    }
+};
+
+static std::unordered_map<std::string, AegisSummary>
+buildAegisSummaries(const ProgramAST& prog) {
+    std::unordered_map<std::string, AegisSummary> sums;
+    for (auto& fn : prog.functions) {
+        if (!fn || fn->isDeclaration) continue;
+        sums[fn->name] = AegisSummary{};
+    }
+    bool changed = true;
+    int rounds = 0;
+    while (changed && rounds++ <= (int)prog.functions.size() + 2) {
+        changed = false;
+        for (auto& fn : prog.functions) {
+            if (!fn || fn->isDeclaration) continue;
+            AegisEffectScanner sc(fn.get(), sums);
+            AegisSummary next = sc.run();
+            if (!(next == sums[fn->name])) {
+                sums[fn->name] = next;
+                changed = true;
+            }
+        }
+    }
+    return sums;
+}
+
 // ===================== AEGIS Lease Checker =====================
 // The compile-time half of the hybrid model documented in
 // runtime/flint_aegis.h: the runtime lease table catches dynamic frees and
@@ -14893,9 +18417,22 @@ public:
 // receive one are tracked per scope; a lease freed or moved out from under a
 // later read is rejected at compile time rather than panicking at runtime.
 class AegisChecker {
-    enum class LeaseState { Live, Freed, Moved };
+    enum class LeaseState { Live, MaybeDead, Freed, Moved };
+
+    static bool isDead(LeaseState s) {
+        return s == LeaseState::Freed || s == LeaseState::Moved;
+    }
+    // Join two path states. Live+dead is maybe-dead; dead+dead is dead;
+    // anything involving a maybe state stays maybe-dead.
+    static LeaseState mergeStates(LeaseState a, LeaseState b) {
+        if (a == b) return a;
+        if (a == LeaseState::Live && b == LeaseState::Live) return LeaseState::Live;
+        if (isDead(a) && isDead(b)) return LeaseState::Freed;
+        return LeaseState::MaybeDead;
+    }
     struct Sym {
         bool isLease = false; // holds an aegis lease (not a plain int/str/...)
+        bool isParam = false; // ABI-level lease parameter (caller owns the borrow)
         LeaseState state = LeaseState::Live;
         int borrowCount = 0;
         // Set when this binding is an alias of another binding's lease (a
@@ -14903,6 +18440,19 @@ class AegisChecker {
         std::string aliasOf;
     };
     std::vector<std::unordered_map<std::string, Sym>> scopes;
+    // Scopes popped during a loop-body walk. A block-local aggregate
+    // projection is declared and retired inside the block, then the block
+    // scope is popped; the loop join still needs that post-body state.
+    std::vector<std::unordered_map<std::string, Sym>> poppedScopes;
+    const std::unordered_map<std::string, AegisSummary>* summaries = nullptr;
+    // Names that passed through the weak flint_aegis_check query. A later
+    // unchecked access is a TOCTOU: the check and the access are separate
+    // operations, so a concurrent free can land between them.
+    std::unordered_set<std::string> weakChecked;
+    // Aggregate bindings that hold at least one tracked lease projection
+    // (`s.lease`, `arr[0]`). A dynamic projection of one is not trackable
+    // without a place/lifetime model, so it is rejected rather than ignored.
+    std::unordered_set<std::string> leaseContainers;
     std::string funcName;
     bool hadErr = false;
     std::string errMsg;
@@ -14912,13 +18462,40 @@ class AegisChecker {
     // side and only committed when the branch joins.
     std::unordered_map<std::string, LeaseState> thenEffects;
     std::unordered_map<std::string, LeaseState> elseEffects;
+    // Names definitely re-bound by a producer in both arms. Only then is it
+    // safe to drop stale alias/borrow metadata at the join.
+    std::unordered_set<std::string> thenReinit;
+    std::unordered_set<std::string> elseReinit;
+    // Assignments that make a pre-branch "definitely fresh" marker stale.
+    std::unordered_set<std::string> thenInvalidated;
+    std::unordered_set<std::string> elseInvalidated;
+    // Roots borrowed on a branch path. A branch can leave an alias pointing
+    // at either root, so freeing any candidate is conservatively rejected.
+    std::unordered_set<std::string> maybeBorrowedRoots;
+    // Nested branches must not erase the enclosing arm's pending effects.
+    // Each frame saves the enclosing maps and which arm was active, so a
+    // free before an inner `if` is still visible inside and after it.
+    struct BranchFrame {
+        std::unordered_map<std::string, LeaseState> thenEffects;
+        std::unordered_map<std::string, LeaseState> elseEffects;
+        std::unordered_set<std::string> thenReinit;
+        std::unordered_set<std::string> elseReinit;
+        std::unordered_set<std::string> thenInvalidated;
+        std::unordered_set<std::string> elseInvalidated;
+        bool inThen = false;
+        bool inElse = false;
+        size_t scopeDepth = 0;
+    };
+    std::vector<BranchFrame> outerBranches;
 
     void error(const std::string& msg) {
         if (!hadErr) { hadErr = true; errMsg = msg; }
     }
 
     void enterScope() { scopes.emplace_back(); }
-    void exitScope() { if (!scopes.empty()) scopes.pop_back(); }
+    void exitScope() {
+        if (!scopes.empty()) { poppedScopes.push_back(scopes.back()); scopes.pop_back(); }
+    }
 
     Sym* lookup(const std::string& n) {
         for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
@@ -14951,9 +18528,78 @@ class AegisChecker {
         return f == scopes.back().end() ? nullptr : &f->second;
     }
 
-    void declare(const std::string& n, bool isLease) {
-        Sym s; s.isLease = isLease;
+    void declare(const std::string& n, bool isLease, bool isParam = false) {
+        Sym s; s.isLease = isLease; s.isParam = isParam;
         scopes.back()[n] = s;
+        weakChecked.erase(n);
+    }
+
+    void declareProjection(const std::string& base, const std::string& key) {
+        Sym s; s.isLease = true;
+        scopes.back()[key] = s;
+        weakChecked.erase(key);
+        leaseContainers.insert(base);
+    }
+
+    std::vector<std::string> eraseAggregate(const std::string& base) {
+        std::vector<std::string> erased;
+        if (base.empty()) return erased;
+        std::string dot = base + ".";
+        std::string bracket = base + "[";
+        bool inBranch = inThen || inElse;
+        size_t protectedDepth = (inBranch && !outerBranches.empty())
+            ? outerBranches.back().scopeDepth : 0;
+        for (size_t si = 0; si < scopes.size(); ++si) {
+            auto& sc = scopes[si];
+            bool local = !inBranch || si >= protectedDepth;
+            for (auto it = sc.begin(); it != sc.end();) {
+                if (it->first.rfind(dot, 0) == 0 || it->first.rfind(bracket, 0) == 0) {
+                    erased.push_back(it->first);
+                    if (local) it = sc.erase(it);
+                    else ++it;
+                } else ++it;
+            }
+        }
+        if (!inBranch) leaseContainers.erase(base);
+        return erased;
+    }
+
+    std::vector<std::string> declareAggregate(const std::string& base, ExprAST* init) {
+        std::vector<std::string> keys;
+        if (!init) return keys;
+        if (init->kind == NodeKind::StructLiteral) {
+            auto* sl = static_cast<StructLiteralAST*>(init);
+            for (auto& f : sl->fields)
+                if (isProducerCall(f.second.get())) {
+                    std::string key = base + "." + f.first;
+                    declareProjection(base, key);
+                    keys.push_back(key);
+                }
+        } else if (init->kind == NodeKind::Array) {
+            auto* ar = static_cast<ArrayExprAST*>(init);
+            for (size_t i = 0; i < ar->elements.size(); i++)
+                if (isProducerCall(ar->elements[i].get())) {
+                    std::string key = base + "[" + std::to_string(i) + "]";
+                    declareProjection(base, key);
+                    keys.push_back(key);
+                }
+        }
+        return keys;
+    }
+
+    bool isProducerCall(ExprAST* e) const {
+        if (!e || e->kind != NodeKind::Call) return false;
+        return isProducer(static_cast<CallExprAST*>(e)->callee);
+    }
+
+    bool dynamicLeaseProjection(ExprAST* e, std::string& base) const {
+        if (!e) return false;
+        if (e->kind == NodeKind::Index) {
+            auto* ix = static_cast<IndexExprAST*>(e);
+            base = placeName(ix->base.get());
+            return !base.empty() && leaseContainers.count(base);
+        }
+        return false;
     }
 
     static bool isAegisAlloc(const std::string& callee) {
@@ -14962,6 +18608,12 @@ class AegisChecker {
     // A fresh id from _move is still a lease.
     static bool isAegisProducer(const std::string& callee) {
         return callee == "flint_aegis_alloc" || callee == "flint_aegis_move";
+    }
+    bool isProducer(const std::string& callee) const {
+        if (isAegisProducer(callee)) return true;
+        if (!summaries) return false;
+        auto it = summaries->find(callee);
+        return it != summaries->end() && it->second.returnsLease;
     }
     // _borrow returns the same lease, not a new one; it increments a count.
     static bool isAegisBorrow(const std::string& callee) {
@@ -14993,11 +18645,16 @@ class AegisChecker {
         if (inThen) thenEffects[name] = st;
         else if (inElse) elseEffects[name] = st;
         else sym->state = st;
+        weakChecked.erase(name);
         (void)what;
     }
 
     bool inThen = false;
     bool inElse = false;
+    // Flow facts for the current branch: `terminates` stops the current block
+    // (return/break/continue); `returns` means the whole function exits.
+    bool branchTerminates = false;
+    bool branchReturns = false;
 
     // Effective state of `name` at this point: a retirement recorded by the
     // branch currently being walked takes precedence over the committed
@@ -15005,7 +18662,121 @@ class AegisChecker {
     LeaseState effectiveState(const std::string& name, LeaseState committed) {
         if (inThen) { auto it = thenEffects.find(name); if (it != thenEffects.end()) return it->second; }
         if (inElse) { auto it = elseEffects.find(name); if (it != elseEffects.end()) return it->second; }
+        return enclosingState(name, committed);
+    }
+
+    // State inherited from the arm enclosing the branch currently being
+    // checked, ignoring this branch's own pending effects. A nested join
+    // must use this as its base: using effectiveState() would read the
+    // sibling arm's own effect and turn a one-arm free into an unconditional
+    // one.
+    LeaseState enclosingState(const std::string& name, LeaseState committed) {
+        for (auto it = outerBranches.rbegin(); it != outerBranches.rend(); ++it) {
+            if (it->inThen) {
+                auto f = it->thenEffects.find(name);
+                if (f != it->thenEffects.end()) return f->second;
+            } else if (it->inElse) {
+                auto f = it->elseEffects.find(name);
+                if (f != it->elseEffects.end()) return f->second;
+            }
+        }
         return committed;
+    }
+
+    // Total live borrows on a lease, including every alias that resolves to
+    // the same owner. A free through any alias must see all of them.
+    int heldBorrows(const std::string& root) {
+        int held = 0;
+        for (auto& sc : scopes) {
+            for (auto& kv : sc) {
+                if (!kv.second.isLease) continue;
+                std::string r;
+                owner(kv.first, &r);
+                if (r == root) held += kv.second.borrowCount;
+            }
+        }
+        return held;
+    }
+
+    static std::string placeName(ExprAST* e) {
+        if (!e) return "";
+        if (e->kind == NodeKind::Variable)
+            return static_cast<VariableExprAST*>(e)->name;
+        if (e->kind == NodeKind::FieldAccess) {
+            auto* f = static_cast<FieldAccessAST*>(e);
+            std::string base = placeName(f->base.get());
+            return base.empty() ? "" : base + "." + f->fieldName;
+        }
+        if (e->kind == NodeKind::Index) {
+            auto* ix = static_cast<IndexExprAST*>(e);
+            std::string base = placeName(ix->base.get());
+            if (base.empty() || !ix->index || ix->index->kind != NodeKind::Number) return "";
+            auto* n = static_cast<NumberExprAST*>(ix->index.get());
+            if (!n->isInt || n->intValue < 0) return "";
+            return base + "[" + std::to_string(n->intValue) + "]";
+        }
+        return "";
+    }
+
+    void applySummaryEffect(CallExprAST* c, int idx, char kind) {
+        if (idx < 0 || idx >= (int)c->args.size()) return;
+        std::string name = placeName(c->args[idx].get());
+        if (name.empty()) return;
+        std::string root = name;
+        Sym* sym = owner(name, &root);
+        if (!sym || !sym->isLease) return;
+        LeaseState st = effectiveState(root, sym->state);
+        if (kind == 'b') {
+            if (st == LeaseState::Freed || st == LeaseState::Moved)
+                error("aegis_uaf: lease '" + name + "' borrowed after retirement");
+            else if (st == LeaseState::MaybeDead)
+                error("aegis_uaf: lease '" + name + "' may be retired on this path");
+            else if (Sym* named = lookup(name)) named->borrowCount++;
+            else sym->borrowCount++;
+            return;
+        }
+        if (kind == 'u') {
+            Sym* named = lookup(name);
+            if (!named || !named->isLease)
+                error("aegis_unborrow: '" + name + "' is not a lease");
+            else if (named->borrowCount <= 0)
+                error("aegis_unborrow: '" + name + "' has no matching borrow");
+            else named->borrowCount--;
+            return;
+        }
+        if (kind == 'f' || kind == 'm') {
+            if (heldBorrows(root) > 0) {
+                error("cannot " + std::string(kind == 'f' ? "free" : "move") +
+                      " lease '" + name + "' while it is borrowed");
+            } else if (st == LeaseState::Freed || st == LeaseState::Moved) {
+                error(std::string(kind == 'f' ? "aegis_double_free: lease '" : "aegis_uaf: lease '") +
+                      name + "' is already retired");
+            } else if (st == LeaseState::MaybeDead) {
+                error("aegis_uaf: lease '" + name + "' may already be retired on this path");
+            } else {
+                retire(sym, root, kind == 'f' ? LeaseState::Freed : LeaseState::Moved, "summary");
+            }
+        }
+    }
+
+    void applySummary(CallExprAST* c, const AegisSummary& sm) {
+        for (size_t i = 0; i < c->args.size(); i++) {
+            bool f = sm.freed.count((int)i) > 0;
+            bool m = sm.moved.count((int)i) > 0;
+            if (f && m) {
+                std::string name = placeName(c->args[i].get());
+                std::string root = name;
+                Sym* sym = name.empty() ? nullptr : owner(name, &root);
+                if (sym && sym->isLease) {
+                    if (heldBorrows(root) > 0)
+                        error("cannot retire lease '" + name + "' while it is borrowed");
+                    else retire(sym, root, LeaseState::MaybeDead, "summary");
+                }
+            } else if (f) applySummaryEffect(c, (int)i, 'f');
+            else if (m) applySummaryEffect(c, (int)i, 'm');
+            if (sm.borrowed.count((int)i)) applySummaryEffect(c, (int)i, 'b');
+            if (sm.unborrowed.count((int)i)) applySummaryEffect(c, (int)i, 'u');
+        }
     }
 
     void checkExpr(ExprAST* e) {
@@ -15013,6 +18784,20 @@ class AegisChecker {
         if (e->kind == NodeKind::Call) {
             auto* c = static_cast<CallExprAST*>(e);
             const std::string& callee = c->callee;
+            for (auto& a : c->args) {
+                std::string base;
+                if (placeName(a.get()).empty() && dynamicLeaseProjection(a.get(), base))
+                    error("aegis_projection: dynamic index into lease container '" + base +
+                          "' is not tracked; use a constant index or extract the lease");
+            }
+            if (summaries) {
+                auto sit = summaries->find(callee);
+                if (sit != summaries->end()) {
+                    for (auto& a : c->args) checkExpr(a.get());
+                    applySummary(c, sit->second);
+                    return;
+                }
+            }
             if (isAegisProducer(callee)) {
                 // alloc/move both yield a fresh Live lease. _move consumes its
                 // argument, so retire it -- that is what makes a second move
@@ -15020,15 +18805,22 @@ class AegisChecker {
                 for (auto& a : c->args) checkExpr(a.get());
                 if (callee == "flint_aegis_move" && !c->args.empty()) {
                     if (auto* arg = c->args[0].get()) {
-                        if (arg->kind == NodeKind::Variable) {
-                            std::string from = static_cast<VariableExprAST*>(arg)->name;
-                            if (Sym* sym = lookup(from); sym && sym->isLease) {
-                                if (sym->borrowCount > 0)
+                        std::string from = placeName(arg);
+                        if (!from.empty()) {
+                            std::string root = from;
+                            Sym* sym = owner(from, &root);
+                            if (sym && sym->isLease) {
+                                LeaseState st = effectiveState(root, sym->state);
+                                if (heldBorrows(root) > 0)
                                     error("cannot move lease '" + from + "' while it is borrowed");
-                                else if (effectiveState(from, sym->state) != LeaseState::Live)
+                                else if (st == LeaseState::Moved)
                                     error("aegis_uaf: lease '" + from + "' moved twice");
+                                else if (st == LeaseState::Freed)
+                                    error("aegis_uaf: lease '" + from + "' used after free");
+                                else if (st == LeaseState::MaybeDead)
+                                    error("aegis_uaf: lease '" + from + "' may be freed or moved on this path");
                                 else
-                                    retire(sym, from, LeaseState::Moved, "move");
+                                    retire(sym, root, LeaseState::Moved, "move");
                             }
                         }
                     }
@@ -15041,11 +18833,17 @@ class AegisChecker {
                 // must not be incremented twice for one borrow.
                 if (!c->args.empty()) {
                     if (auto* arg = c->args[0].get()) {
-                        if (arg->kind == NodeKind::Variable) {
-                            std::string name = static_cast<VariableExprAST*>(arg)->name;
-                            if (Sym* sym = lookup(name); sym && sym->isLease) {
-                                if (effectiveState(name, sym->state) != LeaseState::Live)
+                        std::string name = placeName(arg);
+                        if (!name.empty()) {
+                            std::string root = name;
+                            Sym* sym = owner(name, &root);
+                            if (sym && sym->isLease) {
+                                LeaseState st = effectiveState(root, sym->state);
+                                if (st == LeaseState::Freed || st == LeaseState::Moved)
                                     error("aegis_uaf: lease '" + name + "' borrowed after retirement");
+                                else if (st == LeaseState::MaybeDead)
+                                    error("aegis_uaf: lease '" + name + "' may be retired on this path");
+                                else if (Sym* named = lookup(name)) named->borrowCount++;
                                 else sym->borrowCount++;
                             }
                         }
@@ -15055,28 +18853,22 @@ class AegisChecker {
             }
             if (isAegisFree(callee) && !c->args.empty()) {
                 if (auto* arg = c->args[0].get()) {
-                    if (arg->kind == NodeKind::Variable) {
-                        std::string name = static_cast<VariableExprAST*>(arg)->name;
+                    std::string name = placeName(arg);
+                    if (!name.empty()) {
                         std::string root = name;
                         Sym* sym = owner(name, &root);
                         if (sym && sym->isLease) {
-                            if (sym->state == LeaseState::Freed) {
+                            LeaseState st = effectiveState(root, sym->state);
+                            if (st == LeaseState::Freed) {
                                 error("aegis_double_free: lease '" + name + "' is already freed");
-                            } else if (sym->state == LeaseState::Moved) {
+                            } else if (st == LeaseState::Moved) {
                                 error("aegis_uaf: lease '" + name + "' was already moved");
+                            } else if (st == LeaseState::MaybeDead) {
+                                error("aegis_uaf: lease '" + name + "' may already be retired on this path");
+                            } else if (maybeBorrowedRoots.count(root) || heldBorrows(root) > 0) {
+                                error("cannot free lease '" + name + "' while it is borrowed");
                             } else {
-                                // A borrow recorded on this binding, or on any
-                                // alias of it, blocks the free.
-                                int held = sym->borrowCount;
-                                for (auto& sc : scopes)
-                                    for (auto& kv : sc)
-                                        if (kv.second.isLease && !kv.second.aliasOf.empty() &&
-                                            kv.second.aliasOf == name)
-                                            held += kv.second.borrowCount;
-                                if (held > 0)
-                                    error("cannot free lease '" + name + "' while it is borrowed");
-                                else
-                                    retire(sym, root, LeaseState::Freed, "free");
+                                retire(sym, root, LeaseState::Freed, "free");
                             }
                         }
                     }
@@ -15088,27 +18880,73 @@ class AegisChecker {
                 // not on the root: the root's count describes borrows of it.
                 if (!c->args.empty()) {
                     if (auto* arg = c->args[0].get()) {
-                        if (arg->kind == NodeKind::Variable) {
-                            std::string name = static_cast<VariableExprAST*>(arg)->name;
-                            if (Sym* sym = lookup(name); sym && sym->borrowCount > 0)
+                        std::string name = placeName(arg);
+                        if (!name.empty()) {
+                            Sym* sym = lookup(name);
+                            if (!sym || !sym->isLease)
+                                error("aegis_unborrow: '" + name + "' is not a lease");
+                            else if (sym->borrowCount <= 0) {
+                                // A parameter may have been borrowed by the
+                                // caller; the helper cannot see that count.
+                                if (!sym->isParam)
+                                    error("aegis_unborrow: '" + name + "' has no matching borrow");
+                            } else
                                 sym->borrowCount--;
                         }
                     }
                 }
                 return;
             }
+            if (callee == "flint_aegis_check") {
+                // Weak liveness query. It is safe by itself, but using the
+                // answer to justify a later unchecked access is a TOCTOU.
+                if (!c->args.empty()) {
+                    if (auto* arg = c->args[0].get()) {
+                        std::string name = placeName(arg);
+                        if (!name.empty()) {
+                            std::string root = name;
+                            if (Sym* sym = owner(name, &root); sym && sym->isLease)
+                                weakChecked.insert(root);
+                        }
+                    }
+                }
+                return;
+            }
+            if (callee == "flint_aegis_read_i64_unchecked" ||
+                callee == "flint_aegis_write_i64_unchecked" ||
+                callee == "flint_aegis_read_u8_unchecked" ||
+                callee == "flint_aegis_write_u8_unchecked") {
+                if (!c->args.empty()) {
+                    if (auto* arg = c->args[0].get()) {
+                        std::string name = placeName(arg);
+                        if (!name.empty()) {
+                            std::string root = name;
+                            owner(name, &root);
+                            if (weakChecked.count(root))
+                                error("aegis_toctou: lease '" + name +
+                                      "' was checked and then accessed unchecked; use the checked accessor");
+                        }
+                    }
+                }
+                for (auto& a : c->args) checkExpr(a.get());
+                return;
+            }
             if (isAegisUse(callee)) {
                 for (auto& a : c->args) {
-                    if (!a || a->kind != NodeKind::Variable) continue;
-                    std::string name = static_cast<VariableExprAST*>(a.get())->name;
-                    Sym* sym = lookup(name);
+                    std::string name = placeName(a.get());
+                    if (name.empty()) continue;
+                    std::string root = name;
+                    Sym* sym = owner(name, &root);
                     if (!sym || !sym->isLease) continue;
-                    LeaseState st = effectiveState(name, sym->state);
+                    LeaseState st = effectiveState(root, sym->state);
                     if (st == LeaseState::Freed)
                         error((inThen || inElse ? "aegis_branch_uaf: lease '" + name + "' used after free on this path"
                                                 : "aegis_uaf: lease '" + name + "' used after free"));
                     else if (st == LeaseState::Moved && callee != "flint_aegis_move")
                         error("aegis_uaf: lease '" + name + "' used after move");
+                    else if (st == LeaseState::MaybeDead)
+                        error("aegis_uaf: lease '" + name + "' may be freed or moved on this path");
+                    weakChecked.erase(root);
                 }
                 return; // arguments already inspected above
             }
@@ -15124,7 +18962,7 @@ class AegisChecker {
             // `x = flint_aegis_alloc(..)` binds a fresh Live lease.
             if (n->init && n->init->kind == NodeKind::Call) {
                 auto* ic = static_cast<CallExprAST*>(n->init.get());
-                if (isAegisProducer(ic->callee)) {
+                if (isProducer(ic->callee)) {
                     // Walk the initializer FIRST: for _move it retires the
                     // source lease, and declaring the target before that walk
                     // would let a stale pending effect survive.
@@ -15141,14 +18979,22 @@ class AegisChecker {
                 // once, on this binding.
                 if (isAegisBorrow(ic->callee) && !ic->args.empty()) {
                     if (auto* arg = ic->args[0].get()) {
-                        if (arg->kind == NodeKind::Variable) {
-                            std::string from = static_cast<VariableExprAST*>(arg)->name;
-                            if (Sym* src2 = lookup(from); src2 && src2->isLease) {
-                                declare(n->varName, true);
-                                Sym* tgt = lookupLocal(n->varName);
-                                tgt->state = effectiveState(from, src2->state);
-                                tgt->borrowCount = 1;
-                                tgt->aliasOf = from;
+                        std::string from = placeName(arg);
+                        if (!from.empty()) {
+                            std::string root = from;
+                            if (Sym* src2 = owner(from, &root); src2 && src2->isLease) {
+                                LeaseState st = effectiveState(root, src2->state);
+                                if (st == LeaseState::Freed || st == LeaseState::Moved)
+                                    error("aegis_uaf: lease '" + from + "' borrowed after retirement");
+                                else if (st == LeaseState::MaybeDead)
+                                    error("aegis_uaf: lease '" + from + "' may be retired on this path");
+                                else {
+                                    declare(n->varName, true);
+                                    Sym* tgt = lookupLocal(n->varName);
+                                    tgt->state = st;
+                                    tgt->borrowCount = 1;
+                                    tgt->aliasOf = root;
+                                }
                                 return;
                             }
                         }
@@ -15157,10 +19003,13 @@ class AegisChecker {
             }
             declare(n->varName, false);
             checkExpr(n->init.get());
+            declareAggregate(n->varName, n->init.get());
             return;
         }
         if (e->kind == NodeKind::Assign) {
             auto* n = static_cast<AssignExprAST*>(e);
+            if (inThen) { thenReinit.erase(n->varName); thenInvalidated.insert(n->varName); }
+            else if (inElse) { elseReinit.erase(n->varName); elseInvalidated.insert(n->varName); }
             // `c = flint_aegis_borrow(b)` makes c an ALIAS of b's lease --
             // the runtime returns the same id -- so the two bindings must
             // share one borrow count rather than each holding their own.
@@ -15168,24 +19017,45 @@ class AegisChecker {
                 auto* rc = static_cast<CallExprAST*>(n->rhs.get());
                 if (isAegisBorrow(rc->callee) && !rc->args.empty()) {
                     if (auto* arg = rc->args[0].get()) {
-                        if (arg->kind == NodeKind::Variable) {
-                            std::string from = static_cast<VariableExprAST*>(arg)->name;
-                            if (Sym* src2 = lookup(from); src2 && src2->isLease) {
+                        std::string from = placeName(arg);
+                        if (!from.empty()) {
+                            std::string root = from;
+                            if (Sym* src2 = owner(from, &root); src2 && src2->isLease) {
+                                LeaseState st = effectiveState(root, src2->state);
+                                if (st == LeaseState::Freed || st == LeaseState::Moved) {
+                                    error("aegis_uaf: lease '" + from + "' borrowed after retirement");
+                                    return;
+                                }
+                                if (st == LeaseState::MaybeDead) {
+                                    error("aegis_uaf: lease '" + from + "' may be retired on this path");
+                                    return;
+                                }
                                 // One borrow, recorded once on the alias. The
                                 // source is deliberately NOT walked here: that
                                 // would add a second count for the same borrow.
-                                thenEffects.erase(n->varName);
-                                elseEffects.erase(n->varName);
-                                auto apply = [&](Sym* tgt) {
-                                    tgt->isLease = true;
-                                    tgt->state = effectiveState(from, src2->state);
-                                    tgt->borrowCount = 1;
-                                    tgt->aliasOf = from;
-                                };
-                                if (Sym* tgt = lookupLocal(n->varName)) apply(tgt);
-                                else {
-                                    declare(n->varName, true);
-                                    apply(lookupLocal(n->varName));
+                                if (inThen || inElse) {
+                                    maybeBorrowedRoots.insert(root);
+                                    if (inThen) thenEffects[n->varName] = st;
+                                    else elseEffects[n->varName] = st;
+                                    if (Sym* tgt = lookup(n->varName)) tgt->isLease = true;
+                                    else declare(n->varName, true);
+                                } else {
+                                    auto apply = [&](Sym* tgt) {
+                                        tgt->isLease = true;
+                                        tgt->state = st;
+                                        tgt->borrowCount = 1;
+                                        tgt->aliasOf = root;
+                                    };
+                                    // Assignment updates the nearest existing
+                                    // binding; only a new name is declared in
+                                    // the current scope. Using lookupLocal here
+                                    // shadowed an outer lease inside a loop and
+                                    // lost the loop-carried state.
+                                    if (Sym* tgt = lookup(n->varName)) apply(tgt);
+                                    else {
+                                        declare(n->varName, true);
+                                        apply(lookupLocal(n->varName));
+                                    }
                                 }
                                 return;
                             }
@@ -15193,17 +19063,38 @@ class AegisChecker {
                     }
                 }
             }
+            auto erasedProjections = eraseAggregate(n->varName);
             checkExpr(n->rhs.get());
+            auto newProjections = declareAggregate(n->varName, n->rhs.get());
+            if (inThen || inElse) {
+                auto& effects = inThen ? thenEffects : elseEffects;
+                for (auto& k : erasedProjections) effects[k] = LeaseState::Moved;
+                for (auto& k : newProjections) effects[k] = LeaseState::Live;
+            }
             if (n->rhs && n->rhs->kind == NodeKind::Call &&
-                isAegisProducer(static_cast<CallExprAST*>(n->rhs.get())->callee)) {
-                // The target now holds a brand-new Live lease, so any pending
-                // retirement recorded for it in this branch is stale.
-                thenEffects.erase(n->varName);
-                elseEffects.erase(n->varName);
-                if (Sym* sym = lookupLocal(n->varName)) {
-                    sym->isLease = true; sym->state = LeaseState::Live; sym->borrowCount = 0;
-                    sym->aliasOf.clear();
-                } else declare(n->varName, true);
+                isProducer(static_cast<CallExprAST*>(n->rhs.get())->callee)) {
+                // The target now holds a brand-new Live lease. Inside a
+                // branch this is a path effect, not a committed state: the
+                // sibling arm may still hold the old (possibly freed) lease.
+                if (inThen || inElse) {
+                    Sym* tgt = lookup(n->varName);
+                    if (!tgt) { declare(n->varName, true); tgt = lookupLocal(n->varName); }
+                    if (tgt) tgt->isLease = true;
+                    if (inThen) {
+                        thenEffects[n->varName] = LeaseState::Live;
+                        thenReinit.insert(n->varName);
+                        thenInvalidated.erase(n->varName);
+                    } else {
+                        elseEffects[n->varName] = LeaseState::Live;
+                        elseReinit.insert(n->varName);
+                        elseInvalidated.erase(n->varName);
+                    }
+                } else {
+                    if (Sym* sym = lookup(n->varName)) {
+                        sym->isLease = true; sym->state = LeaseState::Live; sym->borrowCount = 0;
+                        sym->aliasOf.clear();
+                    } else declare(n->varName, true);
+                }
             }
             return;
         }
@@ -15212,7 +19103,12 @@ class AegisChecker {
 
     void checkBlock(BlockStmtAST* b) {
         enterScope();
-        if (b) for (auto& st : b->stmts) checkStmt(st.get());
+        if (b) {
+            for (auto& st : b->stmts) {
+                checkStmt(st.get());
+                if (branchTerminates) break; // rest of this block is unreachable
+            }
+        }
         exitScope();
     }
 
@@ -15223,50 +19119,317 @@ class AegisChecker {
             case NodeKind::If: {
                 auto* n = static_cast<IfStmtAST*>(s);
                 checkExpr(n->condition.get());
+                auto branchEntryScopes = scopes;
+                outerBranches.push_back({thenEffects, elseEffects, thenReinit, elseReinit,
+                                         thenInvalidated, elseInvalidated,
+                                         inThen, inElse, scopes.size()});
                 thenEffects.clear(); elseEffects.clear();
+                thenReinit.clear(); elseReinit.clear();
+                thenInvalidated.clear(); elseInvalidated.clear();
                 bool pt = inThen, pe = inElse;
+                branchTerminates = branchReturns = false;
                 inThen = true; inElse = false;
                 checkStmt(n->thenBlock.get());
-                inThen = pt; inElse = true;
+                bool thenTerm = branchTerminates, thenRet = branchReturns;
+                branchTerminates = branchReturns = false;
+                inThen = false; inElse = true;
                 checkStmt(n->elseBlock.get());
+                bool elseTerm = branchTerminates, elseRet = branchReturns;
                 inThen = pt; inElse = pe;
-                for (auto& kv : thenEffects) {
-                    auto* sym = lookup(kv.first);
-                    if (!sym || !sym->isLease) continue;
-                    if (elseEffects.count(kv.first)) sym->state = kv.second;
+                std::unordered_set<std::string> joined;
+                if (!thenRet) for (auto& kv : thenEffects) joined.insert(kv.first);
+                if (!elseRet) for (auto& kv : elseEffects) joined.insert(kv.first);
+                std::unordered_map<std::string, LeaseState> joinedStates;
+                std::unordered_set<std::string> restoreProjections;
+                std::unordered_set<std::string> definiteReinit;
+                for (auto& name : joined) {
+                    auto* sym = lookup(name);
+                    LeaseState base = LeaseState::Live;
+                    if (sym && sym->isLease) {
+                        // The enclosing arm's pending effect is the state this
+                        // nested branch started from; never this branch's own
+                        // then/else map.
+                        base = enclosingState(name, sym->state);
+                    } else {
+                        bool foundBase = false;
+                        for (auto it = branchEntryScopes.rbegin(); it != branchEntryScopes.rend(); ++it) {
+                            auto f = it->find(name);
+                            if (f != it->end() && f->second.isLease) {
+                                base = f->second.state; foundBase = true; break;
+                            }
+                        }
+                        if (!foundBase) continue;
+                        restoreProjections.insert(name);
+                    }
+                    auto ti = thenEffects.find(name);
+                    auto ei = elseEffects.find(name);
+                    // A returning arm does not reach the join; use the live
+                    // arm's state for names the returning arm retired.
+                    LeaseState a = thenRet ? base :
+                        ((ti != thenEffects.end()) ? ti->second : base);
+                    LeaseState b = elseRet ? base :
+                        ((ei != elseEffects.end()) ? ei->second : base);
+                    joinedStates[name] = mergeStates(a, b);
+                    if (!thenRet && !elseRet &&
+                        thenReinit.count(name) && elseReinit.count(name))
+                        definiteReinit.insert(name);
                 }
-                thenEffects.clear(); elseEffects.clear();
+                auto localThenInvalidated = thenInvalidated;
+                auto localElseInvalidated = elseInvalidated;
+                thenEffects = std::move(outerBranches.back().thenEffects);
+                elseEffects = std::move(outerBranches.back().elseEffects);
+                thenReinit = std::move(outerBranches.back().thenReinit);
+                elseReinit = std::move(outerBranches.back().elseReinit);
+                thenInvalidated = std::move(outerBranches.back().thenInvalidated);
+                elseInvalidated = std::move(outerBranches.back().elseInvalidated);
+                outerBranches.pop_back();
+                if (!thenRet)
+                    for (auto& name : localThenInvalidated) thenReinit.erase(name);
+                if (!elseRet)
+                    for (auto& name : localElseInvalidated) elseReinit.erase(name);
+                // A nested join updates the enclosing arm, not the committed
+                // state: the sibling arm must still see the pre-branch state.
+                if (pt || pe) {
+                    for (auto& kv : joinedStates) {
+                        if (pt) thenEffects[kv.first] = kv.second;
+                        else elseEffects[kv.first] = kv.second;
+                    }
+                    for (auto& name : definiteReinit) {
+                        if (pt) thenReinit.insert(name);
+                        else elseReinit.insert(name);
+                    }
+                } else {
+                    for (auto& kv : joinedStates) {
+                        auto* sym = lookup(kv.first);
+                        if (sym && sym->isLease) {
+                            sym->state = kv.second;
+                            if (definiteReinit.count(kv.first)) {
+                                sym->aliasOf.clear();
+                                sym->borrowCount = 0;
+                            }
+                        } else if (restoreProjections.count(kv.first)) {
+                            for (int si = (int)branchEntryScopes.size() - 1; si >= 0; --si) {
+                                auto f = branchEntryScopes[si].find(kv.first);
+                                if (f == branchEntryScopes[si].end() || !f->second.isLease) continue;
+                                if (si >= (int)scopes.size()) break;
+                                Sym ns = f->second; ns.state = kv.second;
+                                scopes[si][kv.first] = ns;
+                                leaseContainers.insert(kv.first.substr(0, kv.first.find_first_of(".[")));
+                                break;
+                            }
+                        }
+                    }
+                }
+                branchReturns = thenRet && elseRet;
+                branchTerminates = thenTerm && elseTerm;
                 return;
             }
             case NodeKind::While: {
                 auto* n = static_cast<WhileStmtAST*>(s);
                 checkExpr(n->condition.get());
-                enterScope();
-                checkStmt(n->body.get());
-                // Loop fixpoint: a lease retired on one path is retired on the
-                // next iteration too, so walk the body twice.
-                checkStmt(n->body.get());
-                exitScope();
+                bool savedTerm = branchTerminates, savedRet = branchReturns;
+                // Loop fixpoint over the outer lease states: repeat the body
+                // until the committed states stop changing. A retired lease
+                // must be retired on the next iteration too; stopping after a
+                // fixed two walks missed deeper chains. The bound keeps a
+                // pathological body finite; the checker stays conservative.
+                auto entryScopes = scopes;
+                auto entryThen = thenEffects;
+                auto entryElse = elseEffects;
+                auto entryThenReinit = thenReinit;
+                auto entryElseReinit = elseReinit;
+                auto entryThenInvalidated = thenInvalidated;
+                auto entryElseInvalidated = elseInvalidated;
+                auto before = scopes;
+                auto beforeThen = thenEffects;
+                auto beforeElse = elseEffects;
+                std::vector<std::unordered_map<std::string, Sym>> bodyScopes;
+                for (int iter = 0; iter < 8; iter++) {
+                    branchTerminates = branchReturns = false;
+                    size_t popMark = poppedScopes.size();
+                    enterScope();
+                    checkStmt(n->body.get());
+                    bodyScopes.clear();
+                    for (size_t pi = popMark; pi < poppedScopes.size(); ++pi)
+                        bodyScopes.push_back(poppedScopes[pi]);
+                    for (auto& sc : scopes) bodyScopes.push_back(sc);
+                    exitScope();
+                    bool stable = before.size() == scopes.size() &&
+                                  thenEffects == beforeThen &&
+                                  elseEffects == beforeElse;
+                    if (stable) {
+                        for (size_t si = 0; si < before.size() && stable; si++) {
+                            for (auto& kv : before[si]) {
+                                auto it = scopes[si].find(kv.first);
+                                if (it == scopes[si].end() ||
+                                    it->second.state != kv.second.state) {
+                                    stable = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (stable) break;
+                    before = scopes;
+                    beforeThen = thenEffects;
+                    beforeElse = elseEffects;
+                }
+                // A loop body that runs may erase a pre-loop marker (for
+                // example by assigning a borrow). Keep only markers that
+                // survived the body walk; a zero-trip path is then still
+                // covered, while a body-erased marker cannot be resurrected.
+                {
+                    std::unordered_set<std::string> keepThen, keepElse;
+                    for (auto& name : entryThenReinit)
+                        if (thenReinit.count(name)) keepThen.insert(name);
+                    for (auto& name : entryElseReinit)
+                        if (elseReinit.count(name)) keepElse.insert(name);
+                    thenReinit = std::move(keepThen);
+                    elseReinit = std::move(keepElse);
+                }
+                thenInvalidated = entryThenInvalidated;
+                elseInvalidated = entryElseInvalidated;
+                // Join the zero-iteration path with the post-body path.
+                // The loop may not execute, so a retirement from before the
+                // loop (or a re-initialisation inside it) must be merged,
+                // not overwritten. This is what stops `free(a); while d {
+                // a = alloc() }; read(a)` from accepting d == 0.
+                auto entryStateOf = [&](const std::string& name, bool& found) -> LeaseState {
+                    for (auto it = entryScopes.rbegin(); it != entryScopes.rend(); ++it) {
+                        auto f = it->find(name);
+                        if (f != it->end() && f->second.isLease) {
+                            found = true;
+                            return f->second.state;
+                        }
+                    }
+                    found = false;
+                    return LeaseState::Live;
+                };
+                std::unordered_set<std::string> loopNames;
+                for (auto& sc : entryScopes)
+                    for (auto& kv : sc)
+                        if (kv.second.isLease) loopNames.insert(kv.first);
+                if (inThen) for (auto& kv : entryThen) loopNames.insert(kv.first);
+                if (inElse) for (auto& kv : entryElse) loopNames.insert(kv.first);
+                if (inThen) for (auto& kv : thenEffects) loopNames.insert(kv.first);
+                if (inElse) for (auto& kv : elseEffects) loopNames.insert(kv.first);
+                for (auto& name : loopNames) {
+                    bool foundEntry = false;
+                    LeaseState entryState = LeaseState::Live;
+                    if (inThen) {
+                        auto f = entryThen.find(name);
+                        if (f != entryThen.end()) { entryState = f->second; foundEntry = true; }
+                    } else if (inElse) {
+                        auto f = entryElse.find(name);
+                        if (f != entryElse.end()) { entryState = f->second; foundEntry = true; }
+                    }
+                    if (!foundEntry) entryState = entryStateOf(name, foundEntry);
+                    auto* sym = lookup(name);
+                    if (!sym) {
+                        // An aggregate assignment inside the body erases
+                        // projections from every scope; the body's
+                        // `declareAggregate` only restores them in the
+                        // loop-body scope. Re-create the entry projection in
+                        // its original scope with the zero-iteration state
+                        // merged with a fresh post-body lease.
+                        int si = -1;
+                        for (int i = (int)entryScopes.size() - 1; i >= 0; --i) {
+                            if (entryScopes[i].count(name)) { si = i; break; }
+                        }
+                        if (si < 0 || si >= (int)scopes.size()) continue;
+                        const Sym& es = entryScopes[si].at(name);
+                        if (!es.isLease) continue;
+                        if (!foundEntry) entryState = es.state;
+                        // A projection that vanished without a replacement
+                        // was moved/erased by the body; do not assume a fresh
+                        // lease on that path.
+                        LeaseState bodyState = LeaseState::MaybeDead;
+                        bool foundBody = false;
+                        if (inThen) {
+                            auto f = thenEffects.find(name);
+                            if (f != thenEffects.end()) { bodyState = f->second; foundBody = true; }
+                        } else if (inElse) {
+                            auto f = elseEffects.find(name);
+                            if (f != elseEffects.end()) { bodyState = f->second; foundBody = true; }
+                        }
+                        if (!foundBody) {
+                            for (auto it = bodyScopes.rbegin(); it != bodyScopes.rend(); ++it) {
+                                auto f = it->find(name);
+                                if (f != it->end() && f->second.isLease) {
+                                    bodyState = f->second.state; break;
+                                }
+                            }
+                        }
+                        Sym ns = es;
+                        ns.state = mergeStates(entryState, bodyState);
+                        std::string base = name.substr(0, name.find_first_of(".["));
+                        size_t protectedDepth = ((inThen || inElse) && !outerBranches.empty())
+                            ? outerBranches.back().scopeDepth : 0;
+                        bool local = (!(inThen || inElse)) || si >= (int)protectedDepth;
+                        if (local) {
+                            scopes[si][name] = ns;
+                            leaseContainers.insert(base);
+                        }
+                        if (inThen) thenEffects[name] = ns.state;
+                        else if (inElse) elseEffects[name] = ns.state;
+                        continue;
+                    }
+                    if (!sym->isLease) continue;
+                    if (!foundEntry) entryState = sym->state;
+                    LeaseState bodyState = sym->state;
+                    if (inThen) {
+                        auto f = thenEffects.find(name);
+                        if (f != thenEffects.end()) bodyState = f->second;
+                    } else if (inElse) {
+                        auto f = elseEffects.find(name);
+                        if (f != elseEffects.end()) bodyState = f->second;
+                    }
+                    LeaseState joined = mergeStates(entryState, bodyState);
+                    if (inThen) thenEffects[name] = joined;
+                    else if (inElse) elseEffects[name] = joined;
+                    else sym->state = joined;
+                }
+                branchTerminates = savedTerm;
+                branchReturns = savedRet;
                 return;
             }
             case NodeKind::Return:
                 if (auto* r = static_cast<ReturnStmtAST*>(s)) checkExpr(r->value.get());
+                branchTerminates = branchReturns = true;
                 return;
             case NodeKind::Break:
             case NodeKind::Continue:
+                branchTerminates = true;
                 return;
             default: checkExpr(s); return;
         }
     }
 
 public:
+    explicit AegisChecker(const std::unordered_map<std::string, AegisSummary>* s = nullptr)
+        : summaries(s) {}
+
     bool check(FunctionAST* fn, std::string& errorOut) {
         hadErr = false; errMsg.clear();
         funcName = fn->name;
         scopes.clear();
+        poppedScopes.clear();
+        thenReinit.clear();
+        elseReinit.clear();
+        thenInvalidated.clear();
+        elseInvalidated.clear();
+        maybeBorrowedRoots.clear();
+        weakChecked.clear();
+        leaseContainers.clear();
         inThen = inElse = false;
+        branchTerminates = branchReturns = false;
         enterScope();
-        for (auto& p : fn->params) declare(p.first, false);
+        // A lease is an i64 at the ABI level, so a parameter may be one. Treat
+        // it as a lease: the body is checked as if every caller passes a
+        // lease, and the runtime rejects a non-lease argument. This is what
+        // lets helpers free/move/borrow their parameters and makes the
+        // interprocedural summary agree with the body check.
+        for (auto& p : fn->params) declare(p.first, true, true);
         if (fn->body) {
             if (fn->body->kind == NodeKind::Block) checkBlock(static_cast<BlockStmtAST*>(fn->body.get()));
             else checkStmt(fn->body.get());
@@ -15396,6 +19559,20 @@ class QbeEmitter {
             case NodeKind::Compare: {
                 auto* c = static_cast<CompareExprAST*>(node);
                 std::string l = emitExpr(c->lhs.get()), r = emitExpr(c->rhs.get()), t = newTmp('l');
+                if (c->op == "&" || c->op == "|" || c->op == "^" ||
+                    c->op == "<<" || c->op == ">>") {
+                    // QBE: and/or/xor/shl/sar; shift counts masked to 0..63
+                    // to match the LLVM backend's defined overshift.
+                    const char* bop = c->op == "&" ? "and" : c->op == "|" ? "or" :
+                                      c->op == "^" ? "xor" : c->op == "<<" ? "shl" : "sar";
+                    std::string rr = r;
+                    if (c->op == "<<" || c->op == ">>") {
+                        rr = newTmp('l');
+                        il << "\t" << rr << " =l and " << r << ", 63\n";
+                    }
+                    il << "\t" << t << " =l " << bop << " " << l << ", " << rr << "\n";
+                    return t;
+                }
                 const char* p = c->op == "==" ? "ceql" : c->op == "!=" ? "cnel" :
                                 c->op == "<"  ? "csltl" : c->op == ">"  ? "csgtl" :
                                 c->op == "<=" ? "cslel" : "csgel";
@@ -15633,6 +19810,49 @@ class QbeEmitter {
             il << "\t" << t << " =l call $flint_py_eval_int(l " << arg << ")\n";
             return t;
         }
+        if (call->callee.rfind("flint_byte_is_", 0) == 0) {
+            // Inline-lowered like the LLVM backend (emitBytePredCore):
+            // icmp range chains, never a runtime call (no such symbol).
+            if (call->args.size() != 1) {
+                std::cerr << "QBE: byte predicate needs 1 arg\n";
+                return "0";
+            }
+            std::string a = emitExpr(call->args[0].get());
+            std::string pred = call->callee.substr(14);
+            auto mkRange = [&](int64_t lo, int64_t hi) {
+                std::string g1 = newTmp('l'), g2 = newTmp('l'), t = newTmp('l');
+                il << "\t" << g1 << " =l csgel " << a << ", " << lo << "\n";
+                il << "\t" << g2 << " =l cslel " << a << ", " << hi << "\n";
+                il << "\t" << t << " =l and " << g1 << ", " << g2 << "\n";
+                return t;
+            };
+            auto mkOr = [&](const std::string& x, const std::string& y) {
+                std::string t = newTmp('l');
+                il << "\t" << t << " =l or " << x << ", " << y << "\n";
+                return t;
+            };
+            std::string r;
+            if (pred == "digit") r = mkRange(48, 57);
+            else if (pred == "upper") r = mkRange(65, 90);
+            else if (pred == "lower") r = mkRange(97, 122);
+            else if (pred == "alpha") r = mkOr(mkRange(65, 90), mkRange(97, 122));
+            else if (pred == "alnum")
+                r = mkOr(mkOr(mkRange(48, 57), mkRange(65, 90)), mkRange(97, 122));
+            else if (pred == "hex")
+                r = mkOr(mkOr(mkRange(48, 57), mkRange(65, 70)), mkRange(97, 102));
+            else if (pred == "space") {
+                auto mkEq = [&](int64_t v) {
+                    std::string t = newTmp('l');
+                    il << "\t" << t << " =l ceql " << a << ", " << v << "\n";
+                    return t;
+                };
+                r = mkOr(mkOr(mkEq(32), mkEq(9)), mkOr(mkEq(13), mkEq(10)));
+            } else {
+                std::cerr << "QBE: unknown byte predicate " << pred << "\n";
+                return "0";
+            }
+            return r;
+        }
         std::vector<std::string> args;
         for (auto& a : call->args) args.push_back(emitExpr(a.get()));
         std::string t = newTmp('l');
@@ -15812,12 +20032,21 @@ public:
         checkGlobals();
         for (auto& fn : prog.functions) {
             if (fn->isDeclaration || !fn->body) continue;
+            int savedFileId = fileId;
+            if (fn->fileId >= 0) fileId = fn->fileId;
             checkFunction(fn.get());
+            fileId = savedFileId;
         }
         return !hadError;
     }
 
     int errorCount() const { return errors; }
+
+    // SAFE-1/19: the typed facts the checker already computes, exposed to
+    // the HIR/MIR builder. The map is keyed by AST node identity.
+    const std::unordered_map<const ExprAST*, Type>& expressionTypes() const {
+        return expressionTypes_;
+    }
 
 private:
     // A checked expression type. `known` is the whole safety valve: an
@@ -15850,6 +20079,7 @@ private:
     std::unordered_map<std::string, const ExternFn*> externFns;
     std::unordered_map<std::string, const StructDef*> structs;
     std::unordered_map<std::string, const EnumDef*> enums;
+    std::unordered_map<const ExprAST*, Type> expressionTypes_;
 
     static CType mkKnown(const Type& t) {
         CType c;
@@ -15893,6 +20123,13 @@ private:
         // checker must not.
         if ((a.kind == TypeKind::Bytes) != (b.kind == TypeKind::Bytes))
             return false;
+        // M7: [T] vs [U] must agree on the element type (the LLVM shapes
+        // are identical {ptr, i64} slices, so the LLVM comparison below
+        // cannot see this mismatch).
+        if (a.kind == TypeKind::Array && b.kind == TypeKind::Array) {
+            if (a.elemType && b.elemType) return compatible(*a.elemType, *b.elemType);
+            return true;
+        }
         llvm::Type* la = llvmType(a, *cg.ctx, cg.mod.get());
         llvm::Type* lb = llvmType(b, *cg.ctx, cg.mod.get());
         if (!la || !lb) return a == b;
@@ -16077,7 +20314,7 @@ private:
     CType checkReturn(ReturnStmtAST* r) {
         CType v = r->value ? typeOf(r->value.get()) : mkUnknown();
         if (r->value && currentFn && currentRetAnnotated &&
-            currentRet.kind != TypeKind::Void && v.known &&
+            v.known &&
             v.t.kind != TypeKind::Void && !compatible(currentRet, v.t)) {
             typeError("E0291",
                 "cannot return a value of type " + typeName(v.t) + " from '" +
@@ -16092,6 +20329,12 @@ private:
     // ---- expressions ----------------------------------------------------
 
     CType typeOf(ExprAST* e) {
+        CType r = typeOfImpl(e);
+        if (r.known) expressionTypes_[e] = r.t;
+        return r;
+    }
+
+    CType typeOfImpl(ExprAST* e) {
         if (!e) return mkUnknown();
         switch (e->kind) {
             case NodeKind::Number: {
@@ -16135,7 +20378,36 @@ private:
             }
             case NodeKind::Array: {
                 auto* a = static_cast<ArrayExprAST*>(e);
-                for (auto& el : a->elements) typeOf(el.get());
+                bool haveFirst = false;
+                Type first;
+                Type resultElem;
+                bool haveResultElem = a->hasElemType;
+                if (a->hasElemType) resultElem = a->elemType;
+                for (size_t ei = 0; ei < a->elements.size(); ei++) {
+                    CType t = typeOf(a->elements[ei].get());
+                    bool isSpread = ei < a->spreadFlags.size() && a->spreadFlags[ei];
+                    if (isSpread && t.known && t.t.kind == TypeKind::Array && t.t.elemType) {
+                        // Spreads copy storage verbatim: the element type
+                        // must match exactly (no widening).
+                        if (!haveResultElem) {
+                            resultElem = *t.t.elemType;
+                            haveResultElem = true;
+                        } else if (*t.t.elemType != resultElem) {
+                            typeError("E0010", "array elements must all have the same type (element " +
+                                        std::to_string(ei + 1) + " is " + typeName(*t.t.elemType) +
+                                        ", expected " + typeName(resultElem) + ")",
+                                        a->elements[ei].get(), e);
+                        }
+                    }
+                    if (!haveFirst && t.known) { first = t.t; haveFirst = true; }
+                }
+                if (a->hasElemType) return mkKnown(Type::array(a->elemType));
+                if (haveResultElem) return mkKnown(Type::array(resultElem));
+                if (haveFirst &&
+                    (first.kind == TypeKind::I64 || first.kind == TypeKind::F64 ||
+                     first.kind == TypeKind::Str || first.kind == TypeKind::Bool ||
+                     first.kind == TypeKind::Ptr))
+                    return mkKnown(Type::array(first));
                 return mkKnown(Type::array(Type::i64()));
             }
             case NodeKind::MapLiteral: {
@@ -16161,7 +20433,17 @@ private:
                 auto* c = static_cast<CompareExprAST*>(e);
                 CType l = typeOf(c->lhs.get());
                 CType r = typeOf(c->rhs.get());
-                if (l.known && r.known && l.t.kind != TypeKind::Void &&
+                bool bw = (c->op == "&" || c->op == "|" || c->op == "^" ||
+                           c->op == "<<" || c->op == ">>");
+                if (bw && l.known && r.known &&
+                    (!isIntLike(l.t) || !isIntLike(r.t))) {
+                    typeError("E0295",
+                        "bitwise operator '" + c->op + "' needs integer operands, got " +
+                            typeName(l.t) + " and " + typeName(r.t),
+                        e, nullptr,
+                        "convert the operand with `as i64` first");
+                }
+                if (!bw && l.known && r.known && l.t.kind != TypeKind::Void &&
                     r.t.kind != TypeKind::Void) {
                     bool lf = (l.t.kind == TypeKind::F64);
                     bool rf = (r.t.kind == TypeKind::F64);
@@ -16187,10 +20469,15 @@ private:
                 CType base = typeOf(ix->base.get());
                 typeOf(ix->index.get());
                 if (base.known) {
-                    // Array, bytes, str and map all yield an i64 at the
-                    // language level (a byte read is zero-extended).
-                    if (base.t.kind == TypeKind::Array ||
-                        base.t.kind == TypeKind::Bytes ||
+                    // Arrays yield their element type (M7); bytes, str and
+                    // map reads yield i64 (a byte read is zero-extended).
+                    if (base.t.kind == TypeKind::VecF) return mkKnown(Type::f64());
+                    if (base.t.kind == TypeKind::VecP) return mkKnown(Type::ptr_());
+                    if (base.t.kind == TypeKind::Array) {
+                        if (base.t.elemType) return mkKnown(*base.t.elemType);
+                        return mkKnown(Type::i64());
+                    }
+                    if (base.t.kind == TypeKind::Bytes ||
                         base.t.kind == TypeKind::Str ||
                         base.t.kind == TypeKind::Map) return mkKnown(Type::i64());
                 }
@@ -16380,13 +20667,31 @@ private:
         argv.reserve(call->args.size());
         for (auto& a : call->args) argv.push_back(typeOf(a.get()));
 
+        if (!userFns.count(call->callee)) {
+            if (auto* canon = flintBuiltinCanonical(call->callee))
+                call->callee = *canon;
+        }
         const std::string& name = call->callee;
         // The printer accepts every value type; the array/thread builtins
         // are lowered by hand, so their registered LLVM signature is not
         // the call's source-level contract. Do not invent checks for them.
         if (name == "print" || name == "println") return mkKnown(Type::void_());
         if (name == "len") return mkKnown(Type::i64());
-        if (name == "flint_array_get") return mkKnown(Type::i64());
+        // Inline-lowered range classify/parse (registry says the same;
+        // stated here so the checker never drifts from the lowering).
+        if (name == "flint_str_classify_range" || name == "flint_str_parse_i64_range")
+            return mkKnown(Type::i64());
+        if (name == "flint_str_parse_f64_range") return mkKnown(Type::f64());
+        // M7 handle kinds (registry says opaque ptr; the source-level
+        // contract is the element-typed handle, like the parser sees).
+        if (name == "flint_vecf_new") return mkKnown(Type::vecf());
+        if (name == "flint_vecp_new") return mkKnown(Type::vecp());
+        if (name == "flint_array_get") {
+            // M7: typed arrays read back their element type.
+            if (!argv.empty() && argv[0].known && argv[0].t.kind == TypeKind::Array && argv[0].t.elemType)
+                return mkKnown(*argv[0].t.elemType);
+            return mkKnown(Type::i64());
+        }
         if (name == "flint_array_set" || name == "flint_array_data" ||
             name == "flint_array_get_ptr" || name == "flint_array_set_ptr" ||
             name == "flint_thread_spawn")
@@ -16458,6 +20763,1055 @@ private:
     }
 };
 
+// ============================================================================
+// SAFE-1 / SAFE-19 — typed HIR and MIR dumps
+//
+// These are deliberately side-artifact first: `--emit-hir` and `--emit-mir`
+// consume the SAME typed facts the checker already proved, without changing
+// the codegen path. The next step is to make codegen consume these nodes
+// instead of re-inferring types from the AST.
+// ============================================================================
+
+static std::string irTypeName(const Type& t) {
+    switch (t.kind) {
+        case TypeKind::I64: return "i64";
+        case TypeKind::F64: return "f64";
+        case TypeKind::Str: return "str";
+        case TypeKind::Bool: return "bool";
+        case TypeKind::Void: return "void";
+        case TypeKind::Ptr: return "ptr";
+        case TypeKind::Array:
+            return "[" + (t.elemType ? irTypeName(*t.elemType) : std::string("?")) + "]";
+        case TypeKind::Ref:
+            return "&" + (t.elemType ? irTypeName(*t.elemType) : std::string("?"));
+        case TypeKind::Struct: return "struct:" + t.structName;
+        case TypeKind::Enum: return "enum:" + t.structName;
+        case TypeKind::TypeParam: return "typeparam:" + t.structName;
+        case TypeKind::Map: return "map";
+        case TypeKind::Bytes: return "bytes";
+        case TypeKind::Func: {
+            std::string s = "fn(";
+            for (size_t i = 0; i < t.funcParams.size(); i++) {
+                if (i) s += ", ";
+                s += irTypeName(t.funcParams[i]);
+            }
+            s += ") -> ";
+            s += t.funcRet ? irTypeName(*t.funcRet) : "?";
+            return s;
+        }
+        default: return "?";
+    }
+}
+
+static const char* irKindName(NodeKind k) {
+    switch (k) {
+        case NodeKind::Number: return "number";
+        case NodeKind::String: return "string";
+        case NodeKind::Variable: return "variable";
+        case NodeKind::Assign: return "assign";
+        case NodeKind::Binary: return "binary";
+        case NodeKind::Compare: return "compare";
+        case NodeKind::Call: return "call";
+        case NodeKind::VarDecl: return "vardecl";
+        case NodeKind::Return: return "return";
+        case NodeKind::If: return "if";
+        case NodeKind::While: return "while";
+        case NodeKind::Break: return "break";
+        case NodeKind::Continue: return "continue";
+        case NodeKind::Block: return "block";
+        case NodeKind::PyBlock: return "pyblock";
+        case NodeKind::Array: return "array";
+        case NodeKind::Index: return "index";
+        case NodeKind::Slice: return "slice";
+        case NodeKind::Ref: return "ref";
+        case NodeKind::Deref: return "deref";
+        case NodeKind::StructLiteral: return "structliteral";
+        case NodeKind::EnumConstruct: return "enumconstruct";
+        case NodeKind::Match: return "match";
+        case NodeKind::FieldAccess: return "field";
+        case NodeKind::Function: return "function";
+        case NodeKind::Lambda: return "lambda";
+        case NodeKind::Unwrap: return "unwrap";
+        case NodeKind::Destructure: return "destructure";
+        case NodeKind::MapLiteral: return "mapliteral";
+        case NodeKind::Cast: return "cast";
+        case NodeKind::Tensor: return "tensor";
+    }
+    return "unknown";
+}
+
+class HirBuilder {
+public:
+    HirBuilder(ProgramAST& prog,
+               const std::unordered_map<const ExprAST*, Type>& types)
+        : prog_(prog), types_(types) {}
+
+    std::unique_ptr<HirNode> build() {
+        auto root = node("hir");
+        for (auto& ex : prog_.externs) {
+            std::string sig = ex.name + "(";
+            for (size_t i = 0; i < ex.paramTypes.size(); i++) {
+                if (i) sig += ", ";
+                sig += irTypeName(ex.paramTypes[i]);
+            }
+            sig += ") -> " + irTypeName(ex.returnType);
+            root->kids.push_back(node("extern", sig));
+        }
+        for (auto& g : prog_.globals) root->kids.push_back(expr(g.get()));
+        for (auto& f : prog_.functions) root->kids.push_back(expr(f.get()));
+        for (auto& s : prog_.topStmts) root->kids.push_back(expr(s.get()));
+        return root;
+    }
+
+private:
+    ProgramAST& prog_;
+    const std::unordered_map<const ExprAST*, Type>& types_;
+
+    std::unique_ptr<HirNode> node(const std::string& op,
+                                  const std::string& text = "") {
+        auto n = std::make_unique<HirNode>();
+        n->op = op;
+        n->text = text;
+        return n;
+    }
+
+    std::unique_ptr<HirNode> typed(const std::string& op,
+                                   const std::string& text, ExprAST* e) {
+        auto n = node(op, text);
+        n->origin = e;
+        auto it = types_.find(e);
+        if (it != types_.end()) {
+            n->typed = true;
+            n->type = it->second;
+        }
+        return n;
+    }
+
+    std::string paramsText(const std::vector<std::pair<std::string, Type>>& ps) {
+        std::string s;
+        for (size_t i = 0; i < ps.size(); i++) {
+            if (i) s += ", ";
+            s += ps[i].first + ": " + irTypeName(ps[i].second);
+        }
+        return s;
+    }
+
+    std::unique_ptr<HirNode> expr(ExprAST* e) {
+        if (!e) return node("none");
+        switch (e->kind) {
+            case NodeKind::Number: {
+                auto* n = static_cast<NumberExprAST*>(e);
+                std::string v;
+                if (n->isInt) v = std::to_string(n->intValue);
+                else {
+                    std::ostringstream os;
+                    os << n->value;
+                    v = os.str();
+                }
+                auto h = typed("num", v, e);
+                h->isFloat = n->isFloat;
+                h->isInt = n->isInt;
+                h->intValue = n->intValue;
+                h->floatValue = n->value;
+                return h;
+            }
+            case NodeKind::String: {
+                auto* n = static_cast<StringExprAST*>(e);
+                auto h = typed("str", "\"" + stage1Escape(n->value) + "\"", e);
+                h->stringValue = n->value;
+                return h;
+            }
+            case NodeKind::Variable: {
+                auto* n = static_cast<VariableExprAST*>(e);
+                return typed("var", n->name, e);
+            }
+            case NodeKind::Assign: {
+                auto* n = static_cast<AssignExprAST*>(e);
+                auto h = typed("store", n->varName, e);
+                h->kids.push_back(expr(n->rhs.get()));
+                return h;
+            }
+            case NodeKind::Binary: {
+                auto* n = static_cast<BinaryExprAST*>(e);
+                auto h = typed("binary", std::string(1, n->op), e);
+                h->kids.push_back(expr(n->lhs.get()));
+                h->kids.push_back(expr(n->rhs.get()));
+                return h;
+            }
+            case NodeKind::Compare: {
+                auto* n = static_cast<CompareExprAST*>(e);
+                auto h = typed("compare", n->op, e);
+                h->kids.push_back(expr(n->lhs.get()));
+                h->kids.push_back(expr(n->rhs.get()));
+                return h;
+            }
+            case NodeKind::Call: {
+                auto* n = static_cast<CallExprAST*>(e);
+                std::string sig = n->callee;
+                if (!n->typeArgs.empty()) {
+                    sig += "<";
+                    for (size_t i = 0; i < n->typeArgs.size(); i++) {
+                        if (i) sig += ", ";
+                        sig += irTypeName(n->typeArgs[i]);
+                    }
+                    sig += ">";
+                }
+                auto h = typed("call", sig, e);
+                h->callee = n->callee;
+                h->typeArgs = n->typeArgs;
+                for (auto& a : n->args) {
+                    // Named argument `param = value` is a BinaryExprAST('=')
+                    // with a Variable LHS. Carry the VALUE as the kid (the
+                    // name is positional metadata resolved at the call site),
+                    // so codegen can emit the argument from HIR.
+                    if (a && a->kind == NodeKind::Binary) {
+                        auto* b = static_cast<BinaryExprAST*>(a.get());
+                        if (b->op == '=' && b->lhs && b->lhs->kind == NodeKind::Variable && b->rhs) {
+                            h->kids.push_back(expr(b->rhs.get()));
+                            continue;
+                        }
+                    }
+                    h->kids.push_back(expr(a.get()));
+                }
+                return h;
+            }
+            case NodeKind::VarDecl: {
+                auto* n = static_cast<VarDeclAST*>(e);
+                auto h = typed("let", n->varName, e);
+                h->typed = true;
+                h->type = n->varType;
+                h->isMutable = n->isMutable;
+                if (n->init) h->kids.push_back(expr(n->init.get()));
+                return h;
+            }
+            case NodeKind::Return: {
+                auto* n = static_cast<ReturnStmtAST*>(e);
+                auto h = typed("ret", "", e);
+                if (n->value) h->kids.push_back(expr(n->value.get()));
+                return h;
+            }
+            case NodeKind::If: {
+                auto* n = static_cast<IfStmtAST*>(e);
+                auto h = typed("if", "", e);
+                h->kids.push_back(expr(n->condition.get()));
+                h->kids.push_back(expr(n->thenBlock.get()));
+                if (n->elseBlock) h->kids.push_back(expr(n->elseBlock.get()));
+                return h;
+            }
+            case NodeKind::While: {
+                auto* n = static_cast<WhileStmtAST*>(e);
+                auto h = typed("while", "", e);
+                h->kids.push_back(expr(n->condition.get()));
+                h->kids.push_back(expr(n->body.get()));
+                return h;
+            }
+            case NodeKind::Break: return typed("break", "", e);
+            case NodeKind::Continue: return typed("continue", "", e);
+            case NodeKind::Block: {
+                auto* n = static_cast<BlockStmtAST*>(e);
+                auto h = typed("block", "", e);
+                for (auto& st : n->stmts) h->kids.push_back(expr(st.get()));
+                return h;
+            }
+            case NodeKind::PyBlock: {
+                auto* n = static_cast<PyBlockStmtAST*>(e);
+                return typed("pyblock", std::to_string(n->codeStrings.size()) + " lines", e);
+            }
+            case NodeKind::Array: {
+                auto* n = static_cast<ArrayExprAST*>(e);
+                auto h = typed("array", "", e);
+                h->spreadFlags = n->spreadFlags;
+                for (size_t i = 0; i < n->elements.size(); i++) {
+                    auto k = expr(n->elements[i].get());
+                    if (i < n->spreadFlags.size() && n->spreadFlags[i])
+                        k->label = "spread";
+                    h->kids.push_back(std::move(k));
+                }
+                return h;
+            }
+            case NodeKind::Index: {
+                auto* n = static_cast<IndexExprAST*>(e);
+                auto h = typed("index", n->unchecked ? "unchecked" : "", e);
+                h->unchecked = n->unchecked;
+                h->kids.push_back(expr(n->base.get()));
+                h->kids.push_back(expr(n->index.get()));
+                return h;
+            }
+            case NodeKind::Slice: {
+                auto* n = static_cast<SliceExprAST*>(e);
+                auto h = typed("slice", "", e);
+                h->sliceHasStart = n->start != nullptr;
+                h->sliceHasEnd = n->end != nullptr;
+                h->kids.push_back(expr(n->arr.get()));
+                if (n->start) h->kids.push_back(expr(n->start.get()));
+                if (n->end) h->kids.push_back(expr(n->end.get()));
+                return h;
+            }
+            case NodeKind::Ref: {
+                auto* n = static_cast<RefExprAST*>(e);
+                auto h = typed("ref", n->isMutable ? "mut" : "shared", e);
+                h->kids.push_back(expr(n->target.get()));
+                return h;
+            }
+            case NodeKind::Deref: {
+                auto* n = static_cast<DerefExprAST*>(e);
+                auto h = typed("deref", "", e);
+                h->kids.push_back(expr(n->target.get()));
+                return h;
+            }
+            case NodeKind::StructLiteral: {
+                auto* n = static_cast<StructLiteralAST*>(e);
+                auto h = typed("struct", n->structName, e);
+                h->structName = n->structName;
+                for (auto& f : n->fields) {
+                    h->structFieldNames.push_back(f.first);
+                    auto k = expr(f.second.get());
+                    k->label = f.first + " =";
+                    h->kids.push_back(std::move(k));
+                }
+                return h;
+            }
+            case NodeKind::EnumConstruct: {
+                auto* n = static_cast<EnumConstructAST*>(e);
+                auto h = typed("enum", n->enumName + "::" + n->variantName, e);
+                h->enumName = n->enumName;
+                h->variantName = n->variantName;
+                for (auto& a : n->args) h->kids.push_back(expr(a.get()));
+                return h;
+            }
+            case NodeKind::Match: {
+                auto* n = static_cast<MatchExprAST*>(e);
+                auto h = typed("match", "", e);
+                h->kids.push_back(expr(n->scrutinee.get()));
+                for (auto& arm : n->arms) {
+                    std::string label = arm.enumName + "::" + arm.variantName;
+                    if (!arm.bindNames.empty()) {
+                        label += "(";
+                        for (size_t i = 0; i < arm.bindNames.size(); i++) {
+                            if (i) label += ", ";
+                            label += arm.bindNames[i];
+                        }
+                        label += ")";
+                    }
+                    auto a = node("arm", label);
+                    a->enumName = arm.enumName;
+                    a->variantName = arm.variantName;
+                    a->bindNames = arm.bindNames;
+                    a->kids.push_back(expr(arm.body.get()));
+                    h->kids.push_back(std::move(a));
+                }
+                return h;
+            }
+            case NodeKind::FieldAccess: {
+                auto* n = static_cast<FieldAccessAST*>(e);
+                auto h = typed("field", n->fieldName, e);
+                h->fieldName = n->fieldName;
+                h->kids.push_back(expr(n->base.get()));
+                return h;
+            }
+            case NodeKind::Function: {
+                auto* n = static_cast<FunctionAST*>(e);
+                auto h = node("func", n->name + "(" + paramsText(n->params) + ") -> " +
+                                      irTypeName(n->returnType));
+                h->origin = n;
+                for (auto& p : n->params) {
+                    auto pn = node("param", p.first);
+                    pn->typed = true;
+                    pn->type = p.second;
+                    h->kids.push_back(std::move(pn));
+                }
+                if (n->body) h->kids.push_back(expr(n->body.get()));
+                return h;
+            }
+            case NodeKind::Lambda: {
+                auto* n = static_cast<LambdaExprAST*>(e);
+                auto h = typed("lambda", "(" + paramsText(n->params) + ") -> " +
+                                      irTypeName(n->retType), e);
+                h->lambdaParams = n->params;
+                h->lambdaCaptures = n->captures;
+                if (n->body) h->kids.push_back(expr(n->body.get()));
+                return h;
+            }
+            case NodeKind::Unwrap: {
+                auto* n = static_cast<UnwrapExprAST*>(e);
+                auto h = typed("unwrap", "", e);
+                h->kids.push_back(expr(n->inner.get()));
+                return h;
+            }
+            case NodeKind::Destructure: {
+                auto* n = static_cast<DestructureAST*>(e);
+                std::string names = n->isStruct ? "{" : "[";
+                for (size_t i = 0; i < n->names.size(); i++) {
+                    if (i) names += ", ";
+                    names += n->names[i];
+                }
+                names += n->isStruct ? "}" : "]";
+                auto h = typed("destructure", names, e);
+                h->names = n->names;
+                h->isStructPattern = n->isStruct;
+                h->isMutable = n->isMutable;
+                h->kids.push_back(expr(n->init.get()));
+                return h;
+            }
+            case NodeKind::MapLiteral: {
+                auto* n = static_cast<MapLiteralAST*>(e);
+                auto h = typed("map", "", e);
+                h->mapKeys = n->keys;
+                for (auto& v : n->values) h->kids.push_back(expr(v.get()));
+                return h;
+            }
+            case NodeKind::Cast: {
+                auto* n = static_cast<CastExprAST*>(e);
+                auto h = typed("cast", irTypeName(n->target), e);
+                h->castTarget = n->target;
+                h->kids.push_back(expr(n->expr.get()));
+                return h;
+            }
+            case NodeKind::Tensor: {
+                auto* n = static_cast<TensorLiteralAST*>(e);
+                auto h = typed("tensor", std::to_string(n->rows) + "x" +
+                                      std::to_string(n->cols), e);
+                h->rank = n->rank;
+                h->rows = n->rows;
+                h->cols = n->cols;
+                h->tensorValues = n->values;
+                return h;
+            }
+        }
+        return typed(irKindName(e->kind), "", e);
+    }
+};
+
+static void printHirNode(const HirNode& n, int indent, std::ostream& os) {
+    os << std::string(indent * 2, ' ') << n.op;
+    if (!n.label.empty()) os << " " << n.label;
+    if (!n.text.empty()) os << " " << n.text;
+    if (n.typed) os << " : " << irTypeName(n.type);
+    os << "\n";
+    for (auto& k : n.kids) printHirNode(*k, indent + 1, os);
+}
+
+struct MirValue {
+    std::string ref;
+    Type type;
+    bool typed = false;
+};
+
+struct MirInst {
+    std::string op;
+    std::string dest;   // SSA-ish temporary written by a value instruction
+    std::string place;  // local written by let/store (SAFE-19 place model)
+    std::string text;
+    std::vector<std::string> args;
+    Type type;
+    bool typed = false;
+};
+
+struct MirTerm {
+    std::string op;
+    std::string text;
+    std::vector<std::string> args;
+    std::vector<std::string> succ;
+};
+
+struct MirBlock {
+    std::string label;
+    std::vector<MirInst> insts;
+    MirTerm term;
+};
+
+struct MirFunction {
+    std::string name;
+    std::vector<std::pair<std::string, Type>> params;
+    Type ret;
+    bool retTyped = false;
+    std::vector<MirBlock> blocks;
+};
+
+struct MirModule {
+    std::vector<MirFunction> funcs;
+    // Function and global names are values too: `let g = inc` and a global
+    // `s` are legitimate `%name` operands even though no local `let` defines
+    // them. The verifier resolves them against this module table.
+    std::unordered_set<std::string> symbols;
+};
+
+class MirBuilder {
+public:
+    MirBuilder(ProgramAST& prog,
+               const std::unordered_map<const ExprAST*, Type>& types)
+        : prog_(prog), types_(types) {}
+
+    MirModule build() {
+        for (auto& f : prog_.functions) module_.symbols.insert(f->name);
+        for (auto& ex : prog_.externs) module_.symbols.insert(ex.name);
+        for (auto& g : prog_.globals) module_.symbols.insert(g->varName);
+        for (auto& f : prog_.functions) addFunction(f.get());
+        for (auto& g : prog_.globals) {
+            if (g && g->init) {
+                // Globals are evaluated in an initializer function in codegen;
+                // MIR keeps them visible as a module-level pseudo function.
+                addPseudoFunction("global." + g->varName, g->init.get());
+            }
+        }
+        return std::move(module_);
+    }
+
+private:
+    ProgramAST& prog_;
+    const std::unordered_map<const ExprAST*, Type>& types_;
+    MirModule module_;
+    std::vector<MirBlock> blocks_;
+    int nextBlock_ = 0;
+    int nextTemp_ = 0;
+    // {break target, continue target}
+    std::vector<std::pair<std::string, std::string>> loops_;
+
+    std::string tmp() { return "%t" + std::to_string(nextTemp_++); }
+
+    std::string newBlock(const std::string& prefix = "bb") {
+        std::string l = prefix + std::to_string(nextBlock_++);
+        blocks_.push_back(MirBlock{l, {}, {}});
+        return l;
+    }
+
+    int blockIndex(const std::string& l) {
+        for (size_t i = 0; i < blocks_.size(); i++)
+            if (blocks_[i].label == l) return (int)i;
+        return -1;
+    }
+
+    bool terminated(const std::string& l) {
+        int i = blockIndex(l);
+        return i >= 0 && !blocks_[i].term.op.empty();
+    }
+
+    void emit(const std::string& l, MirInst in) {
+        int i = blockIndex(l);
+        if (i >= 0) blocks_[i].insts.push_back(std::move(in));
+    }
+
+    void setTerm(const std::string& l, const std::string& op,
+                 const std::string& text, std::vector<std::string> args,
+                 std::vector<std::string> succ) {
+        int i = blockIndex(l);
+        if (i < 0) return;
+        blocks_[i].term.op = op;
+        blocks_[i].term.text = text;
+        blocks_[i].term.args = std::move(args);
+        blocks_[i].term.succ = std::move(succ);
+    }
+
+    MirValue castValue(ExprAST* e) {
+        MirValue v;
+        auto it = types_.find(e);
+        if (it != types_.end()) {
+            v.typed = true;
+            v.type = it->second;
+        }
+        return v;
+    }
+
+    MirValue valueInst(const std::string& op, const std::string& text,
+                       std::vector<std::string> args, ExprAST* e) {
+        MirValue v = castValue(e);
+        v.ref = tmp();
+        MirInst in;
+        in.op = op;
+        in.dest = v.ref;
+        in.text = text;
+        in.args = std::move(args);
+        in.type = v.type;
+        in.typed = v.typed;
+        emit(current_, std::move(in));
+        return v;
+    }
+
+    MirValue expr(ExprAST* e, const std::string& cur) {
+        current_ = cur;
+        if (!e) return MirValue{"0", Type::i64(), true};
+        switch (e->kind) {
+            case NodeKind::Number: {
+                auto* n = static_cast<NumberExprAST*>(e);
+                std::string v;
+                if (n->isInt) v = std::to_string(n->intValue);
+                else {
+                    std::ostringstream os;
+                    os << n->value;
+                    v = os.str();
+                }
+                return valueInst("const", v, {}, e);
+            }
+            case NodeKind::String: {
+                auto* n = static_cast<StringExprAST*>(e);
+                return valueInst("const.str", stage1Escape(n->value), {}, e);
+            }
+            case NodeKind::Variable: {
+                auto* n = static_cast<VariableExprAST*>(e);
+                MirValue v = castValue(e);
+                v.ref = "%" + n->name;
+                return v;
+            }
+            case NodeKind::Assign: {
+                auto* n = static_cast<AssignExprAST*>(e);
+                MirValue rhs = expr(n->rhs.get(), cur);
+                MirValue v = castValue(e);
+                MirInst in;
+                in.op = "store";
+                in.place = "%" + n->varName;
+                in.args = {rhs.ref};
+                in.type = v.type;
+                in.typed = v.typed;
+                emit(cur, std::move(in));
+                v.ref = rhs.ref;
+                return v;
+            }
+            case NodeKind::Binary: {
+                auto* n = static_cast<BinaryExprAST*>(e);
+                MirValue l = expr(n->lhs.get(), cur);
+                MirValue r = expr(n->rhs.get(), cur);
+                return valueInst("bin", std::string(1, n->op), {l.ref, r.ref}, e);
+            }
+            case NodeKind::Compare: {
+                auto* n = static_cast<CompareExprAST*>(e);
+                MirValue l = expr(n->lhs.get(), cur);
+                MirValue r = expr(n->rhs.get(), cur);
+                return valueInst("cmp", n->op, {l.ref, r.ref}, e);
+            }
+            case NodeKind::Call: {
+                auto* n = static_cast<CallExprAST*>(e);
+                std::vector<std::string> args;
+                for (auto& a : n->args) args.push_back(expr(a.get(), cur).ref);
+                return valueInst("call", n->callee, std::move(args), e);
+            }
+            case NodeKind::VarDecl: {
+                auto* n = static_cast<VarDeclAST*>(e);
+                MirValue init = n->init ? expr(n->init.get(), cur) : MirValue{"0", n->varType, true};
+                MirValue v = castValue(e);
+                v.ref = init.ref;
+                v.typed = true;
+                v.type = n->varType;
+                MirInst in;
+                in.op = "let";
+                in.place = "%" + n->varName;
+                in.args = {init.ref};
+                in.type = n->varType;
+                in.typed = true;
+                emit(cur, std::move(in));
+                return v;
+            }
+            case NodeKind::Index: {
+                auto* n = static_cast<IndexExprAST*>(e);
+                MirValue b = expr(n->base.get(), cur);
+                MirValue i = expr(n->index.get(), cur);
+                return valueInst("index", n->unchecked ? "unchecked" : "", {b.ref, i.ref}, e);
+            }
+            case NodeKind::Slice: {
+                auto* n = static_cast<SliceExprAST*>(e);
+                MirValue a = expr(n->arr.get(), cur);
+                MirValue s = n->start ? expr(n->start.get(), cur) : MirValue{"0", Type::i64(), true};
+                MirValue t = n->end ? expr(n->end.get(), cur) : MirValue{"-1", Type::i64(), true};
+                return valueInst("slice", "", {a.ref, s.ref, t.ref}, e);
+            }
+            case NodeKind::Ref: {
+                auto* n = static_cast<RefExprAST*>(e);
+                MirValue t = expr(n->target.get(), cur);
+                return valueInst("ref", n->isMutable ? "mut" : "shared", {t.ref}, e);
+            }
+            case NodeKind::Deref: {
+                auto* n = static_cast<DerefExprAST*>(e);
+                MirValue t = expr(n->target.get(), cur);
+                return valueInst("deref", "", {t.ref}, e);
+            }
+            case NodeKind::StructLiteral: {
+                auto* n = static_cast<StructLiteralAST*>(e);
+                std::vector<std::string> args;
+                for (auto& f : n->fields) args.push_back(expr(f.second.get(), cur).ref);
+                return valueInst("struct.new", n->structName, std::move(args), e);
+            }
+            case NodeKind::EnumConstruct: {
+                auto* n = static_cast<EnumConstructAST*>(e);
+                std::vector<std::string> args;
+                for (auto& a : n->args) args.push_back(expr(a.get(), cur).ref);
+                return valueInst("enum.new", n->enumName + "::" + n->variantName,
+                                 std::move(args), e);
+            }
+            case NodeKind::FieldAccess: {
+                auto* n = static_cast<FieldAccessAST*>(e);
+                MirValue b = expr(n->base.get(), cur);
+                return valueInst("field", n->fieldName, {b.ref}, e);
+            }
+            case NodeKind::Array: {
+                auto* n = static_cast<ArrayExprAST*>(e);
+                std::vector<std::string> args;
+                for (auto& a : n->elements) args.push_back(expr(a.get(), cur).ref);
+                return valueInst("array.new", "", std::move(args), e);
+            }
+            case NodeKind::MapLiteral: {
+                auto* n = static_cast<MapLiteralAST*>(e);
+                std::vector<std::string> args;
+                for (auto& v : n->values) args.push_back(expr(v.get(), cur).ref);
+                return valueInst("map.new", "", std::move(args), e);
+            }
+            case NodeKind::Cast: {
+                auto* n = static_cast<CastExprAST*>(e);
+                MirValue v = expr(n->expr.get(), cur);
+                return valueInst("cast", irTypeName(n->target), {v.ref}, e);
+            }
+            case NodeKind::Unwrap: {
+                auto* n = static_cast<UnwrapExprAST*>(e);
+                MirValue v = expr(n->inner.get(), cur);
+                return valueInst("unwrap", "", {v.ref}, e);
+            }
+            case NodeKind::Destructure: {
+                auto* n = static_cast<DestructureAST*>(e);
+                MirValue v = expr(n->init.get(), cur);
+                std::vector<std::string> args = {v.ref};
+                for (auto& name : n->names) args.push_back("%" + name);
+                return valueInst("destructure", n->isStruct ? "struct" : "array",
+                                 std::move(args), e);
+            }
+            case NodeKind::Lambda: {
+                return valueInst("lambda", "", {}, e);
+            }
+            case NodeKind::Tensor: {
+                auto* n = static_cast<TensorLiteralAST*>(e);
+                return valueInst("tensor", std::to_string(n->rows) + "x" +
+                                               std::to_string(n->cols), {}, e);
+            }
+            case NodeKind::Match: {
+                auto* n = static_cast<MatchExprAST*>(e);
+                MirValue s = expr(n->scrutinee.get(), cur);
+                std::vector<std::string> armVals;
+                for (auto& arm : n->arms) {
+                    for (auto& bind : arm.bindNames) {
+                        MirInst in;
+                        in.op = "bind";
+                        in.place = "%" + bind;
+                        in.text = arm.enumName + "::" + arm.variantName;
+                        in.args = {s.ref};
+                        emit(cur, std::move(in));
+                    }
+                    MirValue av = expr(arm.body.get(), cur);
+                    armVals.push_back(av.ref);
+                    MirInst in;
+                    in.op = "arm";
+                    in.text = arm.enumName + "::" + arm.variantName;
+                    in.args = {s.ref, av.ref};
+                    emit(cur, std::move(in));
+                }
+                return valueInst("match", "", {s.ref}, e);
+            }
+            case NodeKind::Function: {
+                auto* n = static_cast<FunctionAST*>(e);
+                return valueInst("func.value", n->name, {}, e);
+            }
+            default:
+                return valueInst(std::string("expr.") + irKindName(e->kind), "", {}, e);
+        }
+    }
+
+    std::string current_;
+
+    std::string stmt(ExprAST* e, const std::string& cur) {
+        if (!e) return cur;
+        switch (e->kind) {
+            case NodeKind::Block: {
+                auto* n = static_cast<BlockStmtAST*>(e);
+                std::string c = cur;
+                for (auto& s : n->stmts) {
+                    if (terminated(c)) break;
+                    c = stmt(s.get(), c);
+                }
+                return c;
+            }
+            case NodeKind::VarDecl:
+            case NodeKind::Assign:
+            case NodeKind::Call:
+            case NodeKind::Binary:
+            case NodeKind::Compare:
+            case NodeKind::Index:
+            case NodeKind::FieldAccess:
+            case NodeKind::StructLiteral:
+            case NodeKind::EnumConstruct:
+            case NodeKind::Array:
+            case NodeKind::MapLiteral:
+            case NodeKind::Cast:
+            case NodeKind::Unwrap:
+            case NodeKind::Destructure:
+            case NodeKind::Tensor:
+                expr(e, cur);
+                return cur;
+            case NodeKind::Return: {
+                auto* n = static_cast<ReturnStmtAST*>(e);
+                if (n->value) {
+                    MirValue v = expr(n->value.get(), cur);
+                    setTerm(cur, "ret", "", {v.ref}, {});
+                } else {
+                    setTerm(cur, "ret", "void", {}, {});
+                }
+                return cur;
+            }
+            case NodeKind::If: {
+                auto* n = static_cast<IfStmtAST*>(e);
+                MirValue c = expr(n->condition.get(), cur);
+                std::string thenL = newBlock("then");
+                std::string elseL = newBlock("else");
+                std::string joinL = newBlock("join");
+                setTerm(cur, "br", "", {c.ref}, {thenL, elseL});
+                std::string tEnd = stmt(n->thenBlock.get(), thenL);
+                if (!terminated(tEnd)) setTerm(tEnd, "jump", "", {}, {joinL});
+                std::string eEnd = n->elseBlock ? stmt(n->elseBlock.get(), elseL) : elseL;
+                if (!terminated(eEnd)) setTerm(eEnd, "jump", "", {}, {joinL});
+                return joinL;
+            }
+            case NodeKind::While: {
+                auto* n = static_cast<WhileStmtAST*>(e);
+                std::string condL = newBlock("while.cond");
+                std::string bodyL = newBlock("while.body");
+                std::string endL = newBlock("while.end");
+                setTerm(cur, "jump", "", {}, {condL});
+                MirValue c = expr(n->condition.get(), condL);
+                setTerm(condL, "br", "", {c.ref}, {bodyL, endL});
+                loops_.push_back({endL, condL});
+                std::string bEnd = stmt(n->body.get(), bodyL);
+                loops_.pop_back();
+                if (!terminated(bEnd)) setTerm(bEnd, "jump", "", {}, {condL});
+                return endL;
+            }
+            case NodeKind::Break:
+                setTerm(cur, "jump", "break", {},
+                        loops_.empty() ? std::vector<std::string>{}
+                                       : std::vector<std::string>{loops_.back().first});
+                return cur;
+            case NodeKind::Continue:
+                setTerm(cur, "jump", "continue", {},
+                        loops_.empty() ? std::vector<std::string>{}
+                                       : std::vector<std::string>{loops_.back().second});
+                return cur;
+            case NodeKind::Match: {
+                auto* n = static_cast<MatchExprAST*>(e);
+                MirValue s = expr(n->scrutinee.get(), cur);
+                std::string joinL = newBlock("match.end");
+                std::string c = cur;
+                for (auto& arm : n->arms) {
+                    std::string armL = newBlock("match.arm");
+                    std::string nextL = newBlock("match.next");
+                    setTerm(c, "case", arm.enumName + "::" + arm.variantName,
+                            {s.ref}, {armL, nextL});
+                    for (auto& bind : arm.bindNames) {
+                        MirInst in;
+                        in.op = "bind";
+                        in.place = "%" + bind;
+                        in.text = arm.enumName + "::" + arm.variantName;
+                        in.args = {s.ref};
+                        emit(armL, std::move(in));
+                    }
+                    std::string aEnd = stmt(arm.body.get(), armL);
+                    if (!terminated(aEnd)) setTerm(aEnd, "jump", "", {}, {joinL});
+                    c = nextL;
+                }
+                if (!terminated(c)) setTerm(c, "jump", "", {}, {joinL});
+                return joinL;
+            }
+            case NodeKind::PyBlock: {
+                MirInst in;
+                in.op = "pyblock";
+                emit(cur, std::move(in));
+                return cur;
+            }
+            default:
+                expr(e, cur);
+                return cur;
+        }
+    }
+
+    void addFunction(FunctionAST* f) {
+        blocks_.clear();
+        nextBlock_ = 0;
+        nextTemp_ = 0;
+        loops_.clear();
+        MirFunction fn;
+        fn.name = f->name;
+        fn.params = f->params;
+        fn.ret = f->returnType;
+        fn.retTyped = f->returnType.kind != TypeKind::Void || f->returnTypeWasAnnotated;
+        std::string entry = newBlock("bb");
+        stmt(f->body.get(), entry);
+        // A fall-through block is a real exit, not only the entry block:
+        // while/match joins and an empty else arm all end here.
+        for (auto& b : blocks_) {
+            if (!b.term.op.empty()) continue;
+            if (f->returnType.kind == TypeKind::Void)
+                setTerm(b.label, "ret", "void", {}, {});
+            else
+                setTerm(b.label, "ret", "undef", {}, {});
+        }
+        fn.blocks = std::move(blocks_);
+        module_.funcs.push_back(std::move(fn));
+    }
+
+    void addPseudoFunction(const std::string& name, ExprAST* init) {
+        blocks_.clear();
+        nextBlock_ = 0;
+        nextTemp_ = 0;
+        loops_.clear();
+        MirFunction fn;
+        fn.name = name;
+        std::string entry = newBlock("bb");
+        MirValue v = expr(init, entry);
+        setTerm(entry, "ret", "", {v.ref}, {});
+        fn.blocks = std::move(blocks_);
+        module_.funcs.push_back(std::move(fn));
+    }
+};
+
+static void printMirInst(const MirInst& in, std::ostream& os) {
+    os << "  ";
+    if (!in.dest.empty()) {
+        os << in.dest << " = ";
+        os << in.op;
+        if (!in.text.empty()) os << " " << in.text;
+        if (!in.args.empty()) {
+            os << "(";
+            for (size_t i = 0; i < in.args.size(); i++) {
+                if (i) os << ", ";
+                os << in.args[i];
+            }
+            os << ")";
+        }
+    } else if (in.op == "let" && !in.place.empty()) {
+        os << "let " << in.place;
+        if (!in.args.empty()) os << " = " << in.args[0];
+    } else if (in.op == "store" && !in.place.empty()) {
+        os << "store " << in.place;
+        for (size_t i = 0; i < in.args.size(); i++) {
+            if (i == 0) os << ", ";
+            else os << ", ";
+            os << in.args[i];
+        }
+    } else {
+        os << in.op;
+        if (!in.place.empty()) os << " " << in.place;
+        if (!in.text.empty()) os << " " << in.text;
+        if (!in.args.empty()) {
+            os << "(";
+            for (size_t i = 0; i < in.args.size(); i++) {
+                if (i) os << ", ";
+                os << in.args[i];
+            }
+            os << ")";
+        }
+    }
+    if (in.typed) os << " : " << irTypeName(in.type);
+    os << "\n";
+}
+
+static void printMirTerm(const MirTerm& t, std::ostream& os) {
+    os << "  " << t.op;
+    if (!t.text.empty()) os << " " << t.text;
+    if (!t.args.empty()) {
+        os << "(";
+        for (size_t i = 0; i < t.args.size(); i++) {
+            if (i) os << ", ";
+            os << t.args[i];
+        }
+        os << ")";
+    }
+    if (!t.succ.empty()) {
+        os << " -> ";
+        for (size_t i = 0; i < t.succ.size(); i++) {
+            if (i) os << ", ";
+            os << t.succ[i];
+        }
+    }
+    os << "\n";
+}
+
+// SAFE-19: a small verifier is the contract that makes MIR consumable by a
+// later analysis. It checks structure and name resolution (not dominance or
+// SSA yet): unique blocks, known successors, a terminator on every block,
+// arity-correct terminators, and every `%` operand defined in the function.
+static bool verifyMir(const MirModule& m, std::ostream& err) {
+    bool ok = true;
+    auto fail = [&](const std::string& f, const std::string& msg) {
+        err << "mir verify: " << f << ": " << msg << "\n";
+        ok = false;
+    };
+    for (auto& f : m.funcs) {
+        std::unordered_set<std::string> labels;
+        std::unordered_set<std::string> defs;
+        for (auto& sym : m.symbols) defs.insert("%" + sym);
+        for (auto& p : f.params) defs.insert("%" + p.first);
+        for (auto& b : f.blocks) {
+            if (!labels.insert(b.label).second)
+                fail(f.name, "duplicate block label '" + b.label + "'");
+        }
+        for (auto& b : f.blocks) {
+            for (auto& in : b.insts) {
+                if (!in.dest.empty()) {
+                    if (!defs.insert(in.dest).second)
+                        fail(f.name, "temporary '" + in.dest + "' defined twice");
+                }
+                if (in.op == "let" || in.op == "store") {
+                    if (in.place.empty())
+                        fail(f.name, in.op + " without a place");
+                }
+                if (!in.place.empty()) defs.insert(in.place);
+                if (in.op == "destructure") {
+                    for (size_t i = 1; i < in.args.size(); i++)
+                        defs.insert(in.args[i]);
+                }
+            }
+            if (b.term.op.empty())
+                fail(f.name, "block '" + b.label + "' has no terminator");
+            const std::string& op = b.term.op;
+            if (op == "br" && (b.term.args.size() != 1 || b.term.succ.size() != 2))
+                fail(f.name, "br in '" + b.label + "' needs 1 condition and 2 successors");
+            else if (op == "case" && (b.term.args.size() != 1 || b.term.succ.size() != 2))
+                fail(f.name, "case in '" + b.label + "' needs 1 scrutinee and 2 successors");
+            else if (op == "jump" && b.term.succ.size() != 1)
+                fail(f.name, "jump in '" + b.label + "' needs 1 successor");
+            else if (op == "ret" && b.term.args.size() > 1)
+                fail(f.name, "ret in '" + b.label + "' has too many values");
+            else if (op != "br" && op != "case" && op != "jump" && op != "ret")
+                fail(f.name, "unknown terminator '" + op + "' in '" + b.label + "'");
+            for (auto& s : b.term.succ)
+                if (!labels.count(s))
+                    fail(f.name, "branch to unknown block '" + s + "'");
+        }
+        auto checkRef = [&](const std::string& ref) {
+            if (!ref.empty() && ref[0] == '%' && !defs.count(ref))
+                fail(f.name, "use of undefined value '" + ref + "'");
+        };
+        for (auto& b : f.blocks) {
+            for (auto& in : b.insts)
+                for (auto& a : in.args) checkRef(a);
+            for (auto& a : b.term.args) checkRef(a);
+        }
+    }
+    return ok;
+}
+
+static void printMir(const MirModule& m, std::ostream& os) {
+    os << "mir\n";
+    for (auto& f : m.funcs) {
+        os << "func " << f.name << "(";
+        for (size_t i = 0; i < f.params.size(); i++) {
+            if (i) os << ", ";
+            os << irTypeName(f.params[i].second) << " %" << f.params[i].first;
+        }
+        os << ")";
+        if (f.retTyped) os << " -> " << irTypeName(f.ret);
+        os << "\n";
+        for (auto& b : f.blocks) {
+            os << b.label << ":\n";
+            for (auto& in : b.insts) printMirInst(in, os);
+            if (!b.term.op.empty()) printMirTerm(b.term, os);
+        }
+    }
+}
+
 int main(int argc, char* argv[]) {
     PROFILE_BEGIN("total");
     // B3: explicit init phase — argv parsing + registry fetch. Lets the
@@ -16467,6 +21821,9 @@ int main(int argc, char* argv[]) {
         std::cerr << "usage: flintc [options] <input.fl> [-o <output>] [-- args...]\n";
         std::cerr << "       flintc --emit-interface <input.fl> <output.flint.bc>\n";
         std::cerr << "       flintc --emit-signatures <input.fl> <output.sig>\n";
+        std::cerr << "       flintc --emit-hir <input.fl>       (typed HIR to stdout)\n";
+        std::cerr << "       flintc --emit-mir <input.fl>       (MIR + CFG to stdout)\n";
+        std::cerr << "       flintc --verify-mir <input.fl>     (verify MIR structure + names)\n";
         std::cerr << "       flintc --use-interface <file.flint.bc> <input.fl> <output> [--use-interface ...]\n";
         std::cerr << "       flintc --parallel <N> <input.fl> <output> [--link ...]\n";
         std::cerr << "       flintc --opt-level <0|1|2|3> <input.fl> <output> [--link ...]\n";
@@ -16488,6 +21845,9 @@ int main(int argc, char* argv[]) {
     bool versionFlag = false;
     bool emitInterfaceMode = false;
     bool emitSignaturesMode = false;
+    bool emitHirMode = false;
+    bool emitMirMode = false;
+    bool verifyMirMode = false;
     // The one-command contract: a bare `flintc main.fl` compiles and runs via
     // the JIT; `-o` compiles, links and then runs the native artifact;
     // `--no-run` keeps the artifact without executing it; `--test` is its own
@@ -16599,6 +21959,12 @@ int main(int argc, char* argv[]) {
             emitInterfaceMode = true;
         } else if (arg == "--emit-signatures") {
             emitSignaturesMode = true;
+        } else if (arg == "--emit-hir") {
+            emitHirMode = true;
+        } else if (arg == "--emit-mir") {
+            emitMirMode = true;
+        } else if (arg == "--verify-mir") {
+            verifyMirMode = true;
         } else if (arg == "--use-interface" && i + 1 < argc) {
             useInterfaces.push_back(argv[++i]);
         } else if (arg == "--parallel" && i + 1 < argc) {
@@ -16706,6 +22072,9 @@ int main(int argc, char* argv[]) {
             << "  flintc [options] <input.fl> [-o <output>] [-- prog args...]\n"
             << "  flintc --emit-interface <input.fl> <out.flint.bc>\n"
             << "  flintc --emit-signatures <input.fl> <out.sig>\n"
+            << "  flintc --emit-hir <input.fl>         (typed HIR to stdout)\n"
+            << "  flintc --emit-mir <input.fl>         (MIR + CFG to stdout)\n"
+            << "  flintc --verify-mir <input.fl>       (verify MIR structure + names)\n"
             << "  flintc --use-interface <in.flint.bc> <input.fl> <out> [--link flags]\n\n"
             << "A bare `flintc main.fl` compiles and runs in one step via the ORC\n"
             << "JIT, with no artifact on disk. `-o` compiles, links and then runs\n"
@@ -16727,6 +22096,9 @@ int main(int argc, char* argv[]) {
             << "  --link <flags>           Extra linker flags (with -o)\n"
             << "  --emit-interface         Emit a .flint.bc program interface\n"
             << "  --emit-signatures        Write resolved fn signatures (query mode)\n"
+            << "  --emit-hir               Dump typed HIR to stdout and exit (query mode)\n"
+            << "  --emit-mir               Dump MIR/CFG to stdout and exit (query mode)\n"
+            << "  --verify-mir             Verify MIR structure/name resolution and exit\n"
             << "  --use-interface <path>   Reuse an emitted interface (repeatable)\n\n"
             << "CODEGEN\n"
             << "  --opt-level <0|1|2|3>    Optimization level (default 2)\n"
@@ -16990,6 +22362,9 @@ int main(int argc, char* argv[]) {
                 if (!spawnLinker(objectPath, outputPath, linkFlags)) return 1;
                 maybeReportSize(outputPath);
                 PROFILE_END(); // link
+                // No parse ran on this path: restore the verified import
+                // hashes so saveSidecar cannot clobber them with empty.
+                cache.restoreSidecar(sourceHash);
                 cache.saveBinary(sourceHash, outputPath);
                 unlink(objectPath.c_str());
                 PROFILE_END(); // total
@@ -17025,6 +22400,18 @@ int main(int argc, char* argv[]) {
     Parser parser(lexer);
     parser.fileId = mainFileId;
     parser.setSkipBodies(false);
+    {
+        // Cross-file return-type seeding (see processFile): the main
+        // parser otherwise cannot see imported functions' return types,
+        // which breaks method classification on their call results.
+        std::unordered_map<std::string, Type> seeds;
+        std::unordered_set<std::string> pseen;
+        std::unordered_set<std::string> structNames, enumNames;
+        prescanImportSignatures(inputPath, libPaths, pseen, seeds, &structNames, &enumNames);
+        parser.seedReturnTypes(seeds);
+        for (auto& tn : structNames) parser.seedTypeName(tn, false);
+        for (auto& tn : enumNames) parser.seedTypeName(tn, true);
+    }
     auto combined = parser.parseProgram();
     PROFILE_BEGIN("parse_error_check");
     if (parser.hadError()) {
@@ -17077,6 +22464,15 @@ int main(int argc, char* argv[]) {
                 int impFileId = gSourceMap.addFile(impPath, src.str());
                 Parser p(lex);
                 p.fileId = impFileId;
+                {
+                    std::unordered_map<std::string, Type> seeds;
+                    std::unordered_set<std::string> pseen;
+                    std::unordered_set<std::string> structNames, enumNames;
+                    prescanImportSignatures(impPath, libPaths, pseen, seeds, &structNames, &enumNames);
+                    p.seedReturnTypes(seeds);
+                    for (auto& tn : structNames) p.seedTypeName(tn, false);
+                    for (auto& tn : enumNames) p.seedTypeName(tn, true);
+                }
                 auto prog = p.parseProgram();
                 if (p.hadError()) {
                     std::lock_guard<std::mutex> lock(importMutex);
@@ -17158,6 +22554,33 @@ int main(int argc, char* argv[]) {
                 std::string errorOut;
                 if (!checker.check(fn.get(), errorOut)) {
                     std::cerr << "borrow/move error in '" << fn->name << "': " << errorOut << "\n";
+                    PROFILE_END(); PROFILE_END(); PROFILE_REPORT();
+                    return 1;
+                }
+            }
+        }
+
+        // Thread-safety: a worker must not reach a mutable global.
+        {
+            ThreadSafetyChecker threadChecker(*combined);
+            std::string errorOut;
+            if (!threadChecker.check(errorOut)) {
+                std::cerr << "error[E0311]: " << errorOut << "\n";
+                PROFILE_END(); PROFILE_END(); PROFILE_REPORT();
+                return 1;
+            }
+        }
+
+        // AEGIS lease checking must run on the QBE path too; otherwise the
+        // backend choice silently disables the memory-safety contract.
+        {
+            auto aegisSummaries = buildAegisSummaries(*combined);
+            AegisChecker aegisChecker(&aegisSummaries);
+            for (auto& fn : combined->functions) {
+                if (fn->isDeclaration) continue;
+                std::string errorOut;
+                if (!aegisChecker.check(fn.get(), errorOut)) {
+                    std::cerr << "aegis error in '" << fn->name << "': " << errorOut << "\n";
                     PROFILE_END(); PROFILE_END(); PROFILE_REPORT();
                     return 1;
                 }
@@ -17278,7 +22701,8 @@ int main(int argc, char* argv[]) {
     // AEGIS lease checking: the compile-time half of the hybrid model that
     // runtime/flint_aegis.h documents but that no longer existed.
     {
-        AegisChecker aegisChecker;
+        auto aegisSummaries = buildAegisSummaries(*combined);
+        AegisChecker aegisChecker(&aegisSummaries);
         for (auto& fn : combined->functions) {
             if (fn->isDeclaration) continue;
             std::string errorOut;
@@ -17288,6 +22712,13 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
         }
+    }
+
+    // Thread-safety: reject a worker that reads or writes a mutable global
+    // (directly or through a helper). Immutable globals and locals stay valid.
+    if (!codegen.checkThreadSafety(*combined)) {
+        PROFILE_END(); PROFILE_END(); PROFILE_REPORT();
+        return 1;
     }
 
     PROFILE_BEGIN("codegen");
@@ -17358,6 +22789,8 @@ int main(int argc, char* argv[]) {
     // exists), and before any body is emitted. A provable type error stops
     // the compile here, with a span and a code, instead of reaching LLVM's
     // verifier with a message about the compiler's own IR.
+    std::unordered_map<const ExprAST*, Type> checkedExprTypes;
+    std::unique_ptr<HirNode> checkedHir;
     if (gTypeCheck) {
         TypeChecker checker(*combined, codegen, codegen.fileId);
         if (!checker.run()) {
@@ -17365,6 +22798,39 @@ int main(int argc, char* argv[]) {
             std::cerr << "type check failed\n";
             return 1;
         }
+        checkedExprTypes = checker.expressionTypes();
+        gCheckedExprTypes = &checkedExprTypes;
+        // SAFE-1/19: build the typed HIR for every checked compile, not only
+        // for the query modes. Codegen consumes control flow from it; leaves
+        // still delegate to the checked AST.
+        checkedHir = HirBuilder(*combined, checkedExprTypes).build();
+        codegen.hirRoot = checkedHir.get();
+    }
+
+    // SAFE-1 / SAFE-19 query modes: build the typed artifacts from the same
+    // post-check AST the codegen would see, then exit before codegen. This
+    // keeps `--emit-hir` and `--emit-mir` behavior-neutral and makes the
+    // migration auditable: codegen still consumes the AST for now.
+    if (emitHirMode || emitMirMode || verifyMirMode) {
+        if (!gTypeCheck) {
+            std::cerr << "error: --emit-hir/--emit-mir/--verify-mir require the type checker\n";
+            return 1;
+        }
+        if (emitHirMode) {
+            printHirNode(*checkedHir, 0, std::cout);
+        }
+        if (emitMirMode || verifyMirMode) {
+            MirBuilder mb(*combined, checkedExprTypes);
+            MirModule mir = mb.build();
+            if (!verifyMir(mir, std::cerr)) {
+                std::cerr << "error: MIR verification failed\n";
+                return 1;
+            }
+            if (emitMirMode) printMir(mir, std::cout);
+            else std::cout << "mir verify: ok\n";
+        }
+        PROFILE_END(); PROFILE_END(); PROFILE_REPORT();
+        return 0;
     }
 
     // Phase 3 / P1: bounded range facts (closedWorldForRanges is computed

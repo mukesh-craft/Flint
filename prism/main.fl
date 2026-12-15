@@ -1,0 +1,2590 @@
+# prism — terminal-first browser engine and workbench.
+#
+# The P0 scaffold exposed fetch/dump. This file adds the real pipeline:
+#   URL -> fetch -> HTML tokenizer/tree-lite -> CSS subset -> text layout
+#       -> ANSI paint -> terminal frame
+# It is deliberately dependency-free: the engine uses Flint's runtime
+# (sockets/libcurl, strings, vectors, string builders) and no JavaScript.
+
+extern "C" {
+    fn flint_http_location() -> str
+    fn flint_http_set_cookie(cookie: str) -> i64
+    fn flint_http_last_set_cookie() -> str
+}
+
+# ── engine state ─────────────────────────────────────────────────────────
+
+mut g_width: i64 = 80
+mut g_plain: i64 = 0
+mut g_out: ptr = 0
+mut g_plain_sb: ptr = 0
+mut g_line_out: ptr = 0
+mut g_line_plain: ptr = 0
+mut g_title_sb: ptr = 0
+mut g_col: i64 = 0
+mut g_line: i64 = 1
+mut g_last_blank: i64 = 1
+mut g_in_title: i64 = 0
+mut g_pre: i64 = 0
+mut g_hidden: i64 = 0
+mut g_bold: i64 = 0
+mut g_italic: i64 = 0
+mut g_underline: i64 = 0
+mut g_align: i64 = 0
+mut g_color: str = ""
+mut g_bg: str = ""
+mut g_in_link: i64 = 0
+mut g_link_num: i64 = 0
+mut g_link_line: i64 = 0
+mut g_link_label: ptr = 0
+mut g_links: ptr = 0
+mut g_link_labels: ptr = 0
+mut g_link_lines: ptr = 0
+mut g_form_actions: ptr = 0
+mut g_form_methods: ptr = 0
+mut g_form_starts: ptr = 0
+mut g_form_counts: ptr = 0
+mut g_form_names: ptr = 0
+mut g_form_values: ptr = 0
+mut g_form_types: ptr = 0
+mut g_form_checked: ptr = 0
+mut g_form_cur: i64 = -1
+mut g_cookie_header: str = ""
+mut g_cache_urls: ptr = 0
+mut g_cache_bodies: ptr = 0
+mut g_cache_off: i64 = 0
+mut g_css_sel: ptr = 0
+mut g_css_decl: ptr = 0
+mut g_css_spec: ptr = 0
+mut g_st_bold: ptr = 0
+mut g_st_italic: ptr = 0
+mut g_st_underline: ptr = 0
+mut g_st_color: ptr = 0
+mut g_st_bg: ptr = 0
+mut g_st_hidden: ptr = 0
+mut g_st_pre: ptr = 0
+mut g_st_align: ptr = 0
+mut g_list_depth: i64 = 0
+mut g_list_num: i64 = 0
+mut g_list_ordered: i64 = 0
+mut g_quote_depth: i64 = 0
+mut g_cell_num: i64 = 0
+mut g_base_url: str = ""
+mut g_page_html: str = ""
+mut g_page_text: str = ""
+mut g_page_url: str = ""
+mut g_page_title: str = ""
+mut g_history: ptr = 0
+mut g_hist_pos: i64 = -1
+mut g_load_failed: i64 = 0
+mut g_load_url: str = ""
+
+# ── small utilities ──────────────────────────────────────────────────────
+
+fn is_space(c: i64) -> i64 {
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12 { return 1 }
+    0
+}
+
+fn lower_char(c: i64) -> i64 {
+    if c >= 65 && c <= 90 { return c + 32 }
+    c
+}
+
+fn hex_val(c: i64) -> i64 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    -1
+}
+
+fn is_digit(c: i64) -> i64 {
+    if c >= 48 && c <= 57 { return 1 }
+    0
+}
+
+fn str_len(s: str) -> i64 {
+    if s == 0 { return 0 }
+    str_length(s)
+}
+
+fn starts_at(s: str, at: i64, needle: str) -> i64 {
+    mut n = str_len(needle)
+    if at < 0 || at + n > str_len(s) { return 0 }
+    mut i = 0
+    while i < n {
+        if str_char_at(s, at + i) != str_char_at(needle, i) { return 0 }
+        i = i + 1
+    }
+    1
+}
+
+fn find_char(s: str, ch: i64, from: i64) -> i64 {
+    mut n = str_len(s)
+    mut i = from
+    if i < 0 { i = 0 }
+    while i < n {
+        if str_char_at(s, i) == ch { return i }
+        i = i + 1
+    }
+    -1
+}
+
+fn find_sub(s: str, needle: str, from: i64) -> i64 {
+    mut n = str_len(s)
+    mut m = str_len(needle)
+    if m == 0 { return from }
+    mut i = from
+    while i + m <= n {
+        if starts_at(s, i, needle) { return i }
+        i = i + 1
+    }
+    -1
+}
+
+fn find_ci(s: str, needle: str, from: i64) -> i64 {
+    mut n = str_len(s)
+    mut m = str_len(needle)
+    if m == 0 { return from }
+    mut i = from
+    while i + m <= n {
+        mut j = 0
+        mut ok = 1
+        while j < m {
+            mut a = lower_char(str_char_at(s, i + j))
+            mut b = lower_char(str_char_at(needle, j))
+            if a != b { ok = 0; break }
+            j = j + 1
+        }
+        if ok == 1 { return i }
+        i = i + 1
+    }
+    -1
+}
+
+fn text_width(s: str) -> i64 {
+    mut n = str_len(s)
+    mut i = 0
+    mut w = 0
+    while i < n {
+        mut c = str_char_at(s, i)
+        if c < 128 {
+            w = w + 1
+            i = i + 1
+        } else {
+            w = w + 1
+            i = i + 1
+            while i < n {
+                mut b = str_char_at(s, i)
+                if b < 128 || b >= 192 { break }
+                i = i + 1
+            }
+        }
+    }
+    w
+}
+
+fn free_str(s: str) {
+    if s != 0 { str_free(s) }
+    return
+}
+
+fn i64s(n: i64) -> str {
+    i64_to_string(n)
+}
+
+# ── cookies and cache ────────────────────────────────────────────────────
+
+fn cookie_send() {
+    if g_cookie_header != "" {
+        flint_http_set_cookie(g_cookie_header)
+    } else {
+        flint_http_set_cookie("")
+    }
+    return
+}
+
+fn cookie_update() {
+    mut sc = flint_http_last_set_cookie()
+    if sc == "" { return }
+    mut semi = find_char(sc, 59, 0)
+    mut pend = semi
+    if pend < 0 { pend = str_length(sc) }
+    mut pair = str_substring(sc, 0, pend)
+    mut eq = find_char(pair, 61, 0)
+    if eq > 0 {
+        mut name = str_trim(str_substring(pair, 0, eq))
+        mut val = str_trim(str_substring(pair, eq + 1, str_length(pair)))
+        if str_length(name) > 0 {
+            mut sb = sb_new()
+            if g_cookie_header != "" {
+                sb_append(sb, g_cookie_header)
+                sb_append(sb, "; ")
+            }
+            sb_append(sb, name)
+            sb_append_char(sb, 61)
+            sb_append(sb, val)
+            mut joined = sb_build(sb)
+            sb_free(sb)
+            if g_cookie_header != "" { free_str(g_cookie_header) }
+            g_cookie_header = joined
+        }
+        free_str(name)
+        free_str(val)
+    }
+    free_str(pair)
+    return
+}
+
+fn cache_get(url: str) -> str {
+    if g_cache_urls == 0 { return "" }
+    mut i = 0
+    while i < vec_len(g_cache_urls) {
+        mut u = int_to_ptr(vec_get(g_cache_urls, i))
+        if str_eq(u, url) == 1 {
+            mut b = int_to_ptr(vec_get(g_cache_bodies, i))
+            return str_concat(b, "")
+        }
+        i = i + 1
+    }
+    ""
+}
+
+fn cache_put(url: str, body: str) {
+    if str_length(url) == 0 { return }
+    if g_cache_urls == 0 {
+        g_cache_urls = vec_new()
+        g_cache_bodies = vec_new()
+    }
+    mut i = 0
+    while i < vec_len(g_cache_urls) {
+        mut u = int_to_ptr(vec_get(g_cache_urls, i))
+        if str_eq(u, url) == 1 {
+            mut old = int_to_ptr(vec_get(g_cache_bodies, i))
+            free_str(old)
+            vec_set(g_cache_bodies, i, ptr_to_int(str_concat(body, "")))
+            return
+        }
+        i = i + 1
+    }
+    if vec_len(g_cache_urls) >= 32 { return }
+    vec_push(g_cache_urls, ptr_to_int(str_concat(url, "")))
+    vec_push(g_cache_bodies, ptr_to_int(str_concat(body, "")))
+    return
+}
+
+fn str_eq(a: str, b: str) -> i64 {
+    if a == 0 || b == 0 { return 0 }
+    if str_length(a) != str_length(b) { return 0 }
+    if a == b { return 1 }
+    str_compare(a, b) == 0
+}
+
+fn is_void_tag(tag: str) -> i64 {
+    if tag == "area" || tag == "base" || tag == "br" || tag == "col" ||
+       tag == "embed" || tag == "hr" || tag == "img" || tag == "input" ||
+       tag == "link" || tag == "meta" || tag == "param" || tag == "source" ||
+       tag == "track" || tag == "wbr" {
+        return 1
+    }
+    0
+}
+
+fn is_block_tag(tag: str) -> i64 {
+    if tag == "address" || tag == "article" || tag == "aside" ||
+       tag == "blockquote" || tag == "details" || tag == "div" ||
+       tag == "dl" || tag == "fieldset" || tag == "figcaption" ||
+       tag == "figure" || tag == "footer" || tag == "form" ||
+       tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" ||
+       tag == "h5" || tag == "h6" || tag == "header" || tag == "hr" ||
+       tag == "li" || tag == "main" || tag == "nav" || tag == "ol" ||
+       tag == "p" || tag == "pre" || tag == "section" || tag == "table" ||
+       tag == "tbody" || tag == "td" || tag == "tfoot" || tag == "th" ||
+       tag == "thead" || tag == "tr" || tag == "ul" {
+        return 1
+    }
+    0
+}
+
+fn is_heading(tag: str) -> i64 {
+    if tag == "h1" || tag == "h2" || tag == "h3" ||
+       tag == "h4" || tag == "h5" || tag == "h6" {
+        return 1
+    }
+    0
+}
+
+fn append_utf8(sb: ptr, cp: i64) {
+    if cp < 128 {
+        sb_append_char(sb, cp)
+    } elif cp < 2048 {
+        sb_append_char(sb, 192 + cp / 64)
+        sb_append_char(sb, 128 + cp % 64)
+    } elif cp < 65536 {
+        sb_append_char(sb, 224 + cp / 4096)
+        sb_append_char(sb, 128 + (cp / 64) % 64)
+        sb_append_char(sb, 128 + cp % 64)
+    } else {
+        sb_append_char(sb, 240 + cp / 262144)
+        sb_append_char(sb, 128 + (cp / 4096) % 64)
+        sb_append_char(sb, 128 + (cp / 64) % 64)
+        sb_append_char(sb, 128 + cp % 64)
+    }
+    return
+}
+
+fn entity_char(name: str) -> i64 {
+    if name == "amp" { return 38 }
+    if name == "lt" { return 60 }
+    if name == "gt" { return 62 }
+    if name == "quot" { return 34 }
+    if name == "apos" { return 39 }
+    if name == "nbsp" { return 160 }
+    if name == "ndash" { return 8211 }
+    if name == "mdash" { return 8212 }
+    if name == "hellip" { return 8230 }
+    if name == "copy" { return 169 }
+    if name == "reg" { return 174 }
+    if name == "trade" { return 8482 }
+    if name == "laquo" { return 171 }
+    if name == "raquo" { return 187 }
+    if name == "lsquo" { return 8216 }
+    if name == "rsquo" { return 8217 }
+    if name == "ldquo" { return 8220 }
+    if name == "rdquo" { return 8221 }
+    if name == "bull" { return 8226 }
+    if name == "middot" { return 183 }
+    if name == "times" { return 215 }
+    if name == "divide" { return 247 }
+    if name == "deg" { return 176 }
+    if name == "plusmn" { return 177 }
+    if name == "frac12" { return 189 }
+    if name == "euro" { return 8364 }
+    if name == "pound" { return 163 }
+    if name == "yen" { return 165 }
+    if name == "cent" { return 162 }
+    0
+}
+
+fn decode_entities(s: str) -> str {
+    mut n = str_len(s)
+    mut sb = sb_new()
+    mut i = 0
+    while i < n {
+        mut c = str_char_at(s, i)
+        if c == 38 {
+            mut semi = find_char(s, 59, i + 1)
+            if semi > i + 1 && semi - i <= 12 {
+                mut body = str_substring(s, i + 1, semi)
+                mut cp = 0
+                if starts_at(body, 0, "#") {
+                    if starts_at(body, 1, "x") || starts_at(body, 1, "X") {
+                        mut k = 2
+                        while k < str_len(body) {
+                            mut h = hex_val(str_char_at(body, k))
+                            if h < 0 { cp = 0; break }
+                            cp = cp * 16 + h
+                            k = k + 1
+                        }
+                    } else {
+                        mut num = str_substring(body, 1, str_len(body))
+                        cp = str_to_i64(num)
+                        free_str(num)
+                    }
+                } else {
+                    cp = entity_char(body)
+                }
+                free_str(body)
+                if cp > 0 {
+                    append_utf8(sb, cp)
+                    i = semi + 1
+                    continue
+                }
+            }
+        }
+        sb_append_char(sb, c)
+        i = i + 1
+    }
+    mut out = sb_build(sb)
+    sb_free(sb)
+    out
+}
+
+# ── URL handling ─────────────────────────────────────────────────────────
+
+fn url_scheme(u: str) -> str {
+    mut p = find_sub(u, "://", 0)
+    if p <= 0 { return "" }
+    str_substring(u, 0, p)
+}
+
+fn url_origin(u: str) -> str {
+    mut p = find_sub(u, "://", 0)
+    if p <= 0 { return "" }
+    mut start = p + 3
+    mut slash = find_char(u, 47, start)
+    if slash < 0 { return str_concat(u, "") }
+    str_substring(u, 0, slash)
+}
+
+fn url_dir(u: str) -> str {
+    mut p = find_sub(u, "://", 0)
+    if p >= 0 {
+        mut start = p + 3
+        mut slash = str_last_index_of(u, "/")
+        if slash < start {
+            mut o = url_origin(u)
+            mut r = str_concat(o, "/")
+            free_str(o)
+            return r
+        }
+        return str_substring(u, 0, slash + 1)
+    }
+    slash = str_last_index_of(u, "/")
+    if slash < 0 { return "" }
+    str_substring(u, 0, slash + 1)
+}
+
+fn strip_fragment(u: str) -> str {
+    mut p = str_index_of(u, "#")
+    if p < 0 { return str_concat(u, "") }
+    str_substring(u, 0, p)
+}
+
+fn resolve_url(base: str, href: str) -> str {
+    mut h = str_trim(href)
+    if str_length(h) == 0 {
+        free_str(h)
+        return str_concat(base, "")
+    }
+    if starts_at(h, 0, "#") {
+        free_str(h)
+        return str_concat(base, "")
+    }
+    if starts_at(h, 0, "http://") || starts_at(h, 0, "https://") ||
+       starts_at(h, 0, "file://") {
+        return h
+    }
+    if starts_at(h, 0, "mailto:") || starts_at(h, 0, "javascript:") ||
+       starts_at(h, 0, "data:") || starts_at(h, 0, "tel:") {
+        return h
+    }
+    if starts_at(h, 0, "//") {
+        mut s = url_scheme(base)
+        mut out = str_concat(s, ":")
+        mut out2 = str_concat(out, h)
+        if s != "" { free_str(s) }
+        free_str(out)
+        free_str(h)
+        return out2
+    }
+    if starts_at(h, 0, "/") {
+        mut o = url_origin(base)
+        if str_length(o) == 0 {
+            if o != "" { free_str(o) }
+            return h
+        }
+        out = str_concat(o, h)
+        free_str(o)
+        free_str(h)
+        return out
+    }
+    mut d = url_dir(base)
+    if str_length(d) == 0 {
+        if d != "" { free_str(d) }
+        return h
+    }
+    if str_ends_with(d, "/") == 0 {
+        mut d2 = str_concat(d, "/")
+        free_str(d)
+        d = d2
+    }
+    out = str_concat(d, h)
+    free_str(d)
+    free_str(h)
+    out
+}
+
+fn is_fetchable(u: str) -> i64 {
+    if starts_at(u, 0, "http://") || starts_at(u, 0, "https://") ||
+       starts_at(u, 0, "file://") {
+        return 1
+    }
+    if starts_at(u, 0, "mailto:") || starts_at(u, 0, "javascript:") ||
+       starts_at(u, 0, "data:") || starts_at(u, 0, "tel:") {
+        return 0
+    }
+    1
+}
+
+# ── terminal paint primitives ────────────────────────────────────────────
+
+fn ansi_prefix() -> str {
+    if g_plain == 1 { return "" }
+    if g_bold == 0 && g_italic == 0 && g_underline == 0 &&
+       g_color == "" && g_bg == "" { return "" }
+    mut sb = sb_new()
+    sb_append(sb, "\x1b[0m")
+    if g_bold == 1 { sb_append(sb, "\x1b[1m") }
+    if g_italic == 1 { sb_append(sb, "\x1b[3m") }
+    if g_underline == 1 { sb_append(sb, "\x1b[4m") }
+    if g_color != "" { sb_append(sb, g_color) }
+    if g_bg != "" { sb_append(sb, g_bg) }
+    mut out = sb_build(sb)
+    sb_free(sb)
+    out
+}
+
+fn flush_line() {
+    if g_line_out == 0 { return }
+    if sb_len(g_line_out) == 0 { return }
+    mut pad = 0
+    if g_align == 1 {
+        pad = (g_width - g_col) / 2
+    } elif g_align == 2 {
+        pad = g_width - g_col
+    }
+    if pad < 0 { pad = 0 }
+    mut k = 0
+    while k < pad {
+        sb_append_char(g_out, 32)
+        sb_append_char(g_plain_sb, 32)
+        k = k + 1
+    }
+    mut lo = sb_build(g_line_out)
+    mut lp = sb_build(g_line_plain)
+    sb_append(g_out, lo)
+    sb_append(g_plain_sb, lp)
+    free_str(lo)
+    free_str(lp)
+    sb_free(g_line_out)
+    sb_free(g_line_plain)
+    g_line_out = sb_new()
+    g_line_plain = sb_new()
+    return
+}
+
+fn newline() {
+    flush_line()
+    sb_append_char(g_out, 10)
+    sb_append_char(g_plain_sb, 10)
+    g_col = 0
+    g_line = g_line + 1
+    g_last_blank = 0
+    return
+}
+
+fn blankline() {
+    if g_col > 0 { newline() }
+    if g_last_blank == 0 {
+        newline()
+        g_last_blank = 1
+    }
+    return
+}
+
+fn block_break() {
+    if g_col > 0 { newline() }
+    return
+}
+
+fn para_break() {
+    block_break()
+    if g_last_blank == 0 && g_line > 1 {
+        newline()
+        g_last_blank = 1
+    }
+    return
+}
+
+fn emit_word(word: str) {
+    if g_hidden == 1 { return }
+    mut w = text_width(word)
+    if w == 0 { return }
+    if g_col > 0 && g_col + 1 + w > g_width { newline() }
+    if g_col > 0 {
+        sb_append_char(g_line_out, 32)
+        sb_append_char(g_line_plain, 32)
+        g_col = g_col + 1
+    }
+    mut p = ansi_prefix()
+    if p != "" {
+        sb_append(g_line_out, p)
+        sb_append(g_line_out, word)
+        sb_append(g_line_out, "\x1b[0m")
+        free_str(p)
+    } else {
+        sb_append(g_line_out, word)
+    }
+    sb_append(g_line_plain, word)
+    g_col = g_col + w
+    g_last_blank = 0
+    return
+}
+
+fn emit_raw(s: str) {
+    if g_hidden == 1 { return }
+    mut w = text_width(s)
+    if w == 0 { return }
+    if g_col > 0 && g_col + w > g_width { newline() }
+    mut p = ansi_prefix()
+    if p != "" {
+        sb_append(g_line_out, p)
+        sb_append(g_line_out, s)
+        sb_append(g_line_out, "\x1b[0m")
+        free_str(p)
+    } else {
+        sb_append(g_line_out, s)
+    }
+    sb_append(g_line_plain, s)
+    g_col = g_col + w
+    g_last_blank = 0
+    return
+}
+
+fn emit_flow_text(text: str) {
+    mut n = str_len(text)
+    mut i = 0
+    while i < n {
+        while i < n {
+            if is_space(str_char_at(text, i)) == 0 { break }
+            i = i + 1
+        }
+        mut j = i
+        while j < n {
+            if is_space(str_char_at(text, j)) == 1 { break }
+            j = j + 1
+        }
+        if j > i {
+            mut word = str_substring(text, i, j)
+            emit_word(word)
+            free_str(word)
+        }
+        i = j
+    }
+    return
+}
+
+fn emit_pre_text(text: str) {
+    if g_hidden == 1 { return }
+    mut p = ansi_prefix()
+    mut styled = 0
+    if p != "" {
+        sb_append(g_line_out, p)
+        styled = 1
+        free_str(p)
+    }
+    mut n = str_len(text)
+    mut i = 0
+    while i < n {
+        mut c = str_char_at(text, i)
+        if c == 10 {
+            newline()
+        } elif c == 9 {
+            mut k = 0
+            while k < 4 {
+                if g_col >= g_width { newline() }
+                sb_append_char(g_line_out, 32)
+                sb_append_char(g_line_plain, 32)
+                g_col = g_col + 1
+                k = k + 1
+            }
+        } else {
+            if g_col >= g_width { newline() }
+            sb_append_char(g_line_out, c)
+            sb_append_char(g_line_plain, c)
+            g_col = g_col + 1
+        }
+        i = i + 1
+    }
+    if styled == 1 { sb_append(g_line_out, "\x1b[0m") }
+    return
+}
+
+fn emit_render_raw(s: str) {
+    if g_hidden == 1 { return }
+    mut w = text_width(s)
+    if w == 0 { return }
+    if g_col > 0 && g_col + w > g_width { newline() }
+    mut p = ansi_prefix()
+    if p != "" {
+        sb_append(g_line_out, p)
+        sb_append(g_line_out, s)
+        sb_append(g_line_out, "\x1b[0m")
+        free_str(p)
+    } else {
+        sb_append(g_line_out, s)
+    }
+    g_col = g_col + w
+    g_last_blank = 0
+    return
+}
+
+fn emit_text(text: str) {
+    if g_in_title == 1 {
+        sb_append(g_title_sb, text)
+        return
+    }
+    if g_hidden == 1 { return }
+    if g_in_link == 1 && g_link_label != 0 {
+        sb_append(g_link_label, text)
+    }
+    if g_pre == 1 {
+        emit_pre_text(text)
+    } else {
+        emit_flow_text(text)
+    }
+    return
+}
+
+fn append_link_marker() {
+    if g_plain == 1 || g_link_num <= 0 { return }
+    mut ns = i64s(g_link_num)
+    mut m = str_concat("[", ns)
+    mut m2 = str_concat(m, "]")
+    free_str(ns)
+    free_str(m)
+    emit_raw(m2)
+    free_str(m2)
+    return
+}
+
+# ── CSS subset ───────────────────────────────────────────────────────────
+
+fn ansi_truecolor(r: i64, g: i64, b: i64, bg: i64) -> str {
+    mut rs = i64s(r)
+    mut gs = i64s(g)
+    mut bs = i64s(b)
+    mut pre = "\x1b[38;2;"
+    if bg == 1 { pre = "\x1b[48;2;" }
+    mut a = str_concat(pre, rs)
+    mut b1 = str_concat(a, ";")
+    mut c1 = str_concat(b1, gs)
+    mut d1 = str_concat(c1, ";")
+    mut e1 = str_concat(d1, bs)
+    mut f1 = str_concat(e1, "m")
+    free_str(rs)
+    free_str(gs)
+    free_str(bs)
+    free_str(a)
+    free_str(b1)
+    free_str(c1)
+    free_str(d1)
+    free_str(e1)
+    f1
+}
+
+fn ansi_named(name: str, bg: i64) -> str {
+    mut n = str_to_lower(name)
+    if n == "black" { free_str(n); if bg == 1 { return "\x1b[40m" } return "\x1b[30m" }
+    if n == "red" { free_str(n); if bg == 1 { return "\x1b[41m" } return "\x1b[31m" }
+    if n == "green" { free_str(n); if bg == 1 { return "\x1b[42m" } return "\x1b[32m" }
+    if n == "yellow" { free_str(n); if bg == 1 { return "\x1b[43m" } return "\x1b[33m" }
+    if n == "blue" { free_str(n); if bg == 1 { return "\x1b[44m" } return "\x1b[34m" }
+    if n == "magenta" || n == "fuchsia" { free_str(n); if bg == 1 { return "\x1b[45m" } return "\x1b[35m" }
+    if n == "cyan" || n == "aqua" { free_str(n); if bg == 1 { return "\x1b[46m" } return "\x1b[36m" }
+    if n == "white" { free_str(n); if bg == 1 { return "\x1b[47m" } return "\x1b[37m" }
+    if n == "gray" || n == "grey" { free_str(n); if bg == 1 { return "\x1b[100m" } return "\x1b[90m" }
+    if n == "brightred" { free_str(n); if bg == 1 { return "\x1b[101m" } return "\x1b[91m" }
+    if n == "brightgreen" { free_str(n); if bg == 1 { return "\x1b[102m" } return "\x1b[92m" }
+    if n == "brightyellow" { free_str(n); if bg == 1 { return "\x1b[103m" } return "\x1b[93m" }
+    if n == "brightblue" { free_str(n); if bg == 1 { return "\x1b[104m" } return "\x1b[94m" }
+    if n == "brightmagenta" { free_str(n); if bg == 1 { return "\x1b[105m" } return "\x1b[95m" }
+    if n == "brightcyan" { free_str(n); if bg == 1 { return "\x1b[106m" } return "\x1b[96m" }
+    if starts_at(n, 0, "#") {
+        if str_length(n) >= 7 {
+            mut r = hex_val(str_char_at(n, 1)) * 16 + hex_val(str_char_at(n, 2))
+            mut g = hex_val(str_char_at(n, 3)) * 16 + hex_val(str_char_at(n, 4))
+            mut b = hex_val(str_char_at(n, 5)) * 16 + hex_val(str_char_at(n, 6))
+            free_str(n)
+            return ansi_truecolor(r, g, b, bg)
+        }
+        if str_length(n) == 4 {
+            mut r = hex_val(str_char_at(n, 1)) * 17
+            mut g = hex_val(str_char_at(n, 2)) * 17
+            mut b = hex_val(str_char_at(n, 3)) * 17
+            free_str(n)
+            return ansi_truecolor(r, g, b, bg)
+        }
+    }
+    free_str(n)
+    ""
+}
+
+fn ansi_fg(name: str) -> str {
+    ansi_named(name, 0)
+}
+
+fn ansi_bg(name: str) -> str {
+    ansi_named(name, 1)
+}
+
+fn class_has(cls: str, name: str) -> i64 {
+    mut n = str_len(cls)
+    mut i = 0
+    while i < n {
+        while i < n {
+            if is_space(str_char_at(cls, i)) == 0 { break }
+            i = i + 1
+        }
+        mut j = i
+        while j < n {
+            if is_space(str_char_at(cls, j)) == 1 { break }
+            j = j + 1
+        }
+        if j > i {
+            mut tok = str_substring(cls, i, j)
+            mut eq = str_eq(tok, name)
+            free_str(tok)
+            if eq == 1 { return 1 }
+        }
+        i = j
+    }
+    0
+}
+
+fn selector_one(sel: str, tag: str, id: str, cls: str) -> i64 {
+    mut s = str_trim(sel)
+    mut name: str = ""
+    mut r: i64 = 0
+    mut j: i64 = 0
+    if str_length(s) == 0 { free_str(s); return 0 }
+    mut sp = str_last_index_of(s, " ")
+    if sp >= 0 {
+        mut rest = str_substring(s, sp + 1, str_length(s))
+        free_str(s)
+        s = str_trim(rest)
+        free_str(rest)
+    }
+    if starts_at(s, 0, ".") {
+        name = str_substring(s, 1, str_length(s))
+        r = class_has(cls, name)
+        free_str(name)
+        free_str(s)
+        return r
+    }
+    if starts_at(s, 0, "#") {
+        name = str_substring(s, 1, str_length(s))
+        r = str_eq(id, name)
+        free_str(name)
+        free_str(s)
+        return r
+    }
+    if starts_at(s, 0, "*") {
+        free_str(s)
+        return 1
+    }
+    if starts_at(s, 0, "[") || starts_at(s, 0, ":") {
+        free_str(s)
+        return 0
+    }
+    mut i = 0
+    mut n = str_length(s)
+    while i < n {
+        mut c = str_char_at(s, i)
+        if c == 46 || c == 35 || c == 58 || c == 91 { break }
+        i = i + 1
+    }
+    mut tagpart = str_substring(s, 0, i)
+    if str_length(tagpart) > 0 && str_eq(tagpart, tag) == 0 {
+        free_str(tagpart)
+        free_str(s)
+        return 0
+    }
+    free_str(tagpart)
+    while i < n {
+        c = str_char_at(s, i)
+        if c == 46 {
+            j = i + 1
+            while j < n {
+                mut d = str_char_at(s, j)
+                if d == 46 || d == 35 || d == 58 || d == 91 { break }
+                j = j + 1
+            }
+            name = str_substring(s, i + 1, j)
+            if class_has(cls, name) == 0 {
+                free_str(name)
+                free_str(s)
+                return 0
+            }
+            free_str(name)
+            i = j
+        } elif c == 35 {
+            j = i + 1
+            while j < n {
+                d = str_char_at(s, j)
+                if d == 46 || d == 35 || d == 58 || d == 91 { break }
+                j = j + 1
+            }
+            name = str_substring(s, i + 1, j)
+            if str_eq(id, name) == 0 {
+                free_str(name)
+                free_str(s)
+                return 0
+            }
+            free_str(name)
+            i = j
+        } else {
+            i = i + 1
+        }
+    }
+    free_str(s)
+    1
+}
+
+fn selector_matches(sel: str, tag: str, id: str, cls: str) -> i64 {
+    mut n = str_length(sel)
+    mut start = 0
+    while start <= n {
+        mut comma = find_char(sel, 44, start)
+        if comma < 0 { comma = n }
+        mut part = str_substring(sel, start, comma)
+        if selector_one(part, tag, id, cls) == 1 {
+            free_str(part)
+            return 1
+        }
+        free_str(part)
+        start = comma + 1
+    }
+    0
+}
+
+fn apply_decl(decl: str) {
+    mut colon = find_char(decl, 58, 0)
+    if colon < 0 { return }
+    mut prop = str_substring(decl, 0, colon)
+    mut val = str_substring(decl, colon + 1, str_length(decl))
+    mut p = str_to_lower(str_trim(prop))
+    mut v = str_to_lower(str_trim(val))
+    free_str(prop)
+    free_str(val)
+    mut v2 = str_replace(v, "!important", "")
+    free_str(v)
+    v = str_trim(v2)
+    free_str(v2)
+    if p == "color" {
+        g_color = ansi_fg(v)
+    } elif p == "background-color" || p == "background" {
+        g_bg = ansi_bg(v)
+    } elif p == "font-weight" {
+        if v == "bold" || v == "bolder" || str_to_i64(v) >= 600 {
+            g_bold = 1
+        } elif v == "normal" || v == "lighter" {
+            g_bold = 0
+        }
+    } elif p == "font-style" {
+        if v == "italic" || v == "oblique" { g_italic = 1 }
+        if v == "normal" { g_italic = 0 }
+    } elif p == "text-decoration" || p == "text-decoration-line" {
+        if str_contains(v, "underline") == 1 { g_underline = 1 }
+        if v == "none" { g_underline = 0 }
+    } elif p == "display" {
+        if v == "none" { g_hidden = 1 }
+    } elif p == "visibility" {
+        if v == "hidden" { g_hidden = 1 }
+    } elif p == "white-space" {
+        if v == "pre" || v == "pre-wrap" { g_pre = 1 }
+    } elif p == "text-align" {
+        if v == "center" { g_align = 1 }
+        if v == "right" { g_align = 2 }
+        if v == "left" { g_align = 0 }
+    }
+    free_str(p)
+    free_str(v)
+    return
+}
+
+fn apply_decls(decls: str) {
+    mut n = str_length(decls)
+    mut start = 0
+    while start < n {
+        mut semi = find_char(decls, 59, start)
+        if semi < 0 { semi = n }
+        mut d = str_substring(decls, start, semi)
+        apply_decl(d)
+        free_str(d)
+        start = semi + 1
+    }
+    return
+}
+
+fn remove_css_comments(css: str) -> str {
+    mut sb = sb_new()
+    mut i = 0
+    mut n = str_length(css)
+    while i < n {
+        if starts_at(css, i, "/*") {
+            mut e = find_sub(css, "*/", i + 2)
+            if e < 0 { i = n } else { i = e + 2 }
+        } else {
+            sb_append_char(sb, str_char_at(css, i))
+            i = i + 1
+        }
+    }
+    mut out = sb_build(sb)
+    sb_free(sb)
+    out
+}
+
+fn selector_specificity(sel: str) -> i64 {
+    mut s = str_trim(sel)
+    mut sp = str_last_index_of(s, " ")
+    if sp >= 0 {
+        mut rest = str_substring(s, sp + 1, str_length(s))
+        free_str(s)
+        s = str_trim(rest)
+        free_str(rest)
+    }
+    mut spec = 0
+    mut has_tag = 0
+    mut i = 0
+    mut n = str_length(s)
+    while i < n {
+        mut c = str_char_at(s, i)
+        if c == 35 {
+            spec = spec + 100
+            i = i + 1
+            while i < n {
+                mut d = str_char_at(s, i)
+                if d == 46 || d == 35 || d == 58 || d == 91 || d == 32 { break }
+                i = i + 1
+            }
+        } elif c == 46 {
+            spec = spec + 10
+            i = i + 1
+            while i < n {
+                d = str_char_at(s, i)
+                if d == 46 || d == 35 || d == 58 || d == 91 || d == 32 { break }
+                i = i + 1
+            }
+        } elif c == 58 || c == 91 {
+            spec = spec + 10
+            i = i + 1
+        } elif (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 {
+            has_tag = 1
+            i = i + 1
+            while i < n {
+                d = str_char_at(s, i)
+                if (d >= 65 && d <= 90) || (d >= 97 && d <= 122) ||
+                   (d >= 48 && d <= 57) || d == 45 || d == 95 {
+                    i = i + 1
+                } else {
+                    break
+                }
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    if has_tag == 1 { spec = spec + 1 }
+    free_str(s)
+    spec
+}
+
+fn css_insert_rule(sel: str, decls: str, spec: i64) {
+    mut n = vec_len(g_css_sel)
+    mut pos = n
+    while pos > 0 {
+        mut prev = vec_get(g_css_spec, pos - 1)
+        if prev > spec {
+            pos = pos - 1
+        } else {
+            break
+        }
+    }
+    vec_push(g_css_sel, ptr_to_int(sel))
+    vec_push(g_css_decl, ptr_to_int(decls))
+    vec_push(g_css_spec, spec)
+    mut i = n
+    while i > pos {
+        vec_set(g_css_sel, i, vec_get(g_css_sel, i - 1))
+        vec_set(g_css_decl, i, vec_get(g_css_decl, i - 1))
+        vec_set(g_css_spec, i, vec_get(g_css_spec, i - 1))
+        i = i - 1
+    }
+    vec_set(g_css_sel, pos, ptr_to_int(sel))
+    vec_set(g_css_decl, pos, ptr_to_int(decls))
+    vec_set(g_css_spec, pos, spec)
+    return
+}
+
+fn parse_css(css: str) {
+    mut clean = remove_css_comments(css)
+    mut n = str_length(clean)
+    mut i = 0
+    while i < n {
+        while i < n {
+            if is_space(str_char_at(clean, i)) == 0 { break }
+            i = i + 1
+        }
+        if i >= n { break }
+        if str_char_at(clean, i) == 64 {
+            mut b = find_char(clean, 123, i)
+            if b < 0 { break }
+            mut e = find_char(clean, 125, b)
+            if e < 0 { break }
+            i = e + 1
+            continue
+        }
+        b = find_char(clean, 123, i)
+        if b < 0 { break }
+        e = find_char(clean, 125, b)
+        if e < 0 { break }
+        mut sel = str_trim(str_substring(clean, i, b))
+        mut decls = str_substring(clean, b + 1, e)
+        if str_length(sel) > 0 {
+            mut spec = selector_specificity(sel)
+            css_insert_rule(sel, decls, spec)
+        } else {
+            free_str(sel)
+            free_str(decls)
+        }
+        i = e + 1
+    }
+    free_str(clean)
+    return
+}
+
+# ── style stack ──────────────────────────────────────────────────────────
+
+fn push_style() {
+    vec_push(g_st_bold, g_bold)
+    vec_push(g_st_italic, g_italic)
+    vec_push(g_st_underline, g_underline)
+    vec_push(g_st_color, ptr_to_int(g_color))
+    vec_push(g_st_bg, ptr_to_int(g_bg))
+    vec_push(g_st_hidden, g_hidden)
+    vec_push(g_st_pre, g_pre)
+    vec_push(g_st_align, g_align)
+    return
+}
+
+fn pop_style() {
+    if vec_len(g_st_bold) == 0 { return }
+    g_bold = vec_pop(g_st_bold)
+    g_italic = vec_pop(g_st_italic)
+    g_underline = vec_pop(g_st_underline)
+    g_color = int_to_ptr(vec_pop(g_st_color))
+    g_bg = int_to_ptr(vec_pop(g_st_bg))
+    g_hidden = vec_pop(g_st_hidden)
+    g_pre = vec_pop(g_st_pre)
+    g_align = vec_pop(g_st_align)
+    return
+}
+
+fn apply_style(tag: str, attrs: str) {
+    if tag == "a" {
+        g_underline = 1
+        g_color = "\x1b[36m"
+    }
+    if tag == "b" || tag == "strong" || is_heading(tag) == 1 {
+        g_bold = 1
+    }
+    if tag == "i" || tag == "em" || tag == "cite" || tag == "var" {
+        g_italic = 1
+    }
+    if tag == "code" || tag == "kbd" || tag == "samp" || tag == "pre" {
+        g_color = "\x1b[33m"
+    }
+    if tag == "mark" {
+        g_bg = "\x1b[43m"
+    }
+    mut id = get_attr(attrs, "id")
+    mut cls = get_attr(attrs, "class")
+    mut k = 0
+    while k < vec_len(g_css_sel) {
+        mut sel = int_to_ptr(vec_get(g_css_sel, k))
+        if selector_matches(sel, tag, id, cls) == 1 {
+            mut decls = int_to_ptr(vec_get(g_css_decl, k))
+            apply_decls(decls)
+        }
+        k = k + 1
+    }
+    mut inline = get_attr(attrs, "style")
+    if inline != "" {
+        apply_decls(inline)
+        free_str(inline)
+    }
+    if id != "" { free_str(id) }
+    if cls != "" { free_str(cls) }
+    return
+}
+
+# ── HTML parsing ─────────────────────────────────────────────────────────
+
+fn tag_name_from(s: str) -> str {
+    mut n = str_length(s)
+    mut i = 0
+    while i < n {
+        if is_space(str_char_at(s, i)) == 0 { break }
+        i = i + 1
+    }
+    mut j = i
+    while j < n {
+        mut c = str_char_at(s, j)
+        if is_space(c) == 1 || c == 47 || c == 62 { break }
+        j = j + 1
+    }
+    mut raw = str_substring(s, i, j)
+    mut low = str_to_lower(raw)
+    free_str(raw)
+    low
+}
+
+fn find_tag_end(s: str, from: i64) -> i64 {
+    mut n = str_length(s)
+    mut i = from
+    mut quote = 0
+    while i < n {
+        mut c = str_char_at(s, i)
+        if quote == 0 {
+            if c == 34 || c == 39 { quote = c }
+            if c == 62 { return i }
+        } else {
+            if c == quote { quote = 0 }
+        }
+        i = i + 1
+    }
+    -1
+}
+
+fn get_attr(attrs: str, name: str) -> str {
+    mut n = str_length(attrs)
+    mut want = str_to_lower(name)
+    mut i = 0
+    while i < n {
+        while i < n {
+            if is_space(str_char_at(attrs, i)) == 0 { break }
+            i = i + 1
+        }
+        mut ns = i
+        while i < n {
+            mut c = str_char_at(attrs, i)
+            if is_space(c) == 1 || c == 61 || c == 62 { break }
+            i = i + 1
+        }
+        if i == ns {
+            i = i + 1
+            continue
+        }
+        mut an = str_substring(attrs, ns, i)
+        mut anl = str_to_lower(an)
+        free_str(an)
+        while i < n {
+            if is_space(str_char_at(attrs, i)) == 0 { break }
+            i = i + 1
+        }
+        mut val: str = ""
+        mut has_eq = 0
+        if i < n {
+            if str_char_at(attrs, i) == 61 { has_eq = 1 }
+        }
+        if has_eq == 1 {
+            i = i + 1
+            while i < n {
+                if is_space(str_char_at(attrs, i)) == 0 { break }
+                i = i + 1
+            }
+            mut quoted = 0
+            if i < n {
+                mut qc = str_char_at(attrs, i)
+                if qc == 34 || qc == 39 { quoted = 1 }
+            }
+            if quoted == 1 {
+                mut q = str_char_at(attrs, i)
+                i = i + 1
+                mut vs = i
+                while i < n {
+                    if str_char_at(attrs, i) == q { break }
+                    i = i + 1
+                }
+                val = str_substring(attrs, vs, i)
+                if i < n { i = i + 1 }
+            } else {
+                vs = i
+                while i < n {
+                    c = str_char_at(attrs, i)
+                    if is_space(c) == 1 || c == 62 { break }
+                    i = i + 1
+                }
+                val = str_substring(attrs, vs, i)
+            }
+        }
+        if anl == want {
+            free_str(anl)
+            if val != "" {
+                mut d = decode_entities(val)
+                free_str(val)
+                free_str(want)
+                return d
+            }
+            free_str(want)
+            return ""
+        }
+        free_str(anl)
+        if val != "" { free_str(val) }
+    }
+    free_str(want)
+    ""
+}
+
+fn form_begin(attrs: str) {
+    mut action = get_attr(attrs, "action")
+    mut method = get_attr(attrs, "method")
+    mut m = str_to_lower(method)
+    if method != "" { free_str(method) }
+    if str_length(m) == 0 {
+        m = str_concat("get", "")
+    }
+    mut a = ""
+    if str_length(action) == 0 {
+        a = str_concat(g_base_url, "")
+    } else {
+        a = resolve_url(g_base_url, action)
+    }
+    if action != "" { free_str(action) }
+    vec_push(g_form_actions, ptr_to_int(a))
+    vec_push(g_form_methods, ptr_to_int(m))
+    vec_push(g_form_starts, vec_len(g_form_names))
+    vec_push(g_form_counts, 0)
+    g_form_cur = vec_len(g_form_actions) - 1
+    return
+}
+
+fn form_add_field(attrs: str, typ: str) {
+    if g_form_cur < 0 { return }
+    mut name = get_attr(attrs, "name")
+    if str_length(name) == 0 { return }
+    mut t = ""
+    if str_length(typ) > 0 {
+        t = str_to_lower(typ)
+    } else {
+        t = str_to_lower(get_attr(attrs, "type"))
+    }
+    if str_length(t) == 0 {
+        t = str_concat("text", "")
+    }
+    if t == "submit" || t == "reset" || t == "button" || t == "image" || t == "file" {
+        free_str(name)
+        free_str(t)
+        return
+    }
+    mut val = get_attr(attrs, "value")
+    if str_length(val) == 0 {
+        if t == "checkbox" || t == "radio" {
+            val = str_concat("on", "")
+        } else {
+            val = str_concat("", "")
+        }
+    }
+    mut checked = 0
+    if find_ci(attrs, "checked", 0) >= 0 { checked = 1 }
+    vec_push(g_form_names, ptr_to_int(name))
+    vec_push(g_form_values, ptr_to_int(val))
+    vec_push(g_form_types, ptr_to_int(t))
+    vec_push(g_form_checked, checked)
+    return
+}
+
+fn form_end() {
+    if g_form_cur < 0 { return }
+    mut start = vec_get(g_form_starts, g_form_cur)
+    vec_set(g_form_counts, g_form_cur, vec_len(g_form_names) - start)
+    g_form_cur = -1
+    return
+}
+
+fn print_forms() {
+    mut total = vec_len(g_form_actions)
+    if total == 0 {
+        print("(no forms)")
+        return
+    }
+    mut fi = 0
+    while fi < total {
+        mut num = i64s(fi + 1)
+        mut action = int_to_ptr(vec_get(g_form_actions, fi))
+        mut method = int_to_ptr(vec_get(g_form_methods, fi))
+        print("form {num}: {method} {action}")
+        free_str(num)
+        mut start = vec_get(g_form_starts, fi)
+        mut count = vec_get(g_form_counts, fi)
+        mut k = 0
+        while k < count {
+            mut name = int_to_ptr(vec_get(g_form_names, start + k))
+            mut value = int_to_ptr(vec_get(g_form_values, start + k))
+            mut typ = int_to_ptr(vec_get(g_form_types, start + k))
+            mut checked = vec_get(g_form_checked, start + k)
+            if checked == 1 {
+                print("  {name}={value} ({typ}, checked)")
+            } else {
+                print("  {name}={value} ({typ})")
+            }
+            k = k + 1
+        }
+        fi = fi + 1
+    }
+    return
+}
+
+fn url_encode(s: str) -> str {
+    mut sb = sb_new()
+    mut hex = "0123456789ABCDEF"
+    mut i = 0
+    mut n = str_length(s)
+    while i < n {
+        mut c = str_char_at(s, i)
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) ||
+           (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95 || c == 126 {
+            sb_append_char(sb, c)
+        } elif c == 32 {
+            sb_append_char(sb, 43)
+        } else {
+            sb_append_char(sb, 37)
+            sb_append_char(sb, str_char_at(hex, c / 16))
+            sb_append_char(sb, str_char_at(hex, c % 16))
+        }
+        i = i + 1
+    }
+    mut out = sb_build(sb)
+    sb_free(sb)
+    out
+}
+
+fn override_for(name: str, start: i64, argc: i64) -> str {
+    mut i = start
+    while i < argc {
+        mut a = get_arg(i)
+        mut eq = find_char(a, 61, 0)
+        if eq > 0 {
+            mut k = str_substring(a, 0, eq)
+            if k == name {
+                mut v = str_substring(a, eq + 1, str_length(a))
+                free_str(k)
+                return v
+            }
+            free_str(k)
+        }
+        i = i + 1
+    }
+    ""
+}
+
+fn emit_link_marker() {
+    append_link_marker()
+    return
+}
+
+fn handle_link_open(attrs: str) {
+    mut href = get_attr(attrs, "href")
+    mut ok = 0
+    if href != "" {
+        if str_length(href) > 0 && starts_at(href, 0, "javascript:") == 0 {
+            mut u = resolve_url(g_base_url, href)
+            vec_push(g_links, ptr_to_int(u))
+            vec_push(g_link_lines, g_line)
+            g_link_num = vec_len(g_links)
+            g_link_line = g_line
+            g_link_label = sb_new()
+            ok = 1
+        }
+        free_str(href)
+    }
+    push_style()
+    apply_style("a", attrs)
+    if ok == 1 { g_in_link = 1 } else { g_in_link = 0 }
+    return
+}
+
+fn handle_void(tag: str, attrs: str) {
+    if tag == "br" {
+        newline()
+    } elif tag == "hr" {
+        block_break()
+        if g_plain == 1 {
+            emit_raw("---")
+        } else {
+            mut rule = str_repeat("─", g_width)
+            emit_render_raw(rule)
+            free_str(rule)
+        }
+        newline()
+    } elif tag == "img" {
+        mut alt = get_attr(attrs, "alt")
+        if alt == "" {
+            emit_word("[image]")
+        } else {
+            mut m = str_concat("[image: ", alt)
+            mut m2 = str_concat(m, "]")
+            free_str(m)
+            emit_word(m2)
+            free_str(m2)
+            free_str(alt)
+        }
+    } elif tag == "input" {
+        mut typ = get_attr(attrs, "type")
+        mut nm = get_attr(attrs, "name")
+        if typ == "" { typ = str_concat("text", "") }
+        form_add_field(attrs, typ)
+        m = str_concat("[input ", typ)
+        m2 = str_concat(m, " ")
+        mut m3 = str_concat(m2, nm)
+        mut m4 = str_concat(m3, "]")
+        free_str(m)
+        free_str(m2)
+        free_str(m3)
+        emit_word(m4)
+        free_str(m4)
+        if typ != "" { free_str(typ) }
+        if nm != "" { free_str(nm) }
+    } elif tag == "wbr" {
+        return
+    }
+    return
+}
+
+fn handle_open_tag(tag: str, attrs: str, self_closing: i64) {
+    if tag == "base" {
+        mut href = get_attr(attrs, "href")
+        if href != "" {
+            g_base_url = resolve_url(g_base_url, href)
+            free_str(href)
+        }
+        return
+    }
+    if tag == "title" {
+        g_in_title = 1
+        push_style()
+        return
+    }
+    if tag == "style" || tag == "script" || tag == "svg" { return }
+    if tag == "form" { form_begin(attrs) }
+    if is_void_tag(tag) == 1 {
+        handle_void(tag, attrs)
+        return
+    }
+    if self_closing == 1 {
+        push_style()
+        apply_style(tag, attrs)
+        pop_style()
+        return
+    }
+    if tag == "a" {
+        handle_link_open(attrs)
+        return
+    }
+    if tag == "li" {
+        block_break()
+        mut indent = str_repeat("  ", g_list_depth)
+        emit_raw(indent)
+        free_str(indent)
+        if g_list_ordered == 1 {
+            g_list_num = g_list_num + 1
+            mut ns = i64s(g_list_num)
+            mut m = str_concat(ns, ".")
+            free_str(ns)
+            emit_raw(m)
+            free_str(m)
+        } else {
+            emit_raw("•")
+        }
+    } elif tag == "td" || tag == "th" {
+        if g_cell_num > 0 { emit_raw(" |") }
+        g_cell_num = g_cell_num + 1
+    } elif tag == "tr" {
+        block_break()
+        g_cell_num = 0
+    } elif is_block_tag(tag) == 1 {
+        if tag == "p" || is_heading(tag) == 1 || tag == "pre" ||
+           tag == "blockquote" || tag == "table" {
+            para_break()
+        } else {
+            block_break()
+        }
+    }
+    push_style()
+    apply_style(tag, attrs)
+    if tag == "pre" { g_pre = 1 }
+    if tag == "blockquote" { g_quote_depth = g_quote_depth + 1 }
+    if tag == "ul" {
+        g_list_depth = g_list_depth + 1
+        g_list_ordered = 0
+        g_list_num = 0
+    }
+    if tag == "ol" {
+        g_list_depth = g_list_depth + 1
+        g_list_ordered = 1
+        g_list_num = 0
+    }
+    if tag == "textarea" { emit_raw("[textarea]") }
+    if tag == "button" || tag == "th" { g_bold = 1 }
+    return
+}
+
+fn handle_close_tag(tag: str) {
+    if tag == "form" { form_end() }
+    if tag == "title" {
+        g_in_title = 0
+        pop_style()
+        return
+    }
+    if tag == "a" {
+        if g_in_link == 1 {
+            append_link_marker()
+            if g_link_label != 0 {
+                mut label = sb_build(g_link_label)
+                mut trimmed = str_trim(label)
+                sb_free(g_link_label)
+                g_link_label = 0
+                free_str(label)
+                vec_push(g_link_labels, ptr_to_int(trimmed))
+            }
+            g_in_link = 0
+        }
+        pop_style()
+        return
+    }
+    if tag == "li" {
+        newline()
+        pop_style()
+        return
+    }
+    if tag == "ul" || tag == "ol" {
+        if g_list_depth > 0 { g_list_depth = g_list_depth - 1 }
+        block_break()
+        pop_style()
+        return
+    }
+    if tag == "pre" {
+        newline()
+        pop_style()
+        return
+    }
+    if tag == "blockquote" {
+        if g_quote_depth > 0 { g_quote_depth = g_quote_depth - 1 }
+        para_break()
+        pop_style()
+        return
+    }
+    if tag == "tr" {
+        newline()
+        pop_style()
+        return
+    }
+    if tag == "td" || tag == "th" {
+        pop_style()
+        return
+    }
+    if is_block_tag(tag) == 1 {
+        if tag == "p" || is_heading(tag) == 1 || tag == "table" {
+            para_break()
+        } else {
+            block_break()
+        }
+        pop_style()
+        return
+    }
+    if is_void_tag(tag) == 0 {
+        pop_style()
+    }
+    return
+}
+
+fn parse_html(html: str, base: str) {
+    g_base_url = base
+    mut n = str_length(html)
+    mut i = 0
+    mut e: i64 = 0
+    mut content: str = ""
+    mut tag: str = ""
+    while i < n {
+        mut c = str_char_at(html, i)
+        if c == 60 {
+            if starts_at(html, i, "<!--") {
+                e = find_sub(html, "-->", i + 4)
+                if e < 0 { i = n } else { i = e + 3 }
+                continue
+            }
+            if starts_at(html, i, "<!") {
+                e = find_char(html, 62, i + 2)
+                if e < 0 { i = n } else { i = e + 1 }
+                continue
+            }
+            if starts_at(html, i, "</") {
+                e = find_char(html, 62, i + 2)
+                if e < 0 { e = n }
+                content = str_substring(html, i + 2, e)
+                tag = tag_name_from(content)
+                free_str(content)
+                if str_length(tag) > 0 { handle_close_tag(tag) }
+                free_str(tag)
+                i = e + 1
+                continue
+            }
+            e = find_tag_end(html, i + 1)
+            if e < 0 { e = n }
+            content = str_substring(html, i + 1, e)
+            tag = tag_name_from(content)
+            mut trimmed = str_trim(content)
+            mut self_closing = 0
+            mut tl = str_length(trimmed)
+            if tl > 0 {
+                if str_char_at(trimmed, tl - 1) == 47 { self_closing = 1 }
+            }
+            free_str(trimmed)
+            if str_length(tag) == 0 {
+                free_str(content)
+                free_str(tag)
+                i = e + 1
+                continue
+            }
+            if (tag == "script" || tag == "style" || tag == "svg") && self_closing == 0 {
+                mut needle = str_concat("</", tag)
+                mut close = find_ci(html, needle, e + 1)
+                free_str(needle)
+                if close < 0 { close = n }
+                if tag == "style" {
+                    mut css = str_substring(html, e + 1, close)
+                    parse_css(css)
+                    free_str(css)
+                }
+                mut ce = find_char(html, 62, close)
+                if ce < 0 { ce = n }
+                free_str(content)
+                free_str(tag)
+                i = ce + 1
+                continue
+            }
+            handle_open_tag(tag, content, self_closing)
+            free_str(content)
+            free_str(tag)
+            i = e + 1
+        } else {
+            e = find_char(html, 60, i)
+            if e < 0 { e = n }
+            mut raw = str_substring(html, i, e)
+            mut txt = decode_entities(raw)
+            free_str(raw)
+            emit_text(txt)
+            free_str(txt)
+            i = e
+        }
+    }
+    return
+}
+
+# ── render lifecycle ─────────────────────────────────────────────────────
+
+fn free_links() {
+    mut k: i64 = 0
+    if g_links != 0 {
+        k = 0
+        while k < vec_len(g_links) {
+            mut u = int_to_ptr(vec_get(g_links, k))
+            free_str(u)
+            k = k + 1
+        }
+        vec_free(g_links)
+        g_links = 0
+    }
+    if g_link_labels != 0 {
+        k = 0
+        while k < vec_len(g_link_labels) {
+            mut s = int_to_ptr(vec_get(g_link_labels, k))
+            free_str(s)
+            k = k + 1
+        }
+        vec_free(g_link_labels)
+        g_link_labels = 0
+    }
+    if g_link_lines != 0 {
+        vec_free(g_link_lines)
+        g_link_lines = 0
+    }
+    return
+}
+
+fn reset_render(plain: i64, width: i64) {
+    if g_out != 0 { sb_free(g_out) }
+    if g_plain_sb != 0 { sb_free(g_plain_sb) }
+    if g_line_out != 0 { sb_free(g_line_out) }
+    if g_line_plain != 0 { sb_free(g_line_plain) }
+    if g_title_sb != 0 { sb_free(g_title_sb) }
+    free_links()
+    if g_css_sel != 0 {
+        mut ci = 0
+        while ci < vec_len(g_css_sel) {
+            free_str(int_to_ptr(vec_get(g_css_sel, ci)))
+            ci = ci + 1
+        }
+        vec_free(g_css_sel)
+    }
+    if g_css_decl != 0 {
+        mut ci = 0
+        while ci < vec_len(g_css_decl) {
+            free_str(int_to_ptr(vec_get(g_css_decl, ci)))
+            ci = ci + 1
+        }
+        vec_free(g_css_decl)
+    }
+    if g_css_spec != 0 {
+        vec_free(g_css_spec)
+    }
+    if g_st_bold != 0 { vec_free(g_st_bold) }
+    if g_st_italic != 0 { vec_free(g_st_italic) }
+    if g_st_underline != 0 { vec_free(g_st_underline) }
+    if g_st_color != 0 { vec_free(g_st_color) }
+    if g_st_bg != 0 { vec_free(g_st_bg) }
+    if g_st_hidden != 0 { vec_free(g_st_hidden) }
+    if g_st_pre != 0 { vec_free(g_st_pre) }
+    if g_st_align != 0 { vec_free(g_st_align) }
+    if g_link_label != 0 { sb_free(g_link_label); g_link_label = 0 }
+    if g_form_actions != 0 {
+        mut fk = 0
+        while fk < vec_len(g_form_actions) {
+            free_str(int_to_ptr(vec_get(g_form_actions, fk)))
+            free_str(int_to_ptr(vec_get(g_form_methods, fk)))
+            fk = fk + 1
+        }
+        vec_free(g_form_actions)
+        vec_free(g_form_methods)
+        vec_free(g_form_starts)
+        vec_free(g_form_counts)
+        mut nk = 0
+        while nk < vec_len(g_form_names) {
+            free_str(int_to_ptr(vec_get(g_form_names, nk)))
+            free_str(int_to_ptr(vec_get(g_form_values, nk)))
+            free_str(int_to_ptr(vec_get(g_form_types, nk)))
+            nk = nk + 1
+        }
+        vec_free(g_form_names)
+        vec_free(g_form_values)
+        vec_free(g_form_types)
+        vec_free(g_form_checked)
+    }
+    g_out = sb_new()
+    g_plain_sb = sb_new()
+    g_line_out = sb_new()
+    g_line_plain = sb_new()
+    g_title_sb = sb_new()
+    g_links = vec_new()
+    g_link_labels = vec_new()
+    g_link_lines = vec_new()
+    g_form_actions = vec_new()
+    g_form_methods = vec_new()
+    g_form_starts = vec_new()
+    g_form_counts = vec_new()
+    g_form_names = vec_new()
+    g_form_values = vec_new()
+    g_form_types = vec_new()
+    g_form_checked = vec_new()
+    g_form_cur = -1
+    g_css_sel = vec_new()
+    g_css_decl = vec_new()
+    g_css_spec = vec_new()
+    g_st_bold = vec_new()
+    g_st_italic = vec_new()
+    g_st_underline = vec_new()
+    g_st_color = vec_new()
+    g_st_bg = vec_new()
+    g_st_hidden = vec_new()
+    g_st_pre = vec_new()
+    g_st_align = vec_new()
+    g_width = width
+    g_plain = plain
+    g_col = 0
+    g_line = 1
+    g_last_blank = 1
+    g_in_title = 0
+    g_pre = 0
+    g_hidden = 0
+    g_bold = 0
+    g_italic = 0
+    g_underline = 0
+    g_align = 0
+    g_color = ""
+    g_bg = ""
+    g_in_link = 0
+    g_link_num = 0
+    g_link_line = 0
+    g_list_depth = 0
+    g_list_num = 0
+    g_list_ordered = 0
+    g_quote_depth = 0
+    return
+}
+
+fn render_html(html: str, base: str, plain: i64, width: i64) -> str {
+    reset_render(plain, width)
+    parse_html(html, base)
+    block_break()
+    flush_line()
+    mut t = sb_build(g_title_sb)
+    g_page_title = str_trim(t)
+    free_str(t)
+    g_page_text = sb_build(g_plain_sb)
+    mut out = sb_build(g_out)
+    out
+}
+
+# ── fetch / load ─────────────────────────────────────────────────────────
+
+fn http_follow(url: str, post_body: str, force_post: i64) -> str {
+    if g_load_url != "" { free_str(g_load_url) }
+    g_load_url = ""
+    g_load_failed = 0
+    mut cur = str_concat(url, "")
+    mut use_post = force_post
+    cookie_send()
+    mut body = ""
+    if use_post == 1 {
+        body = http_post(cur, "application/x-www-form-urlencoded", post_body, 15000)
+    } else {
+        body = http_get(cur, 15000)
+    }
+    cookie_update()
+    mut status = http_status()
+    mut hops = 0
+    while body != 0 && status >= 300 && status < 400 && hops < 5 {
+        mut loc = flint_http_location()
+        if loc == 0 { break }
+        if str_length(loc) == 0 { break }
+        mut next = resolve_url(cur, loc)
+        free_str(body)
+        free_str(cur)
+        cur = next
+        hops = hops + 1
+        if status == 303 || ((status == 301 || status == 302) && use_post == 1) {
+            use_post = 0
+        }
+        cookie_send()
+        if use_post == 1 {
+            body = http_post(cur, "application/x-www-form-urlencoded", post_body, 15000)
+        } else {
+            body = http_get(cur, 15000)
+        }
+        cookie_update()
+        status = http_status()
+    }
+    if body == 0 {
+        if status != 0 {
+            mut s = i64s(status)
+            print("prism: HTTP status {s}")
+            free_str(s)
+        } else {
+            print("prism: fetch failed (network, TLS, or timeout)")
+        }
+        free_str(cur)
+        g_load_failed = 1
+        return ""
+    }
+    if status < 200 || status >= 300 {
+        if status >= 300 && status < 400 && hops >= 5 {
+            print("prism: too many redirects")
+        } else {
+            mut s = i64s(status)
+            print("prism: HTTP status {s}")
+            free_str(s)
+        }
+        free_str(body)
+        free_str(cur)
+        g_load_failed = 1
+        return ""
+    }
+    g_load_url = cur
+    body
+}
+
+fn http_get_follow(url: str) -> str {
+    http_follow(url, "", 0)
+}
+
+fn http_post_follow(url: str, post_body: str) -> str {
+    http_follow(url, post_body, 1)
+}
+
+fn load_target(target: str) -> str {
+    mut body: str = ""
+    g_load_failed = 0
+    if starts_at(target, 0, "http://") || starts_at(target, 0, "https://") {
+        if g_cache_off == 0 {
+            mut hit = cache_get(target)
+            if hit != "" {
+                if g_load_url != "" { free_str(g_load_url) }
+                g_load_url = str_concat(target, "")
+                return hit
+            }
+        }
+        body = http_get_follow(target)
+        if g_load_failed == 1 { return "" }
+        if g_cache_off == 0 {
+            cache_put(g_load_url, body)
+            if str_eq(target, g_load_url) == 0 { cache_put(target, body) }
+        }
+        return body
+    }
+    if g_load_url != "" { free_str(g_load_url) }
+    g_load_url = ""
+    if starts_at(target, 0, "file://") {
+        mut path = str_substring(target, 7, str_length(target))
+        body = read_file(path)
+        free_str(path)
+    } else {
+        body = read_file(target)
+    }
+    if body == 0 {
+        print("prism: cannot read {target}")
+        g_load_failed = 1
+        return ""
+    }
+    g_load_url = str_concat(target, "")
+    body
+}
+
+fn load_target_post(target: str, post_body: str) -> str {
+    g_load_failed = 0
+    mut body = http_post_follow(target, post_body)
+    if g_load_failed == 1 { return "" }
+    body
+}
+
+fn render_loaded(html: str, final_url: str, plain: i64, width: i64) -> str {
+    if g_page_html != "" { free_str(g_page_html) }
+    if g_page_text != "" { free_str(g_page_text) }
+    if g_page_title != "" { free_str(g_page_title) }
+    if g_page_url != "" { free_str(g_page_url) }
+    g_page_html = ""
+    g_page_text = ""
+    g_page_title = ""
+    g_page_url = ""
+    mut out = render_html(html, final_url, plain, width)
+    g_page_html = html
+    g_page_url = str_concat(final_url, "")
+    out
+}
+
+fn load_and_render(target: str, plain: i64, width: i64) -> str {
+    mut html = load_target(target)
+    if g_load_failed == 1 { return "" }
+    mut final_url = target
+    if g_load_url != "" { final_url = g_load_url }
+    render_loaded(html, final_url, plain, width)
+}
+
+# ── history ──────────────────────────────────────────────────────────────
+
+fn history_current() -> str {
+    if g_history == 0 || g_hist_pos < 0 { return "" }
+    if g_hist_pos >= vec_len(g_history) { return "" }
+    int_to_ptr(vec_get(g_history, g_hist_pos))
+}
+
+fn history_push(url: str) {
+    if g_history == 0 { g_history = vec_new() }
+    mut cur = history_current()
+    if cur != 0 && str_eq(cur, url) == 1 { return }
+    while vec_len(g_history) > g_hist_pos + 1 {
+        mut old = vec_pop(g_history)
+        free_str(int_to_ptr(old))
+    }
+    mut copy = str_concat(url, "")
+    vec_push(g_history, ptr_to_int(copy))
+    g_hist_pos = vec_len(g_history) - 1
+    return
+}
+
+fn history_back() -> i64 {
+    if g_hist_pos <= 0 { return 0 }
+    g_hist_pos = g_hist_pos - 1
+    1
+}
+
+fn history_forward() -> i64 {
+    if g_history == 0 { return 0 }
+    if g_hist_pos + 1 >= vec_len(g_history) { return 0 }
+    g_hist_pos = g_hist_pos + 1
+    1
+}
+
+# ── page display ─────────────────────────────────────────────────────────
+
+fn print_rule() {
+    mut rule = str_repeat("─", g_width)
+    print(rule)
+    print("\n")
+    free_str(rule)
+    return
+}
+
+fn print_header() {
+    if g_plain == 1 { return }
+    if g_page_title != "" {
+        print("\x1b[1m")
+        print(g_page_title)
+        print("\x1b[0m\n")
+    }
+    print("\x1b[2m")
+    print(g_page_url)
+    print("\x1b[0m\n")
+    print_rule()
+    return
+}
+
+fn print_links() {
+    mut n = vec_len(g_links)
+    if n == 0 {
+        print("(no links)")
+        return
+    }
+    mut k = 0
+    while k < n {
+        mut u = int_to_ptr(vec_get(g_links, k))
+        mut line = vec_get(g_link_lines, k)
+        mut label = ""
+        if k < vec_len(g_link_labels) {
+            label = int_to_ptr(vec_get(g_link_labels, k))
+        }
+        mut ns = i64s(k + 1)
+        mut ls = i64s(line)
+        if str_length(label) > 0 {
+            print("[{ns}] line {ls}: {label}")
+        } else {
+            print("[{ns}] line {ls}: {u}")
+        }
+        print("    {u}")
+        free_str(ns)
+        free_str(ls)
+        k = k + 1
+    }
+    return
+}
+
+fn search_page(query: str) -> i64 {
+    if g_page_text == "" || str_length(query) == 0 {
+        print("(no page text)")
+        return 1
+    }
+    mut low = str_to_lower(g_page_text)
+    mut q = str_to_lower(query)
+    mut qn = str_length(q)
+    if qn == 0 {
+        free_str(low)
+        free_str(q)
+        print("(empty query)")
+        return 1
+    }
+    mut pos = 0
+    mut count = 0
+    while pos < str_length(low) {
+        mut rest = str_substring(low, pos, str_length(low))
+        mut idx = str_index_of(rest, q)
+        free_str(rest)
+        if idx < 0 { break }
+        mut at = pos + idx
+        mut start = at - 40
+        if start < 0 { start = 0 }
+        mut end = at + qn + 40
+        if end > str_length(g_page_text) { end = str_length(g_page_text) }
+        mut snippet = str_substring(g_page_text, start, end)
+        mut clean = str_replace(snippet, "\n", " ")
+        free_str(snippet)
+        mut ns = i64s(count + 1)
+        print("match {ns}: ...{clean}...")
+        free_str(ns)
+        free_str(clean)
+        count = count + 1
+        pos = at + qn
+        if pos <= at { break }
+    }
+    free_str(low)
+    free_str(q)
+    if count == 0 {
+        print("(no matches)")
+        return 1
+    }
+    ns = i64s(count)
+    print("{ns} match(es)")
+    free_str(ns)
+    0
+}
+
+fn show_current(plain: i64, width: i64) -> i64 {
+    mut url = history_current()
+    if url == "" {
+        print("prism: empty history")
+        return 1
+    }
+    mut out = load_and_render(url, plain, width)
+    if g_load_failed == 1 { return 1 }
+    if plain == 0 { print_header() }
+    print(out)
+    free_str(out)
+    if g_col > 0 { print("\n") }
+    if plain == 0 {
+        mut n = vec_len(g_links)
+        mut ns = i64s(n)
+        print("")
+        print("[{ns} link(s)] number=follow, l=links, b/f=history, r=reload, s=search, t=title, x=forms, u=url, q=quit")
+        free_str(ns)
+    }
+    0
+}
+
+# ── commands ─────────────────────────────────────────────────────────────
+
+fn usage() -> i64 {
+    print("prism 0.2.0-mvp — terminal-first browser engine")
+    print("")
+    print("usage: prism <command> [arguments]")
+    print("")
+    print("commands:")
+    print("  fetch <url>              GET a URL and write the body to stdout")
+    print("  dump <path>              write a local file to stdout")
+    print("  render [--width N] <url|path>   parse, style, lay out, paint ANSI")
+    print("  text [--width N] <url|path>     plain-text rendering")
+    print("  links <url|path>         list resolved links")
+    print("  title <url|path>         print the document title")
+    print("  forms <url|path>         list collected forms and fields")
+    print("  submit <n> <url|path> [name=value ...]  submit form n")
+    print("  search <query> <url|path>       search the page text")
+    print("  browse [--width N] <url|path>   interactive terminal browser")
+    print("  version                  print the Prism version")
+    print("  help                     print this message")
+    print("")
+    print("fetch uses 15s timeout, up to 5 redirects, HTTPS certificate verification, and an 8 MiB body cap.")
+    0
+}
+
+fn cmd_fetch(url: str) -> i64 {
+    mut body = http_get_follow(url)
+    if g_load_failed == 1 { return 1 }
+    print(body)
+    free_str(body)
+    0
+}
+
+fn cmd_dump(path: str) -> i64 {
+    mut body = read_file(path)
+    if body == 0 {
+        print("prism: cannot read {path}")
+        return 1
+    }
+    print(body)
+    free_str(body)
+    0
+}
+
+fn width_from_args(start: i64, argc: i64) -> i64 {
+    mut i = start
+    while i < argc {
+        mut a = get_arg(i)
+        if a == "--width" && i + 1 < argc {
+            mut n = str_to_i64(get_arg(i + 1))
+            if n >= 20 && n <= 300 { return n }
+        }
+        i = i + 1
+    }
+    mut env = getenv("COLUMNS")
+    if env != 0 {
+        n = str_to_i64(env)
+        if n >= 20 && n <= 300 { return n }
+    }
+    80
+}
+
+fn target_from_args(start: i64, argc: i64) -> str {
+    mut i = start
+    while i < argc {
+        mut a = get_arg(i)
+        if a == "--width" { i = i + 2; continue }
+        if a == "--text" { i = i + 1; continue }
+        if starts_at(a, 0, "--") { i = i + 1; continue }
+        return a
+    }
+    ""
+}
+
+fn cmd_forms(target: str, width: i64) -> i64 {
+    mut out = load_and_render(target, 1, width)
+    if g_load_failed == 1 { return 1 }
+    free_str(out)
+    print_forms()
+    0
+}
+
+fn cmd_submit(form_idx: i64, target: str, start: i64, argc: i64, width: i64) -> i64 {
+    mut out = load_and_render(target, 1, width)
+    if g_load_failed == 1 { return 1 }
+    free_str(out)
+    mut total = vec_len(g_form_actions)
+    if form_idx < 1 || form_idx > total {
+        print("prism: no such form")
+        return 1
+    }
+    mut fi = form_idx - 1
+    mut action = int_to_ptr(vec_get(g_form_actions, fi))
+    mut method = int_to_ptr(vec_get(g_form_methods, fi))
+    mut fstart = vec_get(g_form_starts, fi)
+    mut count = vec_get(g_form_counts, fi)
+    mut sb = sb_new()
+    mut k = 0
+    mut added = 0
+    while k < count {
+        mut name = int_to_ptr(vec_get(g_form_names, fstart + k))
+        mut value = int_to_ptr(vec_get(g_form_values, fstart + k))
+        mut typ = int_to_ptr(vec_get(g_form_types, fstart + k))
+        mut checked = vec_get(g_form_checked, fstart + k)
+        mut include = 1
+        if (typ == "checkbox" || typ == "radio") && checked == 0 { include = 0 }
+        if include == 1 {
+            mut ov = override_for(name, start, argc)
+            mut v = value
+            if ov != "" {
+                mut vc = str_concat(ov, "")
+                free_str(ov)
+                v = vc
+            }
+            if added > 0 { sb_append_char(sb, 38) }
+            mut en = url_encode(name)
+            mut ev = url_encode(v)
+            sb_append(sb, en)
+            sb_append_char(sb, 61)
+            sb_append(sb, ev)
+            free_str(en)
+            free_str(ev)
+            added = added + 1
+        }
+        k = k + 1
+    }
+    mut query = sb_build(sb)
+    sb_free(sb)
+    mut html: str = ""
+    mut final_url: str = ""
+    if method == "post" {
+        html = load_target_post(action, query)
+        if g_load_failed == 1 {
+            free_str(query)
+            return 1
+        }
+        final_url = g_load_url
+    } else {
+        mut sep = "?"
+        if find_char(action, 63, 0) >= 0 { sep = "&" }
+        if str_length(query) == 0 {
+            final_url = str_concat(action, "")
+        } else {
+            final_url = str_concat(action, sep)
+            mut u2 = str_concat(final_url, query)
+            free_str(final_url)
+            final_url = u2
+        }
+        html = load_target(final_url)
+        if g_load_failed == 1 {
+            free_str(final_url)
+            free_str(query)
+            return 1
+        }
+    }
+    free_str(query)
+    mut base = ""
+    if g_load_url != "" {
+        base = str_concat(g_load_url, "")
+    } else {
+        base = str_concat(final_url, "")
+    }
+    mut rendered = render_loaded(html, base, 1, width)
+    if g_page_title != "" {
+        print(g_page_title)
+        print("\n\n")
+    }
+    print(rendered)
+    free_str(rendered)
+    free_str(base)
+    if g_col > 0 { print("\n") }
+    if method != "post" { free_str(final_url) }
+    0
+}
+
+fn cmd_render(target: str, plain: i64, width: i64) -> i64 {
+    mut out = load_and_render(target, plain, width)
+    if g_load_failed == 1 { return 1 }
+    if plain == 0 {
+        print_header()
+    } elif g_page_title != "" {
+        print(g_page_title)
+        print("\n\n")
+    }
+    print(out)
+    free_str(out)
+    if g_col > 0 { print("\n") }
+    0
+}
+
+fn cmd_links(target: str, width: i64) -> i64 {
+    mut out = load_and_render(target, 1, width)
+    if g_load_failed == 1 { return 1 }
+    free_str(out)
+    print_links()
+    0
+}
+
+fn cmd_title(target: str, width: i64) -> i64 {
+    mut out = load_and_render(target, 1, width)
+    if g_load_failed == 1 { return 1 }
+    free_str(out)
+    if g_page_title != "" { print(g_page_title) } else { print("(untitled)") }
+    0
+}
+
+fn cmd_search(query: str, target: str, width: i64) -> i64 {
+    mut out = load_and_render(target, 1, width)
+    if g_load_failed == 1 { return 1 }
+    free_str(out)
+    search_page(query)
+}
+
+fn cmd_browse(target: str, width: i64) -> i64 {
+    if g_history != 0 { vec_free(g_history) }
+    g_history = vec_new()
+    g_hist_pos = -1
+    history_push(target)
+    show_current(0, width)
+    while 1 {
+        mut line = input("prism> ")
+        mut st = input_status()
+        if st != 0 {
+            free_str(line)
+            break
+        }
+        mut cmd = str_trim(line)
+        free_str(line)
+        if str_length(cmd) == 0 {
+            free_str(cmd)
+            continue
+        }
+        if cmd == "q" || cmd == "quit" || cmd == "exit" {
+            free_str(cmd)
+            break
+        }
+        if cmd == "b" {
+            if history_back() == 1 { show_current(0, width) } else { print("(no back history)") }
+        } elif cmd == "f" {
+            if history_forward() == 1 { show_current(0, width) } else { print("(no forward history)") }
+        } elif cmd == "r" {
+            g_cache_off = 1
+            show_current(0, width)
+            g_cache_off = 0
+        } elif cmd == "l" {
+            print_links()
+        } elif cmd == "x" {
+            print_forms()
+        } elif cmd == "t" {
+            if g_page_title != "" { print(g_page_title) } else { print("(untitled)") }
+        } elif cmd == "s" {
+            mut q = input("search> ")
+            search_page(q)
+            free_str(q)
+        } elif cmd == "u" {
+            mut u = input("url> ")
+            if str_length(u) > 0 {
+                history_push(u)
+                show_current(0, width)
+            }
+            free_str(u)
+        } elif cmd == "h" || cmd == "?" {
+            print("commands: number=follow link, l=links, b=back, f=forward, r=reload, s=search, t=title, x=forms, u=url, q=quit")
+        } elif is_digit(str_char_at(cmd, 0)) == 1 {
+            mut idx = str_to_i64(cmd)
+            if idx >= 1 && idx <= vec_len(g_links) {
+                u = int_to_ptr(vec_get(g_links, idx - 1))
+                if is_fetchable(u) == 1 {
+                    history_push(u)
+                    show_current(0, width)
+                } else {
+                    print("prism: cannot open {u}")
+                }
+            } else {
+                print("(no such link)")
+            }
+        } else {
+            print("prism: unknown command: {cmd}")
+        }
+        free_str(cmd)
+    }
+    0
+}
+
+fn main() -> i64 {
+    mut argc = arg_count()
+    if argc < 2 { return usage() }
+    mut command = get_arg(1)
+    if command == "help" || command == "--help" || command == "-h" { return usage() }
+    if command == "version" || command == "--version" {
+        print("0.2.0-mvp")
+        return 0
+    }
+    if command == "fetch" {
+        if argc < 3 { print("prism: fetch needs a URL"); return 2 }
+        return cmd_fetch(get_arg(2))
+    }
+    if command == "dump" {
+        if argc < 3 { print("prism: dump needs a path"); return 2 }
+        return cmd_dump(get_arg(2))
+    }
+    if command == "render" {
+        mut target = target_from_args(2, argc)
+        if target == "" { print("prism: render needs a URL or path"); return 2 }
+        mut width = width_from_args(2, argc)
+        mut plain = 0
+        mut i = 2
+        while i < argc {
+            if get_arg(i) == "--text" { plain = 1 }
+            i = i + 1
+        }
+        return cmd_render(target, plain, width)
+    }
+    if command == "text" {
+        target = target_from_args(2, argc)
+        if target == "" { print("prism: text needs a URL or path"); return 2 }
+        width = width_from_args(2, argc)
+        return cmd_render(target, 1, width)
+    }
+    if command == "links" {
+        target = target_from_args(2, argc)
+        if target == "" { print("prism: links needs a URL or path"); return 2 }
+        width = width_from_args(2, argc)
+        return cmd_links(target, width)
+    }
+    if command == "title" {
+        target = target_from_args(2, argc)
+        if target == "" { print("prism: title needs a URL or path"); return 2 }
+        width = width_from_args(2, argc)
+        return cmd_title(target, width)
+    }
+    if command == "forms" {
+        target = target_from_args(2, argc)
+        if target == "" { print("prism: forms needs a URL or path"); return 2 }
+        width = width_from_args(2, argc)
+        return cmd_forms(target, width)
+    }
+    if command == "submit" {
+        if argc < 4 { print("prism: submit needs a form number and a URL or path"); return 2 }
+        mut fi = str_to_i64(get_arg(2))
+        width = width_from_args(4, argc)
+        return cmd_submit(fi, get_arg(3), 4, argc, width)
+    }
+    if command == "search" {
+        if argc < 4 { print("prism: search needs a query and a URL or path"); return 2 }
+        width = width_from_args(4, argc)
+        return cmd_search(get_arg(2), get_arg(3), width)
+    }
+    if command == "browse" {
+        target = target_from_args(2, argc)
+        if target == "" { print("prism: browse needs a URL or path"); return 2 }
+        width = width_from_args(2, argc)
+        return cmd_browse(target, width)
+    }
+    print("prism: unknown command: {command}")
+    usage()
+    2
+}

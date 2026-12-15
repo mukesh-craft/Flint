@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+<head>
+  <title>Prism &amp; Friends</title>
+  <style>
+    body { color: #e0e0e0; background-color: #101010; }
+    h1 { color: red; }
+    .note { color: yellow; font-style: italic; }
+    #special { color: #00ff00; font-weight: bold; }
+    .a { color: #ff0000; }
+    .b { color: #0000ff; }
+    .center { text-align: center; }
+    .right { text-align: right; }
+    .hidden { display: none; }
+    pre { color: cyan; white-space: pre; }
+    a { color: blue; }
+    .short { color: #abc; }
+  </style>
+  <script>document.write("script must not render")</script>
+</head>
+<body>
+  <h1 id="special">Prism Test Page</h1>
+  <p class="note">A <b>bold</b> and <i>italic</i> paragraph with entities: &amp; &lt; &gt; &#65; &#x42;.</p>
+  <p><b>bold <i>both</i></b></p>
+  <p class="note" id="special">specificity wins</p>
+  <p><span class="a b">source order</span></p>
+  <p class="center">centered line</p>
+  <p class="right">right line</p>
+  <p class="hidden">hidden text must not appear</p>
+  <div class="hidden"><p>hidden child must not appear</p></div>
+  <p><a href="/about">About</a> | <a href="https://example.com/next">Next</a> | <a href="#top">Top</a> | <a href="mailto:dev@example.com">Mail</a></p>
+  <p><span style="color: #ff00ff; font-weight: bold">inline styled</span> <span class="short">short hex</span></p>
+  <p><img src="logo.png" alt="Prism logo"> and <input type="text" name="q"></p>
+  <ul>
+    <li>first item</li>
+    <li>second item</li>
+  </ul>
+  <ol>
+    <li>one</li>
+    <li>two</li>
+  </ol>
+  <blockquote>A quoted line.</blockquote>
+  <pre>pre line 1
+pre line 2</pre>
+  <table><tr><th>Name</th><th>Value</th></tr><tr><td>alpha</td><td>1</td></tr></table>
+  <hr>
+  <p>Tail text for search and wrapping. Tail text for search and wrapping. Tail text for search and wrapping.</p>
+</body>
+</html>

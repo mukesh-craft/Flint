@@ -31,7 +31,7 @@ For each workload the harness:
 2. builds the C and C++ mirrors with `clang -O2` / `clang++ -O2`;
 3. builds the Rust mirror with `rustc -O` when the `.rs` file exists;
 4. runs the Python mirror with `python3`;
-5. reads the program's own `time: <ns>` line (`flint_time_ns` /
+5. reads the program's own `time: <ns>` line (`time_ns` /
    `clock_gettime(CLOCK_MONOTONIC)`), so process startup is outside the
    timed region.
 
@@ -197,6 +197,117 @@ Observed on 2026-10-25 (idle device): `parser.fl` median **896 ms**,
 different build mode. `flintc` rows write `.ll` (text), `clang -c` rows
 write an object — the comparison is not apples-to-apples, as the README says
 next to the table.
+
+## DataFrame: pure-Flint `std/dataframe.fl` vs pandas (2026-12-12)
+
+Workload: `benchmarks/df_bench.fl` (Flint, AOT) and `benchmarks/df_bench.py`
+(pandas 3.1.1 / numpy 2.5.4 / Python 3.14) over identical generated CSVs
+(`benchmarks/gen_df_data.py`, seed 42; 20,000 rows: id, user_id, category,
+qty, value). In-process timing only (compile/import excluded), per-rep
+means over 3-10 reps, and every bench prints checksums that matched on
+both sides. Reproduce: `bash benchmarks/run_df_bench.sh 20000 all`
+(scaling: `bash benchmarks/run_df_bench.sh 80000 load_csv`; serial
+comparison: `DF_THREADS=1 bash benchmarks/run_df_bench.sh 20000 filter_mask`).
+Flint `flintc 0.0.23`, Termux AArch64 (8 cores), this device. This device
+throttles hard under sustained load: pandas load_csv alone measured
+16-94 ms across repeated runs, so treat single-run ratios as having wide
+error bars -- the before/after deltas within a session are the stable
+signal.
+
+Current results (columnar storage + two-stage fused CSV parser; earlier
+measurements in brackets):
+
+| bench (20k rows) | Flint | pandas | ratio |
+|---|---|---|---|
+| load_csv (parse+infer) | 111 ms [724] | 15.6-43.4 ms | 2.5-7.1x slower (thermals) |
+| filter (`value > 500.0`, expr) | 7 ms [90] | 11.2 ms | **0.6x (Flint faster)** |
+| filter_mask (parallel >= 250k rows) | 6 ms | 2.6 ms | 2.3x slower |
+| withcol (`qty * value`, expr) | 7 ms [94] | 5.0 ms | 1.4x slower |
+| groupby sum/mean by category | 18-19 ms [32] | 22-28 ms | **0.8x (Flint faster)** |
+| sort by value desc (full sort) | 20 ms [50] | 11.9 ms | 1.7x slower |
+| value_counts | 1 ms [9] | 4-5 ms | **0.2-0.3x (Flint faster)** |
+| join 20k x 10 on category | 23 ms [35] | 15.1 ms | 1.5x slower |
+| join_users 5k x 2k on user_id | 28 ms [1602] | 7.6 ms | 3.7x slower |
+| stats (mean+std of value) | <1 ms | 1.4 ms | Flint faster (rounding) |
+| write_csv | 39 ms [74] | 181 ms | **0.2x (Flint faster)** |
+
+Scaling (ms per rep, Flint / pandas): load_csv 20k 111/15.6-43.4, 80k 441/46.6;
+groupby 5k 17/21.8, 20k 32/27.9, 80k 135/41.1; filter 20k 7/11.2, 80k 32/6.6.
+
+Speed round (2026-12-13, ns profiler + code-translation copies + scalar
+hashing). Per-op profiler (`--bench=profile`, tracker on) at 20k rows:
+string interning dropped from 69,982 calls / 61 ms to 20,080 calls / 12 ms
+(-71% calls, -80% time) because row copies now translate dictionary codes
+once per column instead of re-interning per cell
+(materialize/merge/join/workers). Single-key groupby and value_counts on
+i64/str/bool keys now hash the scalar/dict-code directly (open-addressing
+table in Flint) instead of formatting a string key and linearly scanning;
+groupby profile 135 -> 102 ms, value_counts wall 9 -> 1 ms. Expression
+column handles/dtypes resolve once at compile time. Wall-clock ratios at
+20k move within thermal noise for the small benches; the stable signals
+are the profiler deltas and the two wall-clock wins above (groupby
+32 -> 18-19 ms, value_counts 9 -> 1 ms, both checksums matching pandas).
+
+CSV parsing method (implemented 2026-12-12, pure Flint): the two-stage
+shape used by simdcsv -- stage 1 locates field boundaries with one C
+bulk scan (`str_find_any`, memchr-style) and classifies/parses
+each field in a single fused char scan over its trimmed range, storing
+only ranges + tentative scalars; stage 2 materializes typed columns
+from those ranges, allocating strings only for str columns (interned)
+and quoted fields. The previous parser built a FlintValue row tree
+first (100k substrings + cells at 20k rows), then made two more passes
+over it. Measured effect of the fused parser alone: load 390 -> 212 ms
+at 20k rows (-46% vs immediately before; -71% vs the first measurement),
+1110 ms at 80k (-32% vs 1629). A follow-up compiler feature then moved
+the classify/parse scans themselves into inline IR
+(`str_classify_range` / `_parse_i64_range` / `_parse_f64_range`,
+lowered in `src/main.cpp` with no runtime C): load 212 -> 114 ms at
+20k (-46% again; -84% vs the first measurement) and 1110 -> 443 ms at
+80k (-60%). Remaining load cost is per-field substring allocation for
+strtod/interning and the boundary scan; the library code itself stays
+pure Flint, with language features living in the compiler.
+
+Parallelism notes: library operations spawn per-chunk workers
+(`thread_spawn`, spec pointers carried as i64 bits, results via
+join returns / preallocated slots, inline fallback if spawn fails) only
+above measured break-even thresholds -- stats partials past 500k rows (serial typed loops got much faster once vec
+reads lowered inline -- 15 ms -> 1 ms at 80k rows, measured -- so the
+parallel break-even moved out), mask/drop-nulls filtering past 250k rows,
+expression filter/withcol past 500k rows (below those, spawn+merge and
+allocator contention lose to serial execution -- measured, see git
+history of this file). `df_set_parallel_threads(n)` forces the setting
+(0 = auto by row count, 1 = always serial); the benchmark runner passes
+it via `--threads`. Workers never touch module mutable globals (the
+compiler enforces this with E0311); expression evaluation over the
+shared compiled tree is global-free.
+
+`write_csv` stays a Flint win: pandas' `to_csv` is its slowest path
+here, while Flint writes one built string -- at the cost of a larger
+file (round-trip float reprs: 689 KB vs 492 KB at 20k rows in the first
+measurement), a trade-off recorded here rather than hidden.
+
+Post-bugfix re-measurement (2026-12-12, after parser depth caps, seeded
+hashing, cross-file type seeding, and self-host parity work): no
+regression -- load_csv 110-114 ms at 20k and 441 ms at 80k across runs,
+all other benches within thermal noise of the table above. The fixes
+were correctness/security/parity items; their cost (two multiplies per
+hash probe, one counter increment per container level) is below
+measurement noise on this device.
+
+Memory and storage (same 20k-row frame, measured 2026-12-12): pandas
+holds the frame in 880 KB of column buffers (`memory_usage(deep=True)`,
+2.9 MiB RSS growth). The columnar Flint frame with the fused parser
+peaks at 2.4 MiB RSS growth during load (ranges + typed columns only;
+steady-state column data ~1-2 MiB). Update (2026-12-13): null bitmaps
+are bit-packed (1 bit/row/col instead of an i64 per row), so steady
+state for this frame is 812,825 B by `df_memory_bytes` -- slightly
+under pandas' 880 KB deep figure (tools/perf_audit.fl measures it). Earlier layouts peaked at 15.6 MiB
+(columnar with row-tree intermediates) and 20.8 MiB (per-cell heap
+objects, ~4-6 MiB steady-state). On disk the source CSV is 511,890 B;
+pandas writes 491,889 B, Flint writes 689,032 B (round-trip float
+reprs). Neither side has a binary format measured here; columnar binary
+(parquet/Arrow on the pandas side) would be several times smaller than
+either CSV.
 
 ## Rules for adding a row
 

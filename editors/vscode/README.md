@@ -10,7 +10,7 @@ completion, hover, go-to-definition, find-references, and a document outline.
 | Syntax highlighting (26 TextMate patterns, keywords generated from the compiler lexer) | `syntaxes/flint.tmLanguage.json` |
 | Bracket matching, auto-closing pairs, `#`/`//` comment continuations, region folding | `language-configuration.json` |
 | Red squiggles with real compiler messages | `flint-lsp` (runs `flintc`) |
-| Keyword / type / declaration / 515-builtin completion | `flint-lsp` |
+| Keyword / type / declaration / 603-builtin completion | `flint-lsp` |
 | Hover with the declaration signature and its doc comment | `flint-lsp` |
 | Go to definition, find all references, document outline | `flint-lsp` |
 

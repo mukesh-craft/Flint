@@ -79,21 +79,23 @@ New here? Work through `tutorial/01_hello.fl` … `tutorial/08_wrap.fl`
   resolved trait impls). `--no-type-check` is the differential oracle. The
   remaining Phase 2 items (typed HIR, full regions, capability types) are in
   [`STATE.md`](STATE.md) §4.2.
-- **Bounded line input** — `flint_input`, `flint_input_i64` and
-  `flint_input_f64` consume exactly one line, cap it at 1 MiB, drain any
+- **Bounded line input** — `input`, `input_i64` and
+  `input_f64` consume exactly one line, cap it at 1 MiB, drain any
   excess, strip CRLF, and report EOF / too-long / invalid / out-of-range /
-  embedded-NUL through `flint_input_status()` instead of guessing. Gate:
+  embedded-NUL through `input_status()` instead of guessing. Gate:
   `tests/test_input.sh` (8/8). See **Reading input** below.
-- **Honest gaps** — escaped closure boxes are allocated with `flint_malloc`
+- **Honest gaps** — escaped closure boxes are allocated with `malloc`
   and are **not freed** (there is no closure destructor yet); `[T]`
   containers (M7) are deferred by decision; `--target` emits cross-target
   `.ll`/`.o` but cannot link or run a cross-target executable; Windows and
   macOS are not executed from this device; and the self-host pipeline is
   complete for the bootstrap, **not feature parity** with the authoritative
   C++ compiler: the function table holds one entry per method name (two
-  trait impls of the same name cannot coexist), lambda-as-a-value parsing is
-  partial, enum equality is absent, and a named function cannot yet be used
-  as a value. The full table is [`COMPATIBILITY.md`](COMPATIBILITY.md) D5.
+  trait impls of the same name cannot coexist), and lambda-as-a-value parsing
+  is partial. The SAFE-8 target is closed: recursive struct equality, enum
+  equality by tag + matching-variant payload, and a named function used as a
+  value all compile and run in the self-host pipeline. The full table is
+  [`COMPATIBILITY.md`](COMPATIBILITY.md) D5.
 
 ## Project provenance and AI assistance
 
@@ -156,8 +158,8 @@ is not reproducible, please open an issue with the file and the claim.
 - **Enums + pattern matching** — exhaustive, value-yielding `match`
 - **Maps, methods, lambdas** — `map{"k": v}`, `s.upper()`, `|x| x + 1`
   closures with by-value captures
-- **Threads + channels** — `flint_thread_create(&fn, arg)` /
-  `flint_thread_join`, `flint_chan_new/send/recv/free` (verified below).
+- **Threads + channels** — `thread_create(&fn, arg)` /
+  `thread_join`, `chan_new/send/recv/free` (verified below).
   `parallel for` bodies currently fail to compile; `chan`-typed
   annotations and method-call syntax (`.send()`) do not exist
 - **Packages** — `flint.toml` next to your program, `import "name"`,
@@ -168,6 +170,23 @@ is not reproducible, please open an issue with the file and the claim.
   `python3 flint-doc` (docs), `flint-lsp` (Rust language server);
   direct `./flint-*` execution fails on Termux (shebang), always
   invoke via `python3`
+
+## Why Flint exists
+
+Flint is a small systems language for devices where C/C++ manual memory
+management is too error-prone, Rust's borrow checker and compile times are
+too expensive, and Go's garbage collector adds pauses and gives up control.
+
+- **vs C/C++**: Flint bounds- and overflow-checks by default, frees through
+  generational leases (`--unsafe` opts out), and keeps C-sized binaries and
+  no runtime GC. It still models C-style UB as loud traps, not silent bugs.
+- **vs Rust**: Flint drops full `Send`/`Sync`/region inference in favor of
+  lexical borrow counting plus a runtime lease backstop. That means simpler
+  diagnostics and faster compiles, at the cost of not proving every path
+  memory-safe statically. It is a pragmatic mid-ground, not a Rust clone.
+- **vs Go**: Flint compiles to native LLVM binaries with no GC pauses and
+  manual-ish lease control, rather than a tracing runtime and interpreter
+  toolchain.
 
 ## Strings: escapes and interpolation
 
@@ -198,7 +217,7 @@ Rules:
 ### String methods
 
 The common operations are native runtime calls, rewritten at parse time
-(`s.upper()` is exactly `flint_str_to_upper(s)`), so they work in JIT and
+(`s.upper()` is exactly `str_to_upper(s)`), so they work in JIT and
 AOT builds with no Python detour. Multi-word names accept both spellings
 (`startswith` / `starts_with`). Lengths and indices count **bytes**, not
 Unicode code points; `upper`, `lower`, `capitalize`, and `title` map ASCII
@@ -226,19 +245,19 @@ the existing `flint_str_*` functions are. The gate is
 
 `bytes` is a checked buffer of bytes, distinct from `[i64]` even though
 both use the runtime's `{ptr, i64}` slice. Allocate it with
-`flint_bytes_alloc(n)` (zero-initialised), index it with `b[i]` (reads
+`bytes_alloc(n)` (zero-initialised), index it with `b[i]` (reads
 zero-extend to 0–255), assign with `b[i] = v` (stores the low 8 bits),
-and release it with `flint_bytes_free(b)`. `len(b)`, `flint_bytes_len`,
-`flint_bytes_data`, `flint_bytes_get`, and `flint_bytes_set` are also
+and release it with `bytes_free(b)`. `len(b)`, `bytes_len`,
+`bytes_data`, `bytes_get`, and `bytes_set` are also
 available.
 
 ```flint
 fn main() -> i64 {
-    b: bytes = flint_bytes_alloc(4)
+    b: bytes = bytes_alloc(4)
     b[0] = 300          # stores 44 (the low 8 bits)
     print(b[0])         # 44
     print(len(b))       # 4
-    flint_bytes_free(b)
+    bytes_free(b)
     0
 }
 ```
@@ -320,7 +339,7 @@ fn main() -> i64 {
     # Error handling: Result/Option, try/?, unwrap — or the err flag
     v2 = Opt.Some(5)
     print(try v2)
-    code = flint_err_occurred()
+    code = err_occurred()
 
     # String + interpolation (UTF-8 bytes; str_length counts bytes,
     # \u00e9-style escapes supported, use str_codepoint_at for code points.
@@ -393,11 +412,11 @@ Elementwise `flt_neg exp log sqrt pow relu sigmoid tanh` ·
 > BLAS). It is what the gate compares the live BLAS path against, and it returns
 > the same answer with no floating-point variance. `flt_matmul` is the fast one.
 
-> `flint_blas_available()` and `flint_blas_backend()` report which path is live.
+> `blas_available()` and `blas_backend()` report which path is live.
 > Both AOT and JIT use OpenBLAS when it is installed. (JIT did not, for a
 > while: `flint_blas.o` reaches `cblas_dgemm` through a weak symbol, and the JIT
 > never loaded the library, so every matmul silently took the portable loop —
-> correct answers, ~11x slower. Back then, `flint_blas_available()` returning 0
+> correct answers, ~11x slower. Back then, `blas_available()` returning 0
 > in JIT mode was the tell; it now returns 1 with OpenBLAS installed.)
 
 ### f32
@@ -520,32 +539,32 @@ clang output.ll runtime.o -o hello
 
 ## Reading input
 
-`flint_input` is the language's line-input primitive — the `input()`/`scanf`
+`input` is the language's line-input primitive — the `input()`/`scanf`
 slot, but bounded and explicit about failure:
 
 ```flint
 fn main() -> i64 {
-    name = flint_input("Name: ")
-    if flint_input_status() != 0 {
+    name = input("Name: ")
+    if input_status() != 0 {
         print("could not read a line")
         return 1
     }
     print("hello {name}")
-    flint_str_free(name)
+    str_free(name)
 
-    n = flint_input_i64("How many: ")
-    if flint_input_status() != 0 {
+    n = input_i64("How many: ")
+    if input_status() != 0 {
         print("that was not a whole number")
         return 2
     }
     print(n * 2)
 
-    x = flint_input_f64("Scale: ")
-    if flint_input_status() != 0 {
+    x = input_f64("Scale: ")
+    if input_status() != 0 {
         print("that was not a number")
         return 3
     }
-    flint_println_f64(x)
+    println_f64(x)
     0
 }
 ```
@@ -562,10 +581,10 @@ The contract:
 
 | call | result |
 |---|---|
-| `flint_input(prompt)` | one line as a heap `str`; the caller owns it (`flint_str_free`) |
-| `flint_input_i64(prompt)` | whole line parsed as `i64`; `0` on any error |
-| `flint_input_f64(prompt)` | whole line parsed as `f64`; `0.0` on any error |
-| `flint_input_status()` | status of the most recent input call |
+| `input(prompt)` | one line as a heap `str`; the caller owns it (`str_free`) |
+| `input_i64(prompt)` | whole line parsed as `i64`; `0` on any error |
+| `input_f64(prompt)` | whole line parsed as `f64`; `0.0` on any error |
+| `input_status()` | status of the most recent input call |
 
 Status codes: `0` ok · `1` EOF before any byte · `2` line longer than 1 MiB
 (the first 1 MiB is returned, the rest is drained) · `3` read error · `4` out
@@ -630,6 +649,8 @@ lsp/target/release/flint-lsp         # Rust language server (stdio):
 ./flintc_prof main.fl -o app         # profiled build, writes profile_report.json
 python3 tools/flamegraph.py profile_report.json flame.svg  # tree SVG view
 python3 tools/flamegraph.py profile_report.json --folded   # folded stacks
+python3 tools/flint_highlight.py main.fl  # ANSI syntax highlighter (Termux)
+bash tools/install_termux_syntax.sh       # native nano highlighting in Termux
 ```
 
 Known tooling gaps (do not rely on these):
@@ -645,7 +666,10 @@ Known tooling gaps (do not rely on these):
 - `flint-lsp` covers diagnostics, completion, hover, definition, references
   and outline; it has no semantic tokens, no formatting request, and refuses
   `rename` with `-32601` rather than half-doing it. VS Code users install the
-  extension in `editors/vscode/` instead of wiring the binary by hand.
+  extension in `editors/vscode/`; Termux nano users run
+  `bash tools/install_termux_syntax.sh` once; Vim/Neovim users use
+  `editors/vim/` and `editors/neovim/`; terminal users can run
+  `tools/flint_highlight.py` directly. See `editors/README.md`.
 
 ## Learn
 
@@ -709,12 +733,12 @@ fn worker(a: i64) -> i64 {
 }
 
 fn main() -> i64 {
-    t = flint_thread_create(&worker, 41)
-    flint_thread_join(t)
-    ch = flint_chan_new(4)
-    flint_chan_send(ch, 42)
-    print(flint_chan_recv(ch))
-    flint_chan_free(ch)
+    t = thread_create(&worker, 41)
+    thread_join(t)
+    ch = chan_new(4)
+    chan_send(ch, 42)
+    print(chan_recv(ch))
+    chan_free(ch)
     0
 }
 ```
@@ -724,8 +748,11 @@ join threads before freeing what they touch. Not working today:
 `parallel for` bodies (`undefined var '__pfor_0'`), `chan`-typed
 variable annotations, and channel method-call syntax — use the plain
 `flint_chan_*` functions above. Aegis leases stay memory-safe across
-threads (generational checks) but do NOT prevent data races — use
-channels for handoff.
+threads (generational checks). Worker functions that reach a mutable
+global, directly or through a helper, are rejected at compile time. The
+thread entry ABI is a function pointer plus one copied `i64`, so there is
+no closure-capture path; FFI callbacks and hand-built native threads are
+outside the checker. Use channels for handoff.
 
 ## Standard library
 
@@ -743,10 +770,10 @@ runtime/*.c`, 2026-10-25), all reachable from Flint as `flint_*` builtins
 constants `pi e tau inf nan`.
 
 ```flint
-print(flint_factorial(10))      # 3628800
-print(flint_gcd_i64(12, 18))     # 6
-print(flint_degrees(flint_pi()))  # 180
-print(flint_gamma(5.0))         # 24
+print(factorial(10))      # 3628800
+print(gcd_i64(12, 18))     # 6
+print(degrees(pi()))  # 180
+print(gamma(5.0))         # 24
 ```
 
 Descriptive statistics take a `vec` of i64 and return a scalar:
@@ -761,25 +788,25 @@ statistics that arrive one value at a time.
 and `%d %i %u %f %F %e %E %g %G %s %c %p %%`.
 
 ```flint
-r = flint_formatd2("n=%d x=%.2f", 3.5, 42)
+r = formatd2("n=%d x=%.2f", 3.5, 42)
 print(r)   # n=42 x=3.50
-flint_str_free(r)
+str_free(r)
 ```
 
 > **Note:** an LLVM variadic function needs `isVarArg` plus every call site
 > lowered to the platform's variadic ABI, which the compiler does not do. Rather
 > than register a fixed `(char*)` signature and read the arguments after the
 > format string as **garbage**, the compiler exposes fixed-arity shims
-> (`flint_format1..4`, `flint_formatd1..4`, `flint_formats1..3`) whose
+> (`format1..4`, `formatd1..4`, `formats1..3`) whose
 > signatures the verifier checks.
 
 ### Collections — `flint_coll.c` (new) and `runtime.c`
 
 Existing: `vec` (dynamic array), `sb` (string builder), `map`, `chan`.
 
-Added: `flint_sort_i64` / `flint_sort_desc_i64` (quicksort with median-of-three,
+Added: `sort_i64` / `sort_desc_i64` (quicksort with median-of-three,
 depth-limited, heapsort fallback) · `flint_sort_i64_stable` (merge sort) ·
-`flint_bsearch_i64` · `flint_set_*` (open-addressed hash set) ·
+`bsearch_i64` · `flint_set_*` (open-addressed hash set) ·
 `flint_heap_*` (binary min-heap / priority queue) · `flint_deque_*` (ring
 buffer, O(1) both ends).
 
@@ -790,39 +817,39 @@ buffer, O(1) both ends).
 copied by value and lose the lock) · `flint_rng_*` (xoshiro256\*\*, seeded from
 `/dev/urandom`).
 
-> `flint_rand_f64` is a plain LCG: fine for jitter, **wrong for keys, tokens
-> and nonces**. `flint_rng_below` rejection-samples, because `u64 % n` biases
+> `rand_f64` is a plain LCG: fine for jitter, **wrong for keys, tokens
+> and nonces**. `rng_below` rejection-samples, because `u64 % n` biases
 > toward low values.
 
 ### Command-line parsing — `flint_util.c`
 
-`flint_cli_new` / `_flag` / `_opt` / `_parse` / `_get_str` / `_get_i64` /
+`cli_new` / `_flag` / `_opt` / `_parse` / `_get_str` / `_get_i64` /
 `_has` / `_positional` / `_usage`. Supports `--name=v` and `--name v`, bundled
 short flags, and `--`. An **unknown option is an error**, not a silent default —
 a typo must not become a default.
 
 ```flint
-cli: ptr = flint_cli_new("prog")
-flint_cli_flag(cli, "verbose", 118, 0)     # 'v'
-flint_cli_opt(cli, "output", 111, 0)       # 'o'
-flint_cli_parse(cli, flint_arg_count(), flint_get_argv())
-print(flint_cli_get_str(cli, "output"))
+cli: ptr = cli_new("prog")
+cli_flag(cli, "verbose", 118, 0)     # 'v'
+cli_opt(cli, "output", 111, 0)       # 'o'
+cli_parse(cli, arg_count(), get_argv())
+print(cli_get_str(cli, "output"))
 ```
 
 ### Config formats — `flint_value.c`, `flint_toml.c`, `flint_yaml.c`
 
 One dynamic-value model (`flint_value_*`) shared by every format, so TOML and
-JSON are walked with the same code: `flint_value_obj_get`, `flint_value_path`
+JSON are walked with the same code: `value_obj_get`, `value_path`
 (`"server.http.port"`), typed accessors that return a default on a type
-mismatch rather than coercing, `flint_value_encode`, `flint_value_clone`,
-`flint_value_free`.
+mismatch rather than coercing, `value_encode`, `value_clone`,
+`value_free`.
 
-`flint_toml_parse` — TOML v1.0.0: tables, arrays of tables, dotted keys, inline
+`toml_parse` — TOML v1.0.0: tables, arrays of tables, dotted keys, inline
 tables, all four integer forms with underscores, floats with `inf`/`nan`,
 basic/literal/multi-line strings with line-continuation folding, and the four
 date/time forms normalised to RFC 3339.
 
-`flint_yaml_parse` — block mappings and sequences (including a sequence at the
+`yaml_parse` — block mappings and sequences (including a sequence at the
 same indent as its key), flow collections, literal `|` and folded `>` block
 scalars with chomping, plain/quoted scalars, comments, document marker. Tags,
 directives, anchors and merge keys are **rejected with a line and column**
@@ -878,15 +905,19 @@ for the C/C++ columns):
 
 | Benchmark | Flint default | Flint `--unsafe` | C | C++ | Python |
 |-----------|---------------|------------------|---|-----|--------|
-| sum_array 10M | 19.3 ms | 16.4 ms | 9.2 ms | 9.8 ms | 175.7 ms |
-| pi 100M iters | 777.5 ms | n/m | 782.8 ms | 778.8 ms | >60 s (timeout) |
-| primes 10M | 542.9 ms | 481.4 ms | 199.1 ms | 203.9 ms | 2,092 ms |
-| fib(45) | 12,735 ms | 8,483 ms (single run; not a stable speedup) | 9,328 ms | 9,333 ms | skipped (est. 10+ min) |
-| strrev (100K builder) | ~1.0 ms | ~0.95 ms | 5.5 ms | 32.0 ms | 444.9 ms |
+| sum_array 10M | 12.3 ms | n/m | 9.2 ms | 8.8 ms | 170 ms |
+| pi 100M iters | 717 ms | n/m | 727 ms | 734 ms | 83.2 s |
+| primes 10M | 462 ms | n/m | 195 ms | 195 ms | 1,898 ms |
+| fib(45) | 7,766 ms | n/m | 8,549 ms | 8,550 ms | skipped |
+| strrev (100K builder) | 4.4 ms | n/m | 6.0 ms | 31.5 ms | 408 ms |
 | matmul 500² (10 iters, AOT) | 42.6 ms | n/m | 428.4 ms (naive) | n/m | 42.7 ms (numpy 2.4.4) |
 
-`--unsafe` skips overflow + bounds checks: faster, but drops the safety
-that justifies Flint vs C. Failures and skips reported as-is, not hidden.
+`--unsafe` skips overflow + bounds checks; not re-measured this session.
+Numbers are medians of 3 runs on Termux AArch64 (2026-11-01), AOT `-O2`.
+Flint `primes` uses `[i64]` (8-byte elements); the byte representation
+(185.8 ms vs C 195.5 ms) is in `benchmarks/controls/`.
+The `fib(45)` row reflects the closed-world bounded-range analysis that
+elides overflow checks for whole-program executables.
 
 Note (2026-10-26): the `fib(45)` default cell is history. A closed-world
 bounded-range analysis (`STATE.md` §4.3) proves the
@@ -1026,14 +1057,17 @@ What exists and how to run it (file lists and line counts verified
 | `tests/` runners | `run.sh` 116, `run_tutorial.sh` 18, `test_registry.sh` 43 | 177 | `bash tests/test_registry.sh` |
 | diagnostic catalogs | `docs/errors-cpp.md` (149 fixed-pattern diagnostics over 157 codes, including W0001/W0002) + `docs/errors.md` (149 emitter codes) | — | `bash tests/test_errors_cpp.sh` · `bash tests/test_errors.sh` |
 | `benchmarks/` workloads | 6 shootout `.fl` (`fib` 15, `fib2` 11, `pi` 23, `primes` 33, `strrev` 34, `sum_array` 31) + 13 `test_*` probes (86) | 233 | `bash tools/bench_compare.sh` |
-| `benchmarks/` mirrors | 7 workloads in C, C++, Python (+numpy matmul mirror) + 2 Rust oracle mirrors + the iterative `fib_iter` set | 461 | `clang -O2` / `g++` / `python3` / `rustc` |
+| `benchmarks/` mirrors | 7 workloads in C, C++, Python (+numpy matmul mirror) + 2 Rust oracle mirrors + the iterative `fib_iter` set + the DataFrame pandas mirror | 628 | `clang -O2` / `g++` / `python3` / `rustc` |
 | `benchmarks/` iterative fib | `fib_iter` in Flint/C/C++/Rust/Python, same iterative algorithm | 122 | `bash tools/bench_compare.sh fib_iter` |
 | `runtime/rust/` stdlib modules | `no_std` Rust: CSV parser, SHA-256/HMAC/AES-256-CTR/GCM (RustCrypto), SQLite wrapper over libsqlite3 | — | `bash tests/test_rust_stdlib.sh ./flintc` |
-| HTTPS | `flint_http_get`/`post` over the platform libcurl; verification always on, bodies capped at 8 MiB | — | `bash tests/test_https.sh ./flintc` |
+| HTTPS | `http_get`/`post` over the platform libcurl; verification always on, bodies capped at 8 MiB | — | `bash tests/test_https.sh ./flintc` |
 | `tests/rust/` FFI + oracle | 4 Rust sources, 2 Flint FFI programs; both ABI directions + 2 result oracles | — | `bash tests/test_rust_ffi.sh ./flintc` · `bash tests/test_rust_oracle.sh ./flintc` |
-| `lsp/` language server | Rust, `serde_json` only; 21 unit tests + 31 protocol checks + keyword/builtin drift gates | — | `bash tests/test_lsp.sh ./flintc` |
+| `lsp/` language server | Rust, `serde_json` only; 21 unit tests + 34 protocol checks + keyword/builtin drift gates | — | `bash tests/test_lsp.sh ./flintc` |
 | `editors/vscode/` extension | manifest, TextMate grammar (26 patterns), language config, stdio client | — | `python3 tools/check_vscode_extension.py` |
-| `tutorial/` lessons | 8 (`01_hello`–`08_wrap`), each with `EXPECT` checks | 198 | `bash tests/run_tutorial.sh ./flintc` |
+| `editors/nano/` | GNU nano syntax file for Termux; nano includes it from `$PREFIX/share/nano` | — | `bash tests/test_highlight.sh` |
+| `editors/vim/` + `editors/neovim/` | Vim/Neovim syntax, `*.fl` filetype, Neovim built-in LSP setup | — | `bash tests/test_highlight.sh` |
+| `tools/flint_highlight.py` | dependency-free ANSI highlighter for Termux terminals; keyword table checked against the lexer | — | `bash tests/test_highlight.sh` |
+| `tutorial/` lessons | 8 (`01_hello`–`08_wrap`), each with `EXPECT` checks | 211 | `bash tests/run_tutorial.sh ./flintc` |
 | `stage1/` Flint lexer | `lexer.fl` + edge corpora, byte-identical to `--dump-tokens` | — | `bash tests/test_lexdiff.sh ./flintc` |
 | `agent-bench/` tasks | 5 tasks (`TASK.md` + `expected.txt` + `reference.fl` each, 136 lines) + `check.sh` 24 | 160 | `bash agent-bench/check.sh ./flintc` |
 

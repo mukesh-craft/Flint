@@ -94,11 +94,11 @@ fn main() -> i64 {
 
     # ---- xavier init stays inside the Glorot bound
     x = flt_create_2d(4, 4)
-    flint_srand(7)
+    srand(7)
     flt_xavier_uniform(x, 1.0)
-    bound = flint_sqrt(6.0 / 8.0)
+    bound = sqrt(6.0 / 8.0)
     v = flt_get_at(x, 0)
-    print(flint_is_finite(v))
+    print(is_finite(v))
     print(v <= bound)
     print(v >= -bound)
     # want: 1 1 1

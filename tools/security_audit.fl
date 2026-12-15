@@ -1,0 +1,255 @@
+# In-house security audit (pure Flint; FF-3).
+#
+# Bounded exhaustive model of the AEGIS lease protocol, ported from
+# tests/aegis_protocol_model.py (which mirrors runtime/flint_aegis.c):
+# a lease is (slot, generation); a slot is live only while its
+# generation matches; free retires the generation; a reused slot gets
+# a new generation. We enumerate every reachable state over a small
+# table (BFS to depth 7) and assert the protocol invariants. This is
+# bounded model checking, not a machine-checked proof.
+#
+# State packing: 8 bits per slot -- gen(2) | live(1)<<2 |
+# borrow(3)<<3 | ptr(1)<<6; two slots per i64 state key.
+#
+# Expected output (must match the Python model):
+#   aegis-model: 118 states, 4000 transitions, invariants hold
+# Run: ./flintc tools/security_audit.fl
+#      ./flintc tools/security_audit.fl -o audit.bin --no-run && ./audit.bin
+fn sa_gen(s: i64, slot: i64) -> i64 {
+    (s >> (slot * 8)) & 3
+}
+
+fn sa_live(s: i64, slot: i64) -> i64 {
+    (s >> (slot * 8 + 2)) & 1
+}
+
+fn sa_borrow(s: i64, slot: i64) -> i64 {
+    (s >> (slot * 8 + 3)) & 7
+}
+
+fn sa_ptr(s: i64, slot: i64) -> i64 {
+    (s >> (slot * 8 + 6)) & 1
+}
+
+fn sa_set_slot(s: i64, slot: i64, gen: i64, live: i64, borrow: i64, p: i64) -> i64 {
+    base = slot * 8
+    cleared = s & ~(127 << base)
+    cleared | (gen << base) | (live << (base + 2)) | (borrow << (base + 3)) | (p << (base + 6))
+}
+
+fn sa_valid(s: i64, slot: i64, gen: i64) -> i64 {
+    if slot < 0 || slot >= 2 {
+        return 0
+    }
+    if sa_live(s, slot) == 1 && sa_ptr(s, slot) == 1 && sa_gen(s, slot) == gen {
+        return 1
+    }
+    0
+}
+
+fn sa_next_gen(g: i64) -> i64 {
+    mut ng = (g + 1) % 4
+    if ng == 0 {
+        ng = 1
+    }
+    ng
+}
+
+fn sa_alloc(s: i64, slot: i64) -> i64 {
+    if sa_live(s, slot) == 1 {
+        return -1
+    }
+    sa_set_slot(s, slot, sa_next_gen(sa_gen(s, slot)), 1, 0, 1)
+}
+
+fn sa_free(s: i64, slot: i64, gen: i64) -> i64 {
+    if sa_valid(s, slot, gen) == 0 {
+        return -1
+    }
+    if sa_borrow(s, slot) > 0 {
+        return -1
+    }
+    sa_set_slot(s, slot, sa_next_gen(sa_gen(s, slot)), 0, 0, 0)
+}
+
+fn sa_borrow_op(s: i64, slot: i64, gen: i64) -> i64 {
+    if sa_valid(s, slot, gen) == 0 {
+        return -1
+    }
+    sa_set_slot(s, slot, sa_gen(s, slot), sa_live(s, slot), sa_borrow(s, slot) + 1, sa_ptr(s, slot))
+}
+
+fn sa_unborrow(s: i64, slot: i64, gen: i64) -> i64 {
+    if sa_valid(s, slot, gen) == 0 {
+        return -1
+    }
+    b = sa_borrow(s, slot)
+    if b <= 0 {
+        return -1
+    }
+    sa_set_slot(s, slot, sa_gen(s, slot), sa_live(s, slot), b - 1, sa_ptr(s, slot))
+}
+
+fn sa_access(s: i64, slot: i64, gen: i64) -> i64 {
+    if sa_valid(s, slot, gen) == 1 {
+        s
+    } else {
+        -1
+    }
+}
+
+fn sa_step(s: i64, op: i64) -> i64 {
+    if op < 2 {
+        return sa_alloc(s, op)
+    }
+    li = (op - 2) / 6
+    kk = (op - 2) % 6
+    slot = li / 4
+    gen = li % 4
+    if kk == 0 {
+        return sa_free(s, slot, gen)
+    }
+    if kk == 1 {
+        return sa_borrow_op(s, slot, gen)
+    }
+    if kk == 2 {
+        return sa_unborrow(s, slot, gen)
+    }
+    if kk == 3 {
+        return sa_access(s, slot, gen)
+    }
+    if kk == 4 {
+        return sa_access(s, slot, gen)
+    }
+    s
+}
+
+fn sa_invariants(s: i64) -> i64 {
+    mut slot: i64 = 0
+    while slot < 2 {
+        if sa_borrow(s, slot) < 0 {
+            return 0
+        }
+        g = sa_gen(s, slot)
+        if g < 0 || g >= 4 {
+            return 0
+        }
+        if sa_live(s, slot) == 1 {
+            if g == 0 || sa_ptr(s, slot) == 0 {
+                return 0
+            }
+        } else {
+            if sa_borrow(s, slot) != 0 {
+                return 0
+            }
+        }
+        slot = slot + 1
+    }
+    1
+}
+
+fn sa_seen_has(seen: ptr, s: i64) -> i64 {
+    mut i: i64 = 0
+    while i < vec_len(seen) {
+        if vec_get(seen, i) == s {
+            return 1
+        }
+        i = i + 1
+    }
+    0
+}
+
+fn sa_fail(msg: str, s: i64) -> i64 {
+    print(msg)
+    print(s)
+    1
+}
+
+fn main() -> i64 {
+    # Source sanity: the C runtime under audit must be present and
+    # expose the alloc entry point the model mirrors.
+    src = read_file("runtime/flint_aegis.c")
+    if err_occurred() == 1 {
+        print("security-audit: cannot read runtime/flint_aegis.c")
+        return 1
+    }
+    if str_contains(src, "flint_aegis_alloc") == 0 {
+        print("security-audit: flint_aegis_alloc missing from runtime/flint_aegis.c")
+        return 1
+    }
+    str_free(src)
+    seen = vec_new()
+    qstates = vec_new()
+    qdepth = vec_new()
+    vec_push(seen, 0)
+    vec_push(qstates, 0)
+    vec_push(qdepth, 0)
+    mut head: i64 = 0
+    mut transitions: i64 = 0
+    while head < vec_len(qstates) {
+        s = vec_get(qstates, head)
+        d = vec_get(qdepth, head)
+        head = head + 1
+        if sa_invariants(s) == 0 {
+            return sa_fail("security-audit: invariant violated at state", s)
+        }
+        if d == 7 {
+            continue
+        }
+        mut op: i64 = 0
+        while op < 50 {
+            transitions = transitions + 1
+            ns = sa_step(s, op)
+            if ns >= 0 {
+                if sa_invariants(ns) == 0 {
+                    return sa_fail("security-audit: invariant violated at state", ns)
+                }
+                if sa_seen_has(seen, ns) == 0 {
+                    vec_push(seen, ns)
+                    vec_push(qstates, ns)
+                    vec_push(qdepth, d + 1)
+                    if vec_len(seen) > 200000 {
+                        print("security-audit: state cap reached")
+                        return 2
+                    }
+                }
+            }
+            op = op + 1
+        }
+    }
+    # Targeted stale-handle check: allocate, free, reuse the same
+    # slot; every old generation must fail validation.
+    mut s2 = sa_alloc(0, 0)
+    oldgen = sa_gen(s2, 0)
+    s2 = sa_free(s2, 0, oldgen)
+    s2 = sa_alloc(s2, 0)
+    newgen = sa_gen(s2, 0)
+    if newgen == oldgen {
+        print("security-audit: generation not retired on reuse")
+        return 1
+    }
+    if sa_valid(s2, 0, oldgen) != 0 {
+        print("security-audit: stale lease survived slot reuse")
+        return 1
+    }
+    if sa_valid(s2, 0, newgen) != 1 {
+        print("security-audit: fresh lease rejected")
+        return 1
+    }
+    s2 = sa_free(s2, 0, newgen)
+    if sa_valid(s2, 0, newgen) != 0 {
+        print("security-audit: freed lease still valid")
+        return 1
+    }
+    sb = sb_new()
+    sb_append(sb, "aegis-model: ")
+    sb_append_i64(sb, vec_len(seen))
+    sb_append(sb, " states, ")
+    sb_append_i64(sb, transitions)
+    sb_append(sb, " transitions, invariants hold")
+    out = sb_build(sb)
+    sb_free(sb)
+    print(out)
+    str_free(out)
+    0
+}

@@ -16,7 +16,7 @@ fn main() -> i64 {
     wid = ag_track_tensor(w)
     y = ag_mul(w, x)
     loss = mse_loss(y, tgt)
-    flint_println("loss-before")
+    println("loss-before")
 
     opt = adam_create(0.1)
     adam_add_param(opt, wid, 1)
@@ -30,7 +30,7 @@ fn main() -> i64 {
 
     y2 = ag_mul(w, x)
     loss2 = mse_loss(y2, tgt)
-    flint_println("loss-after")
+    println("loss-after")
 
     adam_destroy(opt)
 
@@ -39,7 +39,7 @@ fn main() -> i64 {
     sgd_step(sgd)
     sgd_destroy(sgd)
 
-    flint_println("adam-sgd-ok")
+    println("adam-sgd-ok")
 
     ag_cleanup()
     flt_destroy(lg)

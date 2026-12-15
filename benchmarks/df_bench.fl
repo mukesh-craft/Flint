@@ -1,0 +1,252 @@
+# DataFrame benchmark (Flint side): the pure-Flint std/dataframe.fl library
+# vs pandas (benchmarks/df_bench.py is the mirror; same data, same ops,
+# same checksums). Timings are in-process (flint_time_ns around the op loop,
+# compile/import excluded) and printed as: <bench> <ms per rep>
+# <checksum...>. Run via benchmarks/run_df_bench.sh.
+import "std.dataframe"
+
+fn milli(x: f64) -> i64 {
+    ((x * 1000.0) + 0.5) as i64
+}
+
+fn report(name: str, ms: i64, c1: i64, c2: i64) {
+    sb = sb_new()
+    sb_append(sb, name)
+    sb_append_char(sb, 32)
+    sb_append_i64(sb, ms)
+    sb_append_char(sb, 32)
+    sb_append_i64(sb, c1)
+    sb_append_char(sb, 32)
+    sb_append_i64(sb, c2)
+    s = sb_build(sb)
+    sb_free(sb)
+    print(s)
+    str_free(s)
+}
+
+fn want(name: str, only: str) -> i64 {
+    if str_compare(only, "") == 0 {
+        return 1
+    }
+    if str_compare(only, "all") == 0 {
+        return 1
+    }
+    if str_compare(name, only) == 0 {
+        return 1
+    }
+    0
+}
+
+fn main() -> i64 {
+    cli: ptr = cli_new("df_bench")
+    cli_opt(cli, "bench", 98, 0)
+    cli_opt(cli, "threads", 116, 0)
+    cli_parse(cli, arg_count(), get_argv())
+    only = cli_get_str(cli, "bench")
+    df_set_parallel_threads(cli_get_i64(cli, "threads"))
+    mut sales_path = cli_positional(cli, 0)
+    mut users_path = cli_positional(cli, 1)
+    mut targets_path = cli_positional(cli, 2)
+    if str_compare(sales_path, "") == 0 {
+        sales_path = "benchmarks/df_sales.csv"
+    }
+    if str_compare(users_path, "") == 0 {
+        users_path = "benchmarks/df_users.csv"
+    }
+    if str_compare(targets_path, "") == 0 {
+        targets_path = "benchmarks/df_targets.csv"
+    }
+
+    # ---- load_csv (3 reps) ----
+    if want("load_csv", only) == 1 {
+        mut t0 = time_ns()
+        mut rep = 0
+        mut rows = 0
+        while rep < 3 {
+            d = df_read_csv(sales_path)
+            rows = df_nrows(d)
+            df_free(d)
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 3000000
+        report("load_csv", ms, rows, 0)
+    }
+
+    # Preload once for the remaining benches.
+    df = df_read_csv(sales_path)
+
+    if want("filter", only) == 1 {
+        mut t0 = time_ns()
+        mut rep = 0
+        while rep < 5 {
+            r = df_filter_expr(df, "value > 500.0")
+            df_free(r)
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 15000000
+        r = df_filter_expr(df, "value > 500.0")
+        report("filter", ms, df_nrows(r), df_col_sum_i64(r, "qty"))
+        df_free(r)
+    }
+
+    if want("filter_mask", only) == 1 {
+        mask = vec_new()
+        mut mi = 0
+        while mi < df_nrows(df) {
+            vec_push(mask, mi % 2)
+            mi = mi + 1
+        }
+        mut t0 = time_ns()
+        mut rep = 0
+        while rep < 5 {
+            r = df_filter_mask(df, mask)
+            df_free(r)
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 15000000
+        r = df_filter_mask(df, mask)
+        report("filter_mask", ms, df_nrows(r), df_col_sum_i64(r, "qty"))
+        df_free(r)
+        vec_free(mask)
+    }
+
+    if want("withcol", only) == 1 {
+        mut t0 = time_ns()
+        mut rep = 0
+        while rep < 5 {
+            r = df_with_column_expr(df, "revenue", "qty * value")
+            df_free(r)
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 15000000
+        r = df_with_column_expr(df, "revenue", "qty * value")
+        report("withcol", ms, df_col_count(r, "revenue"), milli(df_col_sum_f64(r, "revenue")))
+        df_free(r)
+    }
+
+    if want("groupby", only) == 1 {
+        mut t0 = time_ns()
+        mut rep = 0
+        while rep < 5 {
+            r = df_group_agg(df, "category", "qty:sum,value:mean", 1)
+            df_free(r)
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 15000000
+        r = df_group_agg(df, "category", "qty:sum,value:mean", 1)
+        report("groupby", ms, df_get_i64(r, 0, "qty_sum"), milli(df_get_f64(r, 0, "value_mean")))
+        df_free(r)
+    }
+
+    if want("sort_top", only) == 1 {
+        mut t0 = time_ns()
+        mut rep = 0
+        while rep < 3 {
+            r = df_sort(df, "value", 1)
+            df_free(r)
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 9000000
+        r = df_sort(df, "value", 1)
+        report("sort_top", ms, df_get_i64(r, 0, "id"), milli(df_get_f64(r, 0, "value")))
+        df_free(r)
+    }
+
+    if want("value_counts", only) == 1 {
+        mut t0 = time_ns()
+        mut rep = 0
+        while rep < 5 {
+            r = df_value_counts(df, "category")
+            df_free(r)
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 15000000
+        r = df_value_counts(df, "category")
+        report("value_counts", ms, df_get_i64(r, 0, "count"), df_nrows(r))
+        df_free(r)
+    }
+
+    if want("join", only) == 1 {
+        targets = df_read_csv(targets_path)
+        mut t0 = time_ns()
+        mut rep = 0
+        while rep < 3 {
+            r = df_join(df, targets, "category", "category", "inner")
+            df_free(r)
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 9000000
+        r = df_join(df, targets, "category", "category", "inner")
+        report("join", ms, df_nrows(r), milli(df_col_sum_f64(r, "target")))
+        df_free(r)
+        df_free(targets)
+    }
+
+    if want("join_users", only) == 1 {
+        users = df_read_csv(users_path)
+        head = df_slice(df, 0, 5000)
+        mut t0 = time_ns()
+        r = df_join(head, users, "user_id", "user_id", "inner")
+        ms = (time_ns() - t0) / 1000000
+        report("join_users", ms, df_nrows(r), df_col_sum_i64(r, "qty"))
+        df_free(r)
+        df_free(head)
+        df_free(users)
+    }
+
+    if want("stats", only) == 1 {
+        mut t0 = time_ns()
+        mut rep = 0
+        mut mean = 0.0
+        mut sd = 0.0
+        while rep < 10 {
+            mean = df_col_mean(df, "value")
+            sd = df_col_std(df, "value")
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 30000000
+        report("stats", ms, milli(mean), milli(sd))
+    }
+
+    if want("write_csv", only) == 1 {
+        mut t0 = time_ns()
+        mut rep = 0
+        mut rc = 0
+        while rep < 3 {
+            rc = df_write_csv(df, "benchmarks/df_out.csv")
+            rep = rep + 1
+        }
+        ms = (time_ns() - t0) / 9000000
+        back = df_read_csv("benchmarks/df_out.csv")
+        report("write_csv", ms, rc, df_nrows(back))
+        df_free(back)
+    }
+
+    if want("profile", only) == 1 {
+        df_profile_set_enabled(1)
+        d = df_read_csv(sales_path)
+        f = df_filter_expr(d, "value > 500.0")
+        df_free(f)
+        w = df_with_column_expr(d, "revenue", "qty * value")
+        df_free(w)
+        g = df_group_agg(d, "category", "qty:sum,value:mean", 1)
+        df_free(g)
+        so = df_sort(d, "value", 1)
+        df_free(so)
+        vc = df_value_counts(d, "category")
+        df_free(vc)
+        tg = df_read_csv(targets_path)
+        jn = df_join(d, tg, "category", "category", "inner")
+        df_free(jn)
+        df_free(tg)
+        mm = df_col_mean(d, "value")
+        mos = df_col_sum_f64(d, "value")
+        df_free(d)
+        df_profile_report()
+        df_profile_set_enabled(0)
+    }
+
+    df_free(df)
+    cli_free(cli)
+    0
+}

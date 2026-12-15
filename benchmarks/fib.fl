@@ -3,13 +3,13 @@ fn fib(n: i64) -> i64 {
 }
 
 fn main() -> i64 {
-    t0 = flint_time_ns()
+    t0 = time_ns()
     result = fib(45)
-    elapsed = flint_time_ns() - t0
-    flint_print("fib(45) = ")
-    flint_println(flint_i64_to_string(result))
-    flint_print("time: ")
-    flint_print(flint_i64_to_string(elapsed))
-    flint_println(" ns")
+    elapsed = time_ns() - t0
+    print("fib(45) = ")
+    println(i64_to_string(result))
+    print("time: ")
+    print(i64_to_string(elapsed))
+    println(" ns")
     0
 }

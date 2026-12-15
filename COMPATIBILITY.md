@@ -81,53 +81,44 @@ fn main() -> i64 {
 - Verdict: self-hosted is right. Disposition: FIX-REF. Differential:
   `cpp_may_differ`.
 
-## D5 — The self-hosted pipeline lacks the features the C++ compiler gained after 2026-10-15. OPEN (feature gap, not a miscompile).
+## D5 — Self-host feature-gap ledger: SAFE-8 target CLOSED (2026-11-16).
 
 The two compilers do not disagree on the programs both can compile: the
-differential gate is green (14/14, 0 known-divergence). What the gate does
-NOT cover is the FEATURE GAP — the C++ compiler accepts programs the
-self-hosted pipeline cannot parse or emit at all. Those programs are not in
-the differential manifest, so the gate stays green while the gap is real.
+differential gate is green (**25/25, 0 known-divergence**). The manifest now
+includes the two SAFE-8 targets: `t_agg_eq.fl` (recursive struct equality
+and enum equality by tag + matching-variant payload) and
+`t_named_fn_value.fl` (a named function as a value, across a parameter and a
+return boundary). Both print exactly what the C++ compiler prints.
 
-The **inference** part of the gap is now closed for a single file (2E.5):
+The **inference** part of the old gap is closed for a single file (2E.5):
 the C++ compiler's query mode (`flintc --emit-signatures`) prints its
 resolved signatures, and the pipeline consumes them as an overlay instead
-of re-deriving types. Measured: `fn show(x)` called with a str printed the
-pointer's decimal value in the pipeline; with the file it prints the
-string. See `docs/PIPELINE-GENERICS.md` §5.1 and
-`tests/test_signatures.sh`. This does not change the feature table below —
-those are constructs the pipeline still cannot parse or emit.
-
-Features in the C++ compiler that the self-hosted pipeline does not have
-(as of 2026-10-25; the generic row was closed in 2E.2 and the explicit-argument
-row in 2E.6):
+of re-deriving types. See `docs/PIPELINE-GENERICS.md` §5.1 and
+`tests/test_signatures.sh`.
 
 | Feature | C++ compiler | Self-hosted (stage2/stage3) |
 |---|---|---|
 | `trait` declarations and name+arity method dispatch (M3, `1219665`) | supported | **supported** (2E.3/2E.4) — the trait declares signatures only, and the call site resolves by name + arity; one limitation: the pipeline's function table holds one entry per name, so two implementations of one method name cannot coexist |
-| Lambda-as-a-value with the env-box protocol (M4, `a6b89e6`) | supported | partial — the emitter has lambda shapes, the parser is behind |
-| Generic functions with by-parameter inference (M0-M2) | supported | **supported** (2E.2) — the emitter monomorphizes, with the C++ compiler's own mangled instance names (`idc.i64`, `@"idc.s:Inner"`); the differential gate now covers a generic program |
+| Lambda-as-a-value with the env-box protocol (M4, `a6b89e6`) | supported | partial — the emitter has lambda shapes, the parser is behind; this is a pre-existing partial row, **not** part of the SAFE-8 target |
+| Generic functions with by-parameter inference (M0-M2) | supported | **supported** (2E.2) — the emitter monomorphizes, with the C++ compiler's own mangled instance names (`idc.i64`, `@"idc.s:Inner"`); the differential gate covers a generic program |
 | Explicit type arguments `f::<T>(...)` (M2b, `3d3d914`) | supported | **supported** (2E.6) — stage2 emits `(call-t NAME (targs T*) ARGS...)` and stage3 resolves the list with the annotation mapping (no inference); the fixture is `tests/differential/t_explicit_targs.fl`, the failure modes are E0295–E0298 (`tests/test_explicit_targs.sh`). The pipeline is not more permissive than the C++ compiler: a type parameter as an explicit concrete type is refused |
-| Enum equality by per-variant payload compare (P0-NEW-2, `d1c58cf`) | supported | absent — no aggregate equality in stage3 |
-| A named function used as a value (`let h = inc`, `fd8cf09`) | supported | absent |
+| Enum equality by per-variant payload compare (P0-NEW-2, `d1c58cf`) | supported | **supported** (SAFE-8, 2026-11-16) — stage2 parses `fn(T,...) -> R` into `F@N@T...;R`; stage3 lowers struct equality recursively and enum equality by tag + only the matching variant's payload. Fixture: `tests/differential/t_agg_eq.fl` |
+| A named function used as a value (`let h = inc`, `fd8cf09`) | supported | **supported** (SAFE-8, 2026-11-16) — named functions get a signature table entry and the indirect-call path; fixtures cover a local binding, a parameter, a direct argument, a typed binding, and a return boundary (`tests/differential/t_named_fn_value.fl`, `t_fn_return_type`, `t_named_fn_escape`) |
+| Short-circuit `&&`/`\|\|` (2026-12-12) | supported | **supported** — stage3 `e_logic_sc` mirrors the C++ lowering (per-operand truthiness, RHS only when undecided); both operands eager was the old divergence (guard panics in the pipeline). Fixture: `tests/differential/t_shortcircuit.fl` |
+| `-> void` annotation (2026-12-12) | supported | **supported** — stage2 passes the `void` atom through; stage3 stores EFNRET 0 and emits `ret void` (incl. the trailing-void-expression fallthrough). Value returns from void fns are rejected on both sides (C++ E0291, emitter E0242). Fixtures: `t_voidret.fl`, `t_voidbad.fl` |
+| `flint_vecf_*`/`flint_vecp_*` handles (M7, 2026-12-12) | supported | **supported** — stage2 typecodes 10/11 (call inference + idx-set gate + index typing); stage3 typecode→ptr, idx-set/index/for-in emit runtime get/set/len calls. Parse/fixpoint covers `tests/t_containers.fl` vec sections |
+| `[T]` annotated arrays, element-typed storage (M7) | supported (`[f64]`/`[str]`/`[bool]`/`[ptr]` literals, typed index/assign/for-in) | **supported** (FF-2, 2026-12-13) — stage3 typecodes 12/13/14 with element-typed loads/stores, typed literal emission at annotated decls, for-in element typing; fixture `t_typed_arrays` green |
+| Short builtin names (`str_length` for `flint_str_length`, FF-0) | supported (alias canonicalization in parser/checker/codegen, user fns win) | **supported** — stage2 `p_alias` canonicalizes (guarded by `PFNNAMES` for already-defined user fns), printer emits short spellings (`pp_unalias`); a forward-referenced user fn spelled like a short builtin is shadowed on the pipeline only |
+| Range classify/parse builtins (`flint_str_classify_range` etc.) | supported (inline-IR lowering in `src/main.cpp`) | **supported** (FF-1, 2026-12-13) — stage3 `e_rg_*` lowering in `stage3/emitter.fl` mirrors the C++ cores (trim, word checks, overflow-tracked scan, strtod copy loop); fixtures `t_csv_range` and `t_df_csv` (full DataFrame CSV+filter+groupby+sort+join on the pipeline) are green in the differential gate |
+| Byte predicates (`byte_is_digit/alpha/alnum/space/upper/lower/hex`) + unchecked index `s[i]!` | supported (inline icmp-range lowering on both LLVM paths; `!` suppresses the bounds check) | **supported** (FF-7, 2026-12-15) — stage2 `(index-u ...)` + printer, stage3 `e_byte_pred` + `_e_idx_u` suppression + infer, QBE emitter lowers predicates inline too (SSA-verified; no qbe binary on this device — and QBE index never bounds-checks, a pre-existing experimental-backend limitation). Non-integer argument / unknown predicate suffix rejected (E0061) on both sides. Fixtures: `t_bytepred`, `t_bytepred_bad` |
 
-- C++: compiles and runs these programs.
-- Self-hosted: rejects them (parse error), or would not emit them.
-- Verdict: the C++ compiler is right; the self-hosted pipeline is behind.
-- Disposition: PIN-LIMITATION for now, with the gap recorded here. Porting
-  the features to the Flint pipeline is a project of its own (stage2 is
-  ~4.3k lines, stage3 is ~9.0k); it is NOT a correctness bug in either
-  compiler, and the differential gate correctly does not pretend otherwise.
-  The first feature to be ported was generics (2E.2): the emitter
-  monomorphizes, and the instance names are the C++ compiler's own, so
-  the two frontends agree symbol for symbol. 2E.5 added the query mode,
-  which removes the *inference* drift for the functions a signature file
-  lists (single file; the overlay keeps unlisted functions safe). 2E.6
-  added explicit `::<T>` arguments, so the two frontends also agree on the
-  explicitly instantiated call form.
-- Follow-up: every feature added to the C++ compiler from now on should
-  either land in the self-host pipeline too, or be listed in the table
-  above. The table is the checklist.
+- The SAFE-8 target is closed. The remaining D5 table row is the
+  **pre-existing** lambda-as-a-value parsing gap, which is not a regression:
+  the emitter has the shapes, but stage2 does not yet accept every lambda
+  surface the C++ parser does.
+- Disposition: the D5 policy remains in force — every feature added to the
+  C++ compiler either lands in the self-host pipeline too or is listed in
+  this table. The table is the checklist.
 
 ## Policy for new divergences
 

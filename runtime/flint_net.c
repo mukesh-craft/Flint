@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <ctype.h>
 #include <inttypes.h>
 #include <stdbool.h>
 // v0.0.20 PORT: POSIX sockets vs Winsock2. MinGW provides the BSD headers, so
@@ -440,11 +441,74 @@ extern void* curl_slist_append(void*, const char*) __attribute__((weak));
 extern void curl_slist_free_all(void*) __attribute__((weak));
 
 #define CURLOPT_HTTPHEADER 10023
+#define CURLOPT_COOKIE 10022
+#define CURLOPT_COOKIEFILE 10031
+#define CURLOPT_HEADERFUNCTION 20079
+#define CURLOPT_HEADERDATA 10029
 
 /* The HTTP status of the last successful request, so a caller can tell 404
  * from 200 without parsing anything. */
 static long g_last_http_status = 0;
+static char g_last_http_location[1024];
+static char g_cookie_header[2048];
+static char g_last_set_cookie[2048];
 long flint_http_status(void) { return g_last_http_status; }
+const char* flint_http_location(void) { return g_last_http_location; }
+const char* flint_http_last_set_cookie(void) { return g_last_set_cookie; }
+int64_t flint_http_set_cookie(const char* cookie)
+{
+    if (!cookie) {
+        g_cookie_header[0] = '\0';
+        return 0;
+    }
+    size_t n = strlen(cookie);
+    if (n >= sizeof g_cookie_header) n = sizeof g_cookie_header - 1;
+    memcpy(g_cookie_header, cookie, n);
+    g_cookie_header[n] = '\0';
+    return 0;
+}
+
+static void flint_extract_header(const char* raw, const char* name,
+                                 char* out, size_t cap)
+{
+    out[0] = 0;
+    size_t name_len = strlen(name);
+    const char* p = raw;
+    while (p && *p) {
+        const char* line = p;
+        const char* nl = strchr(line, '\n');
+        if (!nl) break;
+        size_t len = (size_t)(nl - line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == ' ' ||
+                           line[len - 1] == '\t')) {
+            len--;
+        }
+        if (len == 0) break; /* end of headers */
+        if (len > name_len && line[name_len] == ':') {
+            size_t i = 0;
+            int match = 1;
+            while (i < name_len) {
+                if (tolower((unsigned char)line[i]) !=
+                    tolower((unsigned char)name[i])) {
+                    match = 0;
+                    break;
+                }
+                i++;
+            }
+            if (match) {
+                const char* v = line + name_len + 1;
+                const char* end = line + len;
+                while (v < end && (*v == ' ' || *v == '\t')) v++;
+                size_t vlen = (size_t)(end - v);
+                if (vlen >= cap) vlen = cap - 1;
+                memcpy(out, v, vlen);
+                out[vlen] = 0;
+                return;
+            }
+        }
+        p = nl + 1;
+    }
+}
 
 #define CURLOPT_URL 10002
 #define CURLOPT_WRITEFUNCTION 20011
@@ -487,6 +551,33 @@ static size_t flint_curl_write(void* chunk, size_t size, size_t count, void* use
     return total;
 }
 
+static size_t flint_curl_header(void* chunk, size_t size, size_t count, void* user)
+{
+    (void)user;
+    size_t total = size * count;
+    const char* p = (const char*)chunk;
+    if (total > 11) {
+        static const char* want = "set-cookie:";
+        size_t k = 0;
+        while (k < 11) {
+            if (tolower((unsigned char)p[k]) != want[k]) break;
+            k++;
+        }
+        if (k == 11) {
+            const char* v = p + 11;
+            size_t skip = 0;
+            while (skip < total - 11 && (v[skip] == ' ' || v[skip] == '\t')) skip++;
+            v += skip;
+            size_t len = total - 11 - skip;
+            while (len > 0 && (v[len - 1] == '\r' || v[len - 1] == '\n')) len--;
+            if (len >= sizeof g_last_set_cookie) len = sizeof g_last_set_cookie - 1;
+            memcpy(g_last_set_cookie, v, len);
+            g_last_set_cookie[len] = '\0';
+        }
+    }
+    return total;
+}
+
 /* Returns the response body (caller frees with flint_str_free) or NULL, with
  * the reason in flint_get_error(). */
 static char* flint_https_request(const char* url, const char* content_type,
@@ -500,7 +591,7 @@ static char* flint_https_request(const char* url, const char* content_type,
     if (timeout_ms < 100) timeout_ms = 100;
 
     CurlSink sink;
-    sink.cap = 65536;
+    sink.cap = FLINT_CURL_MAX_BODY;
     sink.len = 0;
     sink.overflow = 0;
     sink.data = (char*)malloc(sink.cap);
@@ -521,6 +612,10 @@ static char* flint_https_request(const char* url, const char* content_type,
     curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_USERAGENT, "flint/0.0.23");
+    curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, flint_curl_header);
+    curl_easy_setopt(h, CURLOPT_HEADERDATA, NULL);
+    curl_easy_setopt(h, CURLOPT_COOKIEFILE, "");
+    if (g_cookie_header[0]) curl_easy_setopt(h, CURLOPT_COOKIE, g_cookie_header);
     if (body) {
         curl_easy_setopt(h, CURLOPT_POSTFIELDS, body);
         curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
@@ -669,6 +764,28 @@ static char* recv_http_response(int64_t fd, int64_t timeout_ms)
     }
 
     raw[len] = '\0';
+    g_last_http_location[0] = '\0';
+
+    /* Plain HTTP previously left flint_http_status() at its old value (or 0),
+     * so a caller could not distinguish 200 from 404. Parse the status line
+     * before stripping headers; the HTTPS/libcurl path already sets it. */
+    if (strncmp(raw, "HTTP/", 5) == 0) {
+        const char* sp = strchr(raw, ' ');
+        if (sp) {
+            char* endp = NULL;
+            long code = strtol(sp + 1, &endp, 10);
+            if (endp != sp + 1 && code >= 100 && code <= 999) {
+                g_last_http_status = code;
+            }
+        }
+    }
+
+    if (g_last_http_status >= 300 && g_last_http_status < 400) {
+        flint_extract_header(raw, "Location", g_last_http_location,
+                             sizeof g_last_http_location);
+    }
+    flint_extract_header(raw, "Set-Cookie", g_last_set_cookie,
+                         sizeof g_last_set_cookie);
 
     const char* sep = strstr(raw, "\r\n\r\n");
     if (!sep) sep = strstr(raw, "\n\n");
@@ -702,6 +819,9 @@ static char* recv_http_response(int64_t fd, int64_t timeout_ms)
 
 char* flint_http_get(const char* url, int64_t timeout_ms)
 {
+    g_last_http_status = 0;
+    g_last_http_location[0] = '\0';
+    g_last_set_cookie[0] = '\0';
     if (!url) {
         flint_set_err(EINVAL);
         return NULL;
@@ -719,13 +839,19 @@ char* flint_http_get(const char* url, int64_t timeout_ms)
     int64_t fd = flint_tcp_connect(purl.host, purl.port);
     if (fd < 0) return NULL;
 
-    char request[2048];
+    char request[4096];
+    char cookie_line[2100];
+    cookie_line[0] = '\0';
+    if (g_cookie_header[0]) {
+        snprintf(cookie_line, sizeof cookie_line, "Cookie: %s\r\n", g_cookie_header);
+    }
     int req_len = snprintf(request, sizeof(request),
         "GET %s HTTP/1.0\r\n"
         "Host: %s\r\n"
+        "%s"
         "Connection: close\r\n"
         "\r\n",
-        purl.path, purl.host);
+        purl.path, purl.host, cookie_line);
 
     if (req_len < 0 || (size_t)req_len >= sizeof(request)) {
         flint_tcp_close(fd);
@@ -746,6 +872,9 @@ char* flint_http_get(const char* url, int64_t timeout_ms)
 
 char* flint_http_post(const char* url, const char* content_type, const char* body, int64_t timeout_ms)
 {
+    g_last_http_status = 0;
+    g_last_http_location[0] = '\0';
+    g_last_set_cookie[0] = '\0';
     if (!url || !content_type || !body) {
         flint_set_err(EINVAL);
         return NULL;
@@ -758,22 +887,28 @@ char* flint_http_post(const char* url, const char* content_type, const char* bod
     }
 
     /* TLS goes to libcurl; the socket path below is plain HTTP only. */
-    if (purl.tls) return flint_https_request(url, NULL, NULL, timeout_ms);
+    if (purl.tls) return flint_https_request(url, content_type, body, timeout_ms);
 
     int64_t fd = flint_tcp_connect(purl.host, purl.port);
     if (fd < 0) return NULL;
 
     int64_t body_len = (int64_t)strlen(body);
 
-    char request[4096];
+    char request[8192];
+    char cookie_line[2100];
+    cookie_line[0] = '\0';
+    if (g_cookie_header[0]) {
+        snprintf(cookie_line, sizeof cookie_line, "Cookie: %s\r\n", g_cookie_header);
+    }
     int req_len = snprintf(request, sizeof(request),
         "POST %s HTTP/1.0\r\n"
         "Host: %s\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %" PRId64 "\r\n"
+        "%s"
         "Connection: close\r\n"
         "\r\n",
-        purl.path, purl.host, content_type, body_len);
+        purl.path, purl.host, content_type, body_len, cookie_line);
 
     if (req_len < 0 || (size_t)req_len >= sizeof(request)) {
         flint_tcp_close(fd);

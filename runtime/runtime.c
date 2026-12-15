@@ -106,6 +106,9 @@ void __attribute__((cold)) flint_bounds_check(int64_t index, int64_t length) {
 // Free a heap string returned by any flint_str_* / flint_i64_to_string /
 // flint_file_read function. Callers own the returned memory.
 void flint_str_free(char* s) {
+    // Check before strlen: a double free would otherwise walk poisoned bytes
+    // looking for a NUL terminator.
+    if (s) flint_aegis_check_live(s, "str_free");
     // Quarantined rather than freed outright when tracking is on, so a stale
     // pointer read traps instead of returning another allocation's bytes.
     flint_aegis_quarantine_free(s, s ? strlen(s) + 1 : 0);
@@ -252,6 +255,23 @@ int64_t flint_str_word_end(const char* s, int64_t pos) {
         i++;
     }
     return i;
+}
+
+// Index of the first byte at or after `from` that appears in the
+// NUL-terminated byte set `set`, or -1. The CSV reader uses it to jump
+// between specials in C time instead of one Flint char_at per byte; the
+// caller then slices the field out with one substring allocation.
+int64_t flint_str_find_any(const char* s, int64_t from, const char* set) {
+    if (!s || !set) return -1;
+    int64_t len = flint_cached_strlen(s);
+    int64_t i = from < 0 ? 0 : from;
+    for (; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        for (const unsigned char* p = (const unsigned char*)set; *p; p++) {
+            if (*p == c) return i;
+        }
+    }
+    return -1;
 }
 
 // Max file size for flint_file_read / flint_read_file: 64 MiB (DoS cap).
@@ -564,21 +584,49 @@ void flint_bytes_free(FlintBytes b) {
 
 #define FLINT_MAX_THREADS 128
 static pthread_t flint_thread_pool[FLINT_MAX_THREADS];
+static int flint_thread_joined[FLINT_MAX_THREADS];
 static int flint_thread_count = 0;
+static pthread_mutex_t flint_thread_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 int64_t flint_thread_create(void* func, int64_t arg) {
-    if (flint_thread_count >= FLINT_MAX_THREADS) return -1;
+    pthread_mutex_lock(&flint_thread_mtx);
+    // Recycle joined slots: without this the pool exhausted after
+    // FLINT_MAX_THREADS spawns for the whole process lifetime, which
+    // made repeated parallel operations (e.g. per-call thread pools in
+    // libraries) fail after a dozen calls.
+    int tid = -1;
+    for (int i = 0; i < flint_thread_count; i++) {
+        if (flint_thread_joined[i]) { tid = i; break; }
+    }
+    if (tid < 0) {
+        if (flint_thread_count >= FLINT_MAX_THREADS) {
+            pthread_mutex_unlock(&flint_thread_mtx);
+            return -1;
+        }
+        tid = flint_thread_count++;
+    }
     pthread_t thread;
-    if (pthread_create(&thread, NULL, (void*(*)(void*))func, (void*)(intptr_t)arg) != 0)
+    if (pthread_create(&thread, NULL, (void*(*)(void*))func, (void*)(intptr_t)arg) != 0) {
+        pthread_mutex_unlock(&flint_thread_mtx);
         return -1;
-    flint_thread_pool[flint_thread_count++] = thread;
-    return (int64_t)(flint_thread_count - 1);
+    }
+    flint_thread_pool[tid] = thread;
+    flint_thread_joined[tid] = 0;
+    pthread_mutex_unlock(&flint_thread_mtx);
+    return (int64_t)tid;
 }
 
 int64_t flint_thread_join(int64_t tid) {
-    if (tid < 0 || tid >= flint_thread_count) return -1;
+    pthread_mutex_lock(&flint_thread_mtx);
+    if (tid < 0 || tid >= flint_thread_count || flint_thread_joined[tid]) {
+        pthread_mutex_unlock(&flint_thread_mtx);
+        return -1;
+    }
+    flint_thread_joined[tid] = 1;
+    pthread_t thread = flint_thread_pool[tid];
+    pthread_mutex_unlock(&flint_thread_mtx);
     void* retval;
-    if (pthread_join(flint_thread_pool[tid], &retval) != 0)
+    if (pthread_join(thread, &retval) != 0)
         return -1;
     return (int64_t)(intptr_t)retval;
 }
@@ -621,12 +669,15 @@ int64_t flint_parallel_for(int64_t n, void* fn, int64_t num_threads) {
 
     pthread_t threads[FLINT_MAX_THREADS];
     ParallelCtx ctxs[FLINT_MAX_THREADS];
+    int started[FLINT_MAX_THREADS];
     for (int t = 0; t < num_threads; t++) {
         ctxs[t] = (ParallelCtx){fn, n, t, num_threads};
-        pthread_create(&threads[t], NULL, parallel_worker, &ctxs[t]);
+        started[t] = pthread_create(&threads[t], NULL, parallel_worker, &ctxs[t]) == 0;
+        if (!started[t])
+            parallel_worker(&ctxs[t]);
     }
     for (int t = 0; t < num_threads; t++)
-        pthread_join(threads[t], NULL);
+        if (started[t]) pthread_join(threads[t], NULL);
     return 0;
 }
 
@@ -1128,11 +1179,153 @@ void flint_vec_clear(FlintVec* v) {
     if (v) v->len = 0;
 }
 
+// ==================== COLLECTIONS — Vec<f64> / Vec<ptr> ====================
+// Element-typed siblings of FlintVec (M7 dynamic containers). Same growth
+// and panic discipline; the element is double / void* instead of int64_t.
+// A void* element stores any Flint pointer value (str, handles) by bits --
+// ownership stays with the caller, exactly like pushing an i64 handle id.
+
+typedef struct { double* data; int64_t len; int64_t cap; } FlintVecF;
+
+FlintVecF* flint_vecf_new(void) {
+    FlintVecF* v = (FlintVecF*)malloc(sizeof(FlintVecF));
+    if (!v) return NULL;
+    v->data = NULL; v->len = 0; v->cap = 0;
+    return v;
+}
+
+void flint_vecf_free(FlintVecF* v) {
+    if (!v) return; free(v->data); free(v);
+}
+
+int64_t flint_vecf_len(FlintVecF* v) { return v ? v->len : 0; }
+int64_t flint_vecf_cap(FlintVecF* v) { return v ? v->cap : 0; }
+
+double flint_vecf_get(FlintVecF* v, int64_t i) {
+    if (!v) flint_panic("vecf_get: null vector");
+    if (i < 0 || i >= v->len) flint_panic("vecf_get: index out of bounds");
+    return v->data[i];
+}
+
+void flint_vecf_set(FlintVecF* v, int64_t i, double val) {
+    if (!v) flint_panic("vecf_set: null vector");
+    if (i < 0 || i >= v->len) flint_panic("vecf_set: index out of bounds");
+    v->data[i] = val;
+}
+
+void flint_vecf_push(FlintVecF* v, double val) {
+    if (!v) return;
+    if (v->len >= v->cap) {
+        int64_t newCap = v->cap ? v->cap * 2 : 8;
+        const int64_t MAX_CAP = (int64_t)1 << 27;
+        if (newCap > MAX_CAP) { flint_panic("vecf_push: exceeds element cap"); return; }
+        if ((uint64_t)newCap > SIZE_MAX / sizeof(double)) { flint_panic("vecf_push: size overflow"); return; }
+        double* nd = (double*)realloc(v->data, (size_t)(newCap * sizeof(double)));
+        if (!nd) { flint_panic("vecf_push: OOM"); return; }
+        v->data = nd; v->cap = newCap;
+    }
+    v->data[v->len++] = val;
+}
+
+double flint_vecf_pop(FlintVecF* v) {
+    if (!v) flint_panic("vecf_pop: null vector");
+    if (v->len <= 0) flint_panic("vecf_pop: empty vector");
+    return v->data[--v->len];
+}
+
+void flint_vecf_clear(FlintVecF* v) {
+    if (v) v->len = 0;
+}
+
+// Raw element buffer (double* as void*). Callers index it only through
+// the checked inline paths the compiler emits (bounds-checked by len).
+void* flint_vecf_data(FlintVecF* v) { return v ? (void*)v->data : NULL; }
+
+typedef struct { void** data; int64_t len; int64_t cap; } FlintVecP;
+
+FlintVecP* flint_vecp_new(void) {
+    FlintVecP* v = (FlintVecP*)malloc(sizeof(FlintVecP));
+    if (!v) return NULL;
+    v->data = NULL; v->len = 0; v->cap = 0;
+    return v;
+}
+
+void flint_vecp_free(FlintVecP* v) {
+    if (!v) return; free(v->data); free(v);
+}
+
+int64_t flint_vecp_len(FlintVecP* v) { return v ? v->len : 0; }
+int64_t flint_vecp_cap(FlintVecP* v) { return v ? v->cap : 0; }
+
+void* flint_vecp_get(FlintVecP* v, int64_t i) {
+    if (!v) flint_panic("vecp_get: null vector");
+    if (i < 0 || i >= v->len) flint_panic("vecp_get: index out of bounds");
+    return v->data[i];
+}
+
+void flint_vecp_set(FlintVecP* v, int64_t i, void* val) {
+    if (!v) flint_panic("vecp_set: null vector");
+    if (i < 0 || i >= v->len) flint_panic("vecp_set: index out of bounds");
+    v->data[i] = val;
+}
+
+void flint_vecp_push(FlintVecP* v, void* val) {
+    if (!v) return;
+    if (v->len >= v->cap) {
+        int64_t newCap = v->cap ? v->cap * 2 : 8;
+        const int64_t MAX_CAP = (int64_t)1 << 27;
+        if (newCap > MAX_CAP) { flint_panic("vecp_push: exceeds element cap"); return; }
+        if ((uint64_t)newCap > SIZE_MAX / sizeof(void*)) { flint_panic("vecp_push: size overflow"); return; }
+        void** nd = (void**)realloc(v->data, (size_t)(newCap * sizeof(void*)));
+        if (!nd) { flint_panic("vecp_push: OOM"); return; }
+        v->data = nd; v->cap = newCap;
+    }
+    v->data[v->len++] = val;
+}
+
+void* flint_vecp_pop(FlintVecP* v) {
+    if (!v) flint_panic("vecp_pop: null vector");
+    if (v->len <= 0) flint_panic("vecp_pop: empty vector");
+    return v->data[--v->len];
+}
+
+void flint_vecp_clear(FlintVecP* v) {
+    if (v) v->len = 0;
+}
+
+void* flint_vecp_data(FlintVecP* v) { return v ? (void*)v->data : NULL; }
+
 // ==================== COLLECTIONS — Map ====================
 
+// Per-process random seed (hash-flooding defense): string keys from
+// untrusted input must not be able to precompute collisions against a
+// fixed FNV basis. Initialized once from /dev/urandom (time^pid fallback).
+static uint64_t flint_map_seed_v = 0;
+static pthread_once_t flint_map_seed_once = PTHREAD_ONCE_INIT;
+static void flint_map_seed_init(void) {
+    uint64_t s = 0x9E3779B97F4A7C15ULL;
+    FILE* f = fopen("/dev/urandom", "rb");
+    if (f) {
+        if (fread(&s, 1, sizeof(s), f) != sizeof(s)) {
+            s = 0x9E3779B97F4A7C15ULL ^ (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32);
+        }
+        fclose(f);
+    } else {
+        s ^= (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32);
+    }
+    if (s == 0) s = 0x9E3779B97F4A7C15ULL;
+    flint_map_seed_v = s;
+}
+
 static uint64_t fnv1a(const char* s) {
-    uint64_t h = 14695981039346656037ULL;
+    pthread_once(&flint_map_seed_once, flint_map_seed_init);
+    uint64_t h = 14695981039346656037ULL ^ flint_map_seed_v;
     for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ULL; }
+    // splitmix64 finalizer: avalanche into the low bits (cap is a power
+    // of two, so weak low bits would cluster even with a secret basis).
+    h ^= h >> 30; h *= 0xBF58476D1CE4E5B9ULL;
+    h ^= h >> 27; h *= 0x94D049BB133111EBULL;
+    h ^= h >> 31;
     return h;
 }
 
@@ -1151,6 +1344,7 @@ FlintMap* flint_map_new(void) {
 
 void flint_map_free(FlintMap* m) {
     if (!m) return;
+    flint_aegis_check_live(m, "map_free");
     for (int64_t i = 0; i < m->cap; i++) {
         if (m->keys[i]) { flint_aegis_quarantine_free(m->keys[i], strlen(m->keys[i]) + 1); m->keys[i] = NULL; }
     }

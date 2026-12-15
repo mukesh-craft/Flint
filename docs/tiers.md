@@ -68,7 +68,7 @@ TMPD="$_TMPBASE/slipstream/<gate>"
   `tests/test_registry.sh`, `tests/test_lexdiff.sh`,
   `tests/test_parse.sh` (all use `mktemp -d`, which respects `$TMPDIR`
   by construction).
-- C++ side: `flint_temp_dir()` (`runtime/runtime.c:1179-1185`) already
+- C++ side: `temp_dir()` (`runtime/runtime.c:1179-1185`) already
   implements `TMPDIR → TEMP → /tmp`. The compiler's other hardcoded
   paths are NOT tmp and were deliberately left alone: `sysRoot()`'s
   `/data/data/com.termux/files/usr` fallback (`src/main.cpp:177-181`)

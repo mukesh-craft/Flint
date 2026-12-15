@@ -3,7 +3,7 @@ fn main() {
     let msg = "hello {name}"
     print(msg)
     let n = 42
-    let ns = flint_i64_to_string(n)
+    let ns = i64_to_string(n)
     let msg2 = "the answer is {ns}"
     print(msg2)
 }

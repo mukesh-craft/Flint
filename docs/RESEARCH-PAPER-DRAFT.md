@@ -354,7 +354,7 @@ GPU/NPU, and finite-differencing covers one rule family (§4). Order of
 work: (1) close D1/D2 (Correctness 7→8+, unblocks perf); (2) hot-path
 observability first — per-function call counters plus live-path labels
 on the JIT matmul path (which backend served each call, via the
-existing `flint_blas_available` probe) so no path is ever silently slow
+existing `blas_available` probe) so no path is ever silently slow
 again, explicitly NOT a multi-tier JIT (Flint compiles once per ORC
 session; there is no second tier to promote to), citing Izawa et al.'s
 multi-tier JIT work (ECOOP'25; https://ecoop.org, 2025, accessed
@@ -414,8 +414,8 @@ Moved `:9041`, `borrowCount` `:9045`, `aliasOf` `:9048`,
 `:9158`, VarDecl `:9267`, Assign `:9307`, If `:9368`, While `:9386`,
 errors e.g. `:9174`/`:9209`/`:9256`, driver loop `:10431`-`:10440`)
 with sibling `BorrowChecker` (`src/main.cpp:8757`); runtime
-`flint_aegis_alloc` (`runtime/flint_aegis.c:114`),
-`flint_aegis_free` (`:144`), `flint_aegis_borrow` (`:271`),
+`aegis_alloc` (`runtime/flint_aegis.c:114`),
+`aegis_free` (`:144`), `aegis_borrow` (`:271`),
 quarantine push/free/check (`:436`/`:466`-`:476` under the
 `:322` header); `_unchecked` variants registered only when
 `releaseMode` is true (`src/main.cpp:4381`-`:4383`), where the
@@ -431,7 +431,7 @@ differential-test checker-vs-runtime agreement on FFI-escape cases via
 `tests/test_differential.sh`. Gated on zero open P0s
 (COMPATIBILITY.md:13) where it touches allocation fast paths. (d)
 Residual proof obligation [Unverified — no proof artifact in-repo]:
-FFI escapes, int-laundering via `flint_ptr_to_int`/`flint_int_to_ptr`
+FFI escapes, int-laundering via `ptr_to_int`/`int_to_ptr`
 (`src/main.cpp:4165`-`:4166`), `_unchecked` variants, and admitted
 data races (§3.1) are all uncovered by the Spegion proof and must be
 named as such in any soundness claim.

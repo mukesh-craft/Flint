@@ -1,0 +1,36 @@
+fn main() {
+    s = "Az9 !"
+    print(byte_is_digit(s[2]))
+    print(byte_is_digit(s[0]))
+    print(byte_is_alpha(s[0]))
+    print(byte_is_alpha(s[1]))
+    print(byte_is_alpha(s[2]))
+    print(byte_is_alnum(s[2]))
+    print(byte_is_alnum(s[3]))
+    print(byte_is_space(s[3]))
+    print(byte_is_space(s[0]))
+    print(byte_is_upper(s[0]))
+    print(byte_is_upper(s[1]))
+    print(byte_is_lower(s[1]))
+    print(byte_is_lower(s[0]))
+    print(byte_is_hex(s[2]))
+    print(byte_is_hex(s[1]))
+    print(byte_is_hex(s[0]))
+    print(byte_is_upper(65))
+    print(byte_is_digit(48 + 9))
+    mut c = s[1]!
+    print(c)
+    print(s[4]!)
+    a = [10, 20, 30]
+    print(a[1]!)
+    t = "a1b22c333"
+    mut n = 0
+    mut i = 0
+    while i < 9 {
+        if byte_is_digit(t[i]!) == 1 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    print(n)
+}

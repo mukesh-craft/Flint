@@ -1,0 +1,22 @@
+fn sumf(a: [f64]) -> f64 {
+    mut s = 0.0
+    for x in a {
+        s = s + x
+    }
+    s
+}
+fn main() {
+    a: [f64] = [1.5, 2.5]
+    a[0] = 10
+    print(a[0])
+    print(sumf(a))
+    b: [str] = ["x", "y"]
+    b[1] = "z"
+    print(b[1])
+    c: [bool] = [true, false]
+    c[1] = true
+    print(c[1])
+    for w in b {
+        print(w)
+    }
+}

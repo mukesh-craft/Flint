@@ -286,7 +286,10 @@ pub fn word_at(text: &str, line: usize, character: usize) -> Option<(String, usi
     let raw = text.lines().nth(line)?;
     let (byte_col, _) = split_position(text, line, character)?;
     let chars: Vec<(usize, char)> = raw.char_indices().collect();
-    let idx = chars.iter().position(|(b, _)| *b >= byte_col).unwrap_or(chars.len());
+    let idx = chars
+        .iter()
+        .position(|(b, _)| *b >= byte_col)
+        .unwrap_or(chars.len());
 
     let mut start = idx;
     while start > 0 {
@@ -305,7 +308,11 @@ pub fn word_at(text: &str, line: usize, character: usize) -> Option<(String, usi
         return None;
     }
     let start_byte = chars[start].0;
-    let end_byte = if end < chars.len() { chars[end].0 } else { raw.len() };
+    let end_byte = if end < chars.len() {
+        chars[end].0
+    } else {
+        raw.len()
+    };
     let name: String = chars[start..end].iter().map(|(_, c)| *c).collect();
     Some((name, start_byte, end_byte))
 }
@@ -330,7 +337,11 @@ pub fn references(text: &str, name: &str) -> Vec<(usize, usize, usize)> {
                 let word: String = bytes[start..i].iter().map(|(_, c)| *c).collect();
                 if word == name {
                     let start_byte = bytes[start].0;
-                    let end_byte = if i < bytes.len() { bytes[i].0 } else { code.len() };
+                    let end_byte = if i < bytes.len() {
+                        bytes[i].0
+                    } else {
+                        code.len()
+                    };
                     hits.push((line_index, start_byte, end_byte));
                 }
             } else {
@@ -341,7 +352,13 @@ pub fn references(text: &str, name: &str) -> Vec<(usize, usize, usize)> {
     hits
 }
 
-pub fn location(uri: &str, line: usize, line_text: &str, byte_start: usize, byte_end: usize) -> Value {
+pub fn location(
+    uri: &str,
+    line: usize,
+    line_text: &str,
+    byte_start: usize,
+    byte_end: usize,
+) -> Value {
     let start = utf16_col(line_text, byte_start);
     let end = utf16_col(line_text, byte_end);
     json!({
@@ -359,7 +376,9 @@ pub fn completion_items(text: &str) -> Vec<Value> {
     let mut items: Vec<Value> = Vec::new();
 
     for (kw, role) in KEYWORDS {
-        items.push(json!({"label": kw, "kind": super::protocol::completion_kind::KEYWORD, "detail": role}));
+        items.push(
+            json!({"label": kw, "kind": super::protocol::completion_kind::KEYWORD, "detail": role}),
+        );
     }
     for (lit, role) in LITERALS {
         items.push(json!({"label": lit, "kind": super::protocol::completion_kind::KEYWORD, "detail": role}));
@@ -387,16 +406,24 @@ pub fn completion_items(text: &str) -> Vec<Value> {
 pub fn hover_for(text: &str, line: usize, character: usize) -> Option<Value> {
     let (name, _, _) = word_at(text, line, character)?;
     if let Some((kw, role)) = KEYWORDS.iter().find(|(k, _)| *k == name) {
-        return Some(json!({"contents": {"kind": "markdown", "value": format!("`{kw}` — {role}")}}));
+        return Some(
+            json!({"contents": {"kind": "markdown", "value": format!("`{kw}` — {role}")}}),
+        );
     }
     if let Some((lit, role)) = LITERALS.iter().find(|(k, _)| *k == name) {
-        return Some(json!({"contents": {"kind": "markdown", "value": format!("`{lit}` — {role}")}}));
+        return Some(
+            json!({"contents": {"kind": "markdown", "value": format!("`{lit}` — {role}")}}),
+        );
     }
     if let Some(b) = crate::builtins::BUILTINS.iter().find(|b| **b == name) {
-        return Some(json!({"contents": {"kind": "markdown", "value": format!("`{b}` — Flint runtime builtin")}}));
+        return Some(
+            json!({"contents": {"kind": "markdown", "value": format!("`{b}` — Flint runtime builtin")}}),
+        );
     }
     if let Some(b) = crate::builtins::RAW_EXTERNALS.iter().find(|b| **b == name) {
-        return Some(json!({"contents": {"kind": "markdown", "value": format!("`{b}` — C-ABI external")}}));
+        return Some(
+            json!({"contents": {"kind": "markdown", "value": format!("`{b}` — C-ABI external")}}),
+        );
     }
     let decls = declarations(text);
     if let Some(decl) = decls.iter().find(|d| d.name == name) {
@@ -416,7 +443,13 @@ pub fn definition_for(text: &str, uri: &str, line: usize, character: usize) -> O
     let lines: Vec<&str> = text.lines().collect();
     let decl = declarations(text).into_iter().find(|d| d.name == name)?;
     let line_text = lines.get(decl.line).copied().unwrap_or("");
-    Some(json!([location(uri, decl.line, line_text, decl.name_byte_col, decl.name_byte_col + name.len())]))
+    Some(json!([location(
+        uri,
+        decl.line,
+        line_text,
+        decl.name_byte_col,
+        decl.name_byte_col + name.len()
+    )]))
 }
 
 pub fn references_for(text: &str, uri: &str, line: usize, character: usize) -> Vec<Value> {

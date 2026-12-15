@@ -29,6 +29,7 @@ typedef struct {
     int64_t     line;
     int64_t     col;
     FlintParseError* err;
+    int64_t     depth;   // container nesting, capped (stack-overflow guard)
 } P;
 
 static void _fail(P* s, const char* msg) {
@@ -421,7 +422,15 @@ static FlintValue* _descend(P* s, FlintValue* root, char** last_key) {
 }
 
 // ---- values --------------------------------------------------------------
+static FlintValue* _array_inner(P* s);
 static FlintValue* _array(P* s) {
+    if (++s->depth > 512) { _fail(s, "nesting too deep"); s->depth--; return NULL; }
+    FlintValue* v = _array_inner(s);
+    s->depth--;
+    return v;
+}
+
+static FlintValue* _array_inner(P* s) {
     // Step over the '[' first. _value dispatches here with the cursor ON it, so
     // without this every element re-entered _array on the same bracket:
     // unbounded recursion until the stack gave out.
@@ -445,7 +454,15 @@ static FlintValue* _array(P* s) {
 }
 
 // Inline table: { k = v, ... }. No newlines, no trailing comma (per spec).
+static FlintValue* _inline_table_inner(P* s);
 static FlintValue* _inline_table(P* s) {
+    if (++s->depth > 512) { _fail(s, "nesting too deep"); s->depth--; return NULL; }
+    FlintValue* v = _inline_table_inner(s);
+    s->depth--;
+    return v;
+}
+
+static FlintValue* _inline_table_inner(P* s) {
     // _value dispatches here with the cursor ON the '{', so step over it before
     // reading a key -- otherwise _descend tried to parse '{' as a key and every
     // inline table failed with "expected key".
@@ -557,7 +574,7 @@ FlintValue* flint_toml_parse(const char* text, FlintParseError* err) {
     if ((unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB &&
         (unsigned char)text[2] == 0xBF) text += 3;
 
-    P s = { text, 1, 1, err };
+    P s = { text, 1, 1, err, 0 };
     FlintValue* root = flint_value_obj();
     if (!root) return NULL;
     FlintValue* cur = root;                 // the table new keys land in

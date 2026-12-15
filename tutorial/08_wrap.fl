@@ -14,12 +14,12 @@ fn test_square() -> i64 {
 
 fn main() -> i64 {
     print(square(6))
-    lease = flint_aegis_alloc(16)
-    flint_aegis_write_i64(lease, 0, 7)
-    print(flint_aegis_read_i64(lease, 0))
-    print(flint_aegis_check(lease))
-    flint_aegis_free(lease)
-    print(flint_aegis_check(lease))
+    lease = aegis_alloc(16)
+    aegis_write_i64(lease, 0, 7)
+    print(aegis_read_i64(lease, 0))
+    print(aegis_check(lease))
+    aegis_free(lease)
+    print(aegis_check(lease))
     0
 }
 // EXPECT:

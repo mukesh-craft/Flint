@@ -525,6 +525,7 @@ typedef struct {
     int64_t len;
     int64_t line;
     int64_t col;
+    int64_t depth;   // container nesting, capped (stack-overflow guard)
 } JsonParser;
 
 static void jp_skip_ws(JsonParser* p) {
@@ -761,12 +762,13 @@ static JsonValue* jp_parse_number(JsonParser* p, JsonResult* r) {
 }
 
 static JsonValue* jp_parse_array(JsonParser* p, JsonResult* r) {
+    if (++p->depth > 512) { *r = jp_error(p, "JSON nesting too deep"); return NULL; }
     jp_advance(p);
     jp_skip_ws(p);
     JsonValue* arr = flint_json_new_arr();
     if (!arr) { *r = jp_error(p, "Out of memory"); return NULL; }
 
-    if (jp_peek(p) == ']') { jp_advance(p); return arr; }
+    if (jp_peek(p) == ']') { jp_advance(p); p->depth--; return arr; }
 
     while (1) {
         jp_skip_ws(p);
@@ -776,7 +778,7 @@ static JsonValue* jp_parse_array(JsonParser* p, JsonResult* r) {
         jp_skip_ws(p);
         char c = jp_peek(p);
         if (c == ',') { jp_advance(p); continue; }
-        if (c == ']') { jp_advance(p); return arr; }
+        if (c == ']') { jp_advance(p); p->depth--; return arr; }
         flint_json_free(arr);
         *r = jp_error(p, "Expected ',' or ']' in array");
         return NULL;
@@ -784,12 +786,13 @@ static JsonValue* jp_parse_array(JsonParser* p, JsonResult* r) {
 }
 
 static JsonValue* jp_parse_object(JsonParser* p, JsonResult* r) {
+    if (++p->depth > 512) { *r = jp_error(p, "JSON nesting too deep"); return NULL; }
     jp_advance(p);
     jp_skip_ws(p);
     JsonValue* obj = flint_json_new_obj();
     if (!obj) { *r = jp_error(p, "Out of memory"); return NULL; }
 
-    if (jp_peek(p) == '}') { jp_advance(p); return obj; }
+    if (jp_peek(p) == '}') { jp_advance(p); p->depth--; return obj; }
 
     while (1) {
         jp_skip_ws(p);
@@ -824,7 +827,7 @@ static JsonValue* jp_parse_object(JsonParser* p, JsonResult* r) {
         jp_skip_ws(p);
         char c = jp_peek(p);
         if (c == ',') { jp_advance(p); continue; }
-        if (c == '}') { jp_advance(p); return obj; }
+        if (c == '}') { jp_advance(p); p->depth--; return obj; }
         flint_json_free(obj);
         *r = jp_error(p, "Expected ',' or '}' in object");
         return NULL;
@@ -903,6 +906,7 @@ JsonResult flint_json_parse(const char* input) {
     parser.len = (int64_t)strlen(input);
     parser.line = 1;
     parser.col = 1;
+    parser.depth = 0;
 
     JsonValue* v = jp_parse_value(&parser, &result);
     if (!v) {

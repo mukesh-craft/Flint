@@ -119,8 +119,12 @@ if [ "$PHASE" = all ] || [ "$PHASE" = stable ]; then
     || { echo "FAIL stable (no fixed point; run phases B C first)"; exit 1; }
   timeout -s KILL 300 "$OUT/emit.1" stage3/ladder/g0_hello.sexp "$STABLE_DIR/smoke.ll" \
     || { echo "FAIL stable (emit.1 smoke)"; exit 1; }
-  diff -q stage3/ladder/g0_hello.ll "$STABLE_DIR/smoke.ll" > /dev/null \
-    || { echo "FAIL stable (smoke differs from golden)"; exit 1; }
+  if [ -f stage3/ladder/g0_hello.ll ]; then
+    diff -q stage3/ladder/g0_hello.ll "$STABLE_DIR/smoke.ll" > /dev/null \
+      || { echo "FAIL stable (smoke differs from golden)"; exit 1; }
+  else
+    echo "skip: stable golden diff (stage3/ladder/g0_hello.ll absent in this checkout)"
+  fi
   cp "$OUT/emit.1" "$OUT/parse.0" "$STABLE_DIR/" 2>/dev/null \
     || cp "$OUT/emit.1" "$STABLE_DIR/" 2>/dev/null \
     || { echo "FAIL stable (install)"; exit 1; }

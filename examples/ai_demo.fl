@@ -28,7 +28,7 @@ extern "C" {
 }
 
 fn train_linreg() -> i64 {
-    flint_print("=== Linear Regression ===\n")
+    print("=== Linear Regression ===\n")
     n: i64 = 100
     x: str = flt_create_2d(n, 1)
     y: str = flt_create_2d(n, 1)
@@ -45,7 +45,7 @@ fn train_linreg() -> i64 {
     flt_fill(w, 0.0); flt_fill(b, 0.0)
 
     pred: str = flt_create_2d(n, 1)
-    flint_print("Training 100 epochs (lr=0.1)...\n")
+    print("Training 100 epochs (lr=0.1)...\n")
     mut epoch: i64 = 0
     while epoch < 100 {
         # pred = w*x + b (manual loop for clarity)
@@ -67,22 +67,22 @@ fn train_linreg() -> i64 {
         flt_set(w, 0, flt_get(w, 0) - 0.1 * dw)
         flt_set(b, 0, flt_get(b, 0) - 0.1 * db)
         if epoch % 20 == 0 {
-            flint_print("epoch "); flint_println_i64(epoch)
-            flint_print("loss = "); flint_println_f64(loss)
+            print("epoch "); println_i64(epoch)
+            print("loss = "); println_f64(loss)
         }
         flt_destroy(grad)
         epoch = epoch + 1
     }
-    flint_print("Result: w = "); flt_print_tensor(w, 5)
-    flint_print("Result: b = "); flt_print_tensor(b, 5)
-    flint_print("Expected: w≈2.0, b≈0.5\n")
+    print("Result: w = "); flt_print_tensor(w, 5)
+    print("Result: b = "); flt_print_tensor(b, 5)
+    print("Expected: w≈2.0, b≈0.5\n")
     flt_destroy(x); flt_destroy(y); flt_destroy(w)
     flt_destroy(b); flt_destroy(pred)
     return 0
 }
 
 fn forward_xor() -> i64 {
-    flint_print("\n=== XOR Forward Pass (autograd) ===\n")
+    print("\n=== XOR Forward Pass (autograd) ===\n")
     x = flt_create_2d(4, 2)
     y = flt_create_2d(4, 1)
     flt_set(x, 0, 0.0); flt_set(x, 1, 0.0); flt_set(x, 2, 0.0)
@@ -102,12 +102,12 @@ fn forward_xor() -> i64 {
     h = ag_relu(ag_add(ag_matmul(x, w1), b1))
     pred = ag_sigmoid(ag_add(ag_matmul(h, w2), b2))
     loss: f64 = mse_loss(pred, y)
-    flint_print("XOR loss = "); flint_println_f64(loss)
-    flint_print("Predictions:\n")
-    flint_print("0,0 -> "); flint_println_f64(flt_get(pred, 0))
-    flint_print("0,1 -> "); flint_println_f64(flt_get(pred, 1))
-    flint_print("1,0 -> "); flint_println_f64(flt_get(pred, 2))
-    flint_print("1,1 -> "); flint_println_f64(flt_get(pred, 3))
+    print("XOR loss = "); println_f64(loss)
+    print("Predictions:\n")
+    print("0,0 -> "); println_f64(flt_get(pred, 0))
+    print("0,1 -> "); println_f64(flt_get(pred, 1))
+    print("1,0 -> "); println_f64(flt_get(pred, 2))
+    print("1,1 -> "); println_f64(flt_get(pred, 3))
     flt_destroy(x); flt_destroy(y); flt_destroy(w1); flt_destroy(b1)
     flt_destroy(w2); flt_destroy(b2); flt_destroy(h); flt_destroy(pred)
     return 0
