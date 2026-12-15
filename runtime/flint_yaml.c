@@ -29,6 +29,7 @@ typedef struct {
     const char* p;
     int64_t     line, col;
     FlintParseError* err;
+    int64_t     depth;   // container nesting, capped (stack-overflow guard)
     // Flattened lines, so lookahead and indent are cheap.
     char**   lines;
     int64_t* indent;
@@ -362,8 +363,18 @@ static FlintValue* _fseq(F* f) {
 
 static FlintValue* _fval(F* f) {
     _fws(f);
-    if (*f->p == '{') { f->p++; return _fmap(f); }
-    if (*f->p == '[') { f->p++; return _fseq(f); }
+    if (*f->p == '{' || *f->p == '[') {
+        int ismap = (*f->p == '{');
+        f->p++;
+        if (++f->y->depth > 512) {
+            _fail_at(f->y, f->y->line, f->y->col, "nesting too deep");
+            f->y->depth--;
+            return NULL;
+        }
+        FlintValue* fv = ismap ? _fmap(f) : _fseq(f);
+        f->y->depth--;
+        return fv;
+    }
     if (*f->p == '"') {
         char* t = _dq(f->p, NULL);
         if (!t) return NULL;
@@ -597,7 +608,20 @@ static int _split_kv(char* line, char** key, char** val) {
     return 0;
 }
 
+static FlintValue* _parse_inner(Y* y, int64_t start, int64_t indent, int64_t* endp);
 static FlintValue* _parse(Y* y, int64_t start, int64_t indent, int64_t* endp) {
+    if (++y->depth > 512) {
+        _fail_at(y, y->line, y->col, "nesting too deep");
+        y->depth--;
+        if (endp) *endp = start;
+        return NULL;
+    }
+    FlintValue* v = _parse_inner(y, start, indent, endp);
+    y->depth--;
+    return v;
+}
+
+static FlintValue* _parse_inner(Y* y, int64_t start, int64_t indent, int64_t* endp) {
     int64_t i = _next(y, start);
     Frame st;
     memset(&st, 0, sizeof st);

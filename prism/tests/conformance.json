@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "phase": "MVP",
+  "claim": "local-only; no external conformance suite has been run; the 126-check offline gate and 3 exact-byte goldens pass (129 `ok:` lines)",
+  "suites": [
+    {
+      "id": "html5lib-tree-construction",
+      "level": "L2",
+      "source": "html5lib-tests / WPT html/syntax/parsing",
+      "status": "not-run",
+      "target": null,
+      "notes": "The MVP has a streaming tree-lite tokenizer, not a full HTML5 tree builder."
+    },
+    {
+      "id": "wpt-url",
+      "level": "L2",
+      "source": "WPT url",
+      "status": "not-run",
+      "target": null,
+      "notes": "The MVP resolves relative, root-relative, protocol-relative, fragment, mailto, and file URLs for the local corpus only, including redirects and final-URL bases."
+    },
+    {
+      "id": "css-subset",
+      "level": "L2",
+      "source": "CSS 2.1 / CSS3 selected tests",
+      "status": "not-run",
+      "target": null,
+      "notes": "The MVP supports tag/class/id and inline styles with specificity ordering, source-order tie-breaks, and text-style inheritance; no `!important` or media-query cascade."
+    },
+    {
+      "id": "unicode-text",
+      "level": "L2",
+      "source": "Unicode UAX #29 / #14 cases",
+      "status": "not-run",
+      "target": null,
+      "notes": "The local corpus covers a few entities and UTF-8 cell widths, not the Unicode conformance files."
+    },
+    {
+      "id": "golden-frames",
+      "level": "L3",
+      "source": "curated local corpus",
+      "status": "local-only",
+      "target": null,
+      "notes": "3 exact-byte dumps: hello.html, page.html, edge.html. No perceptual or 20-page corpus."
+    },
+    {
+      "id": "integration",
+      "level": "L4",
+      "source": "local fixture server",
+      "status": "local-only",
+      "target": null,
+      "notes": "126-check offline gate covers fetch, dump, render, text, links, title, search, forms, GET/POST submission, cookies, cache, browse, redirects, errors, and file://; 3 exact-byte goldens."
+    },
+    {
+      "id": "adversarial",
+      "level": "L5",
+      "source": "Prism fuzz corpus",
+      "status": "not-run",
+      "target": null,
+      "notes": "ASan with leak detection disabled is clean on text/render/links, CSS, forms, cookies, cache, and scripted browse; no fuzz corpus exists yet."
+    }
+  ]
+}

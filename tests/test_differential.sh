@@ -34,6 +34,67 @@ TMPD="$_TMPBASE/slipstream/diff"
 mkdir -p "$TMPD"
 pass=0; fail=0; known=0
 
+merge_sexp() {
+  # merge_sexp <main.sexp> <out.sexp> [extra.sexp...]: drop (import ...) forms,
+  # concatenate top-level forms (main file first, so its main wins).
+  # String-aware split (mirrors tools/merge_sexp.fl).
+  python3 - "$1" "$2" "${@:3}" <<'PYEOF'
+import sys
+def split_forms(body):
+    forms = []
+    i = 0
+    n = len(body)
+    def skip_str(k):
+        j = k + 5
+        e = j
+        while e < n and body[e].isdigit():
+            e += 1
+        ln = int(body[j:e])
+        j = e + 1
+        return j + ln + 1
+    while i < n:
+        if body[i] == '(':
+            j = i + 1
+            while j < n and body[j] not in ' )':
+                j += 1
+            tag = body[i+1:j]
+            d = 0
+            k = i
+            while k < n:
+                if body.startswith('(str ', k):
+                    k = skip_str(k)
+                    continue
+                if body[k] == '(':
+                    d += 1
+                elif body[k] == ')':
+                    d -= 1
+                    if d == 0:
+                        break
+                k += 1
+            forms.append((tag, body[i:k+1]))
+            i = k + 1
+        else:
+            i += 1
+    return forms
+def load(p):
+    s = open(p).read().strip()
+    assert s.startswith('(prog ') and s.endswith(')')
+    return split_forms(s[len('(prog '):-1])
+main_forms = load(sys.argv[1])
+extra = []
+for p in sys.argv[3:]:
+    extra += load(p)
+kept = [(t, f) for (t, f) in main_forms if t != 'import']
+for (t, f) in extra:
+    if t == 'import':
+        continue
+    kept.append((t, f))
+with open(sys.argv[2], 'w') as fh:
+    fh.write('(prog ' + ' '.join(f for (_, f) in kept) + ')\n')
+print('merged %d forms -> %s' % (len(kept), sys.argv[2]))
+PYEOF
+}
+
 run_cpp() { # $1=src $2=outbase ; echoes "emit_ok run_exit"
   base="$2"
   # Link flint_std.o as well: the array primitives live in
@@ -42,7 +103,7 @@ run_cpp() { # $1=src $2=outbase ; echoes "emit_ok run_exit"
   # the gate tests the artifact that actually ships rather than a subset.
   if timeout -s KILL 300 "$FLINTC" "$1" --emit-llvm -o "$TMPD/$base.cpp.ll" > /dev/null 2>&1 \
      && llvm-as "$TMPD/$base.cpp.ll" -o "$TMPD/$base.cpp.bc" > /dev/null 2>&1 \
-     && clang -O2 "$TMPD/$base.cpp.ll" runtime/runtime.c runtime/flint_aegis.c flint_std.o -lsqlite3 -lcurl -lm -o "$TMPD/$base.cpp" > /dev/null 2>&1; then
+     && clang -O2 "$TMPD/$base.cpp.ll" runtime/runtime.c runtime/flint_aegis.c flint_value.o flint_math.o flint_tensor.o flint_blas.o flint_std.o -lsqlite3 -lcurl -lm -o "$TMPD/$base.cpp" > /dev/null 2>&1; then
     "$TMPD/$base.cpp" > "$TMPD/$base.cpp.out" 2>&1
     echo "1 $?"
   else
@@ -61,10 +122,28 @@ run_self() { # $1=src $2=outbase ; echoes "emit_ok run_exit"
     PARSE=("$SELF_DIR/parse.0")
     EMIT=("$SELF_DIR/emit.0")
   fi
-  if "${PARSE[@]}" "$1" > "$TMPD/$base.sexp" 2>/dev/null \
-     && "${EMIT[@]}" "$TMPD/$base.sexp" "$TMPD/$base.self.ll" > /dev/null 2>&1 \
+  if ! "${PARSE[@]}" "$1" > "$TMPD/$base.sexp" 2>/dev/null; then
+    echo "0 -1"; return
+  fi
+  srcsexp="$TMPD/$base.sexp"
+  if grep -q '^import ' "$1"; then
+    libsexps=""
+    for imp in $(grep '^import ' "$1" | sed -E 's/import "([^"]+)".*/\1/'); do
+      libfile="std/$(printf '%s' "$imp" | sed 's/^std\.//; s/\./\//g').fl"
+      libsexp="$TMPD/$base.lib$$.sexp"
+      if ! "${PARSE[@]}" "$libfile" > "$libsexp" 2>/dev/null; then
+        echo "0 -1"; return
+      fi
+      libsexps="$libsexp $libsexps"
+    done
+    if ! merge_sexp "$TMPD/$base.sexp" "$TMPD/$base.merged.sexp" $libsexps > /dev/null 2>&1; then
+      echo "0 -1"; return
+    fi
+    srcsexp="$TMPD/$base.merged.sexp"
+  fi
+  if "${EMIT[@]}" "$srcsexp" "$TMPD/$base.self.ll" > /dev/null 2>&1 \
      && llvm-as "$TMPD/$base.self.ll" -o "$TMPD/$base.self.bc" > /dev/null 2>&1 \
-     && clang -O2 "$TMPD/$base.self.ll" runtime/runtime.c runtime/flint_aegis.c -lm -o "$TMPD/$base.self" > /dev/null 2>&1; then
+     && clang -O2 "$TMPD/$base.self.ll" runtime/runtime.c runtime/flint_aegis.c flint_value.o flint_math.o flint_tensor.o flint_blas.o flint_std.o -lsqlite3 -lcurl -lm -o "$TMPD/$base.self" > /dev/null 2>&1; then
     "$TMPD/$base.self" > "$TMPD/$base.self.out" 2>&1
     echo "1 $?"
   else

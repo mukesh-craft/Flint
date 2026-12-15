@@ -3,15 +3,15 @@
 // must reject this (a path-sensitive bug the scope-based borrow checker
 // cannot see).
 fn main() -> i64 {
-    lease = flint_aegis_alloc(16)
-    flint_aegis_write_i64(lease, 0, 9)
+    lease = aegis_alloc(16)
+    aegis_write_i64(lease, 0, 9)
     mut flag = 1
     if flag == 1 {
-        flint_aegis_free(lease)
+        aegis_free(lease)
     } else {
-        print(flint_aegis_read_i64(lease, 0))
+        print(aegis_read_i64(lease, 0))
     }
-    v = flint_aegis_read_i64(lease, 0)
+    v = aegis_read_i64(lease, 0)
     print(v)
     0
 }

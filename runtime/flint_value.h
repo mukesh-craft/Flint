@@ -44,6 +44,11 @@ struct FlintValue {
             // the first insert allocate keys but not values, then write
             // through NULL.
             int64_t key_cap;
+            // Hash side-index (key -> position+1), built lazily past
+            // 16 entries; NULL means "linear scan". Insertion order
+            // stays in keys/values regardless.
+            int64_t*  htab;
+            int64_t   hcap;
         } obj;
     };
 };
@@ -67,6 +72,15 @@ FlintValue* flint_value_obj(void);
 
 // ---- containers ----------------------------------------------------------
 void        flint_value_arr_add(FlintValue* arr, FlintValue* v);
+// Replace element i of an array. Takes ownership of v in all cases: on
+// success the replaced element is freed; on a wrong-type array or an
+// out-of-range index v is freed and the array is left unchanged.
+void        flint_value_arr_set(FlintValue* arr, int64_t i, FlintValue* v);
+// The FlintValueType of v (FLT_NULL..FLT_OBJ), or -1 for a NULL pointer.
+// This is the type test the as_* accessors cannot give: as_i64 and friends
+// coerce or fall back to a default, so they cannot distinguish "null"
+// from a stored zero, or an integral f64 from an i64.
+int64_t     flint_value_type(const FlintValue* v);
 void        flint_value_obj_set(FlintValue* obj, const char* key, FlintValue* v);
 // First match wins, so a later duplicate cannot silently shadow an earlier one.
 FlintValue* flint_value_obj_get(const FlintValue* obj, const char* key);

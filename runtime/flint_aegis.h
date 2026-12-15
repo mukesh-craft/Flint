@@ -36,6 +36,9 @@ void    flint_aegis_write_i64_unchecked(int64_t lease, int64_t idx, int64_t val)
 // Number of i64 slots. Panics on dead lease.
 int64_t flint_aegis_len(int64_t lease);
 // Non-panicking liveness query (weak-reference pattern): 1 live, 0 dead.
+// This is a WEAK query: it is a snapshot, not a lock. Do not use it to
+// justify an unchecked access; use read_i64/write_i64 (or the _u8 forms),
+// which re-check liveness and bounds atomically under the table lock.
 int64_t flint_aegis_check(int64_t lease);
 // Move semantics at runtime: retires `lease`, returns a fresh lease id for
 // the SAME allocation. Any use of the old id panics (use-after-move).
@@ -68,6 +71,9 @@ void flint_aegis_quarantine_free(void* ptr, size_t size);
 
 // Non-zero when the quarantine is enabled.
 int64_t flint_aegis_quarantine_enabled(void);
+// Debug/test mode: retain every freed block (unbounded memory) so a UAF is
+// detected deterministically, independent of free order or timing.
+int64_t flint_aegis_quarantine_strict_enabled(void);
 
 // Panic if `ptr` is currently quarantined (i.e. already freed). Call this on
 // any pointer before dereferencing it.

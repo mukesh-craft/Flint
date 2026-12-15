@@ -1,0 +1,43 @@
+# In-house perf/RAM audit (pure Flint, dogfoods std/dataframe).
+#
+# Loads the benchmark CSVs with the ns profiler enabled, runs the hot
+# ops once each, then prints per-op totals (df_profile_report) and the
+# columnar memory estimate (df_memory_bytes) for the loaded frame and
+# the join result. This is the audit we run before/after any kernel
+# change: profile deltas here are the stable signal (wall-clock ratios
+# on this device are thermal-dominated).
+#
+# Usage: flintc tools/perf_audit.fl --lib-path . <sales.csv> <users.csv> <targets.csv>
+import "std.dataframe"
+
+fn main() -> i64 {
+    if arg_count() < 4 {
+        print("usage: perf_audit <sales.csv> <users.csv> <targets.csv>")
+        return 1
+    }
+    sales = get_arg(1)
+    users = get_arg(2)
+    targets = get_arg(3)
+    df_profile_set_enabled(1)
+    d = df_read_csv(sales)
+    print("sales rows=")
+    print(df_nrows(d))
+    print("sales memory_bytes=")
+    print(df_memory_bytes(d))
+    f = df_filter_expr(d, "value > 500.0")
+    print("filtered rows=")
+    print(df_nrows(f))
+    w = df_with_column_expr(d, "revenue", "qty * value")
+    g = df_group_agg(d, "category", "qty:sum,value:mean", 1)
+    vc = df_value_counts(d, "category")
+    s = df_sort(d, "value", 1)
+    t = df_read_csv(targets)
+    j = df_join(d, t, "category", "category", "inner")
+    print("join rows=")
+    print(df_nrows(j))
+    print("join memory_bytes=")
+    print(df_memory_bytes(j))
+    u = df_read_csv(users)
+    df_profile_report()
+    0
+}

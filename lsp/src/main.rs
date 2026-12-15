@@ -201,7 +201,10 @@ fn handle(state: &ServerState, msg: &Value) -> Option<Value> {
         }
         "textDocument/documentSymbol" => {
             let (uri, text) = doc_of(state, &params);
-            Some(response(id.as_ref().unwrap(), json!(analyzer::document_symbols(&text, &uri))))
+            Some(response(
+                id.as_ref().unwrap(),
+                json!(analyzer::document_symbols(&text, &uri)),
+            ))
         }
         // Unknown method: answer per spec so the client shows an error instead
         // of waiting forever. This is also what the gate asserts.
@@ -224,13 +227,11 @@ fn store(state: &ServerState, uri: &str, text: String) {
     let mut gen = state.next_generation.lock().unwrap();
     *gen += 1;
     let generation = *gen;
-    state.docs.lock().unwrap().insert(
-        uri.to_string(),
-        Doc {
-            text,
-            generation,
-        },
-    );
+    state
+        .docs
+        .lock()
+        .unwrap()
+        .insert(uri.to_string(), Doc { text, generation });
 }
 
 fn schedule(state: &ServerState, uri: &str) {
@@ -265,14 +266,22 @@ fn diagnostics_worker(state: ServerState, rx: Receiver<CompileJob>) {
         let Some(job) = pending else { continue };
 
         // If a newer edit landed while we slept, this result is stale.
-        let current = state.docs.lock().unwrap().get(&job.uri).map(|d| d.generation);
+        let current = state
+            .docs
+            .lock()
+            .unwrap()
+            .get(&job.uri)
+            .map(|d| d.generation);
         if current != Some(job.generation) {
             continue;
         }
 
         let diags = diagnostics::check(&state.flintc, &job.text);
         let payload: Vec<Value> = diags.iter().map(|d| d.to_json()).collect();
-        let msg = notification("textDocument/publishDiagnostics", json!({"uri": job.uri, "diagnostics": payload}));
+        let msg = notification(
+            "textDocument/publishDiagnostics",
+            json!({"uri": job.uri, "diagnostics": payload}),
+        );
         let mut out = stdout.lock();
         if write_message(&mut out, &msg).is_err() {
             break;
@@ -290,7 +299,11 @@ fn document_uri(params: &Value) -> Option<String> {
 
 fn open_params(params: &Value) -> Option<(String, String)> {
     let uri = document_uri(params)?;
-    let text = params.get("textDocument")?.get("text")?.as_str()?.to_string();
+    let text = params
+        .get("textDocument")?
+        .get("text")?
+        .as_str()?
+        .to_string();
     Some((uri, text))
 }
 
@@ -332,7 +345,11 @@ fn position(params: &Value) -> (usize, usize) {
 /// Logging goes to a file, never to stdout (stdout is the protocol channel).
 fn log(msg: &str) {
     let path = diagnostics::scratch_dir().join("flint-lsp.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = writeln!(f, "[{}] {msg}", chrono_now());
     }
 }
@@ -363,7 +380,11 @@ mod tests {
     #[test]
     fn initialize_advertises_capabilities() {
         let state = test_state();
-        let reply = handle(&state, &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).unwrap();
+        let reply = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        )
+        .unwrap();
         let caps = &reply["result"]["capabilities"];
         assert_eq!(caps["hoverProvider"], true);
         assert_eq!(caps["definitionProvider"], true);
@@ -376,15 +397,25 @@ mod tests {
     #[test]
     fn unknown_method_returns_method_not_found() {
         let state = test_state();
-        let reply = handle(&state, &json!({"jsonrpc":"2.0","id":7,"method":"textDocument/rename","params":{}})).unwrap();
+        let reply = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":7,"method":"textDocument/rename","params":{}}),
+        )
+        .unwrap();
         assert_eq!(reply["error"]["code"], codes::METHOD_NOT_FOUND);
-        assert!(reply["error"]["message"].as_str().unwrap().contains("rename"));
+        assert!(reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("rename"));
     }
 
     #[test]
     fn notifications_get_no_reply() {
         let state = test_state();
-        let reply = handle(&state, &json!({"jsonrpc":"2.0","method":"initialized","params":{}}));
+        let reply = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+        );
         assert!(reply.is_none(), "notifications must not be answered");
     }
 
@@ -397,30 +428,65 @@ mod tests {
                 "textDocument": {"uri": "file:///t.fl", "text": "fn helper() -> i64 {\n  return 1\n}\nfn main() {\n  helper()\n}\n"}
             }}),
         );
-        let reply = handle(&state, &json!({"jsonrpc":"2.0","id":2,"method":"textDocument/completion","params":{
-            "textDocument": {"uri": "file:///t.fl"}, "position": {"line": 4, "character": 2}
-        }})).unwrap();
+        let reply = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":2,"method":"textDocument/completion","params":{
+                "textDocument": {"uri": "file:///t.fl"}, "position": {"line": 4, "character": 2}
+            }}),
+        )
+        .unwrap();
         let items = reply["result"]["items"].as_array().unwrap();
-        assert!(items.iter().any(|i| i["label"] == "helper"), "user fn must be completed");
-        assert!(items.iter().any(|i| i["label"] == "continue"), "keyword table must be complete");
-        assert!(items.iter().any(|i| i["label"] == "flint_vec_new"), "runtime builtins must be completed");
+        assert!(
+            items.iter().any(|i| i["label"] == "helper"),
+            "user fn must be completed"
+        );
+        assert!(
+            items.iter().any(|i| i["label"] == "continue"),
+            "keyword table must be complete"
+        );
+        assert!(
+            items.iter().any(|i| i["label"] == "vec_new"),
+            "runtime builtins must be completed"
+        );
     }
 
     #[test]
     fn definition_and_references_find_user_symbols() {
         let state = test_state();
         let uri = "file:///d.fl";
-        let text = "fn twice(x: i64) -> i64 {\n  return x * 2\n}\nfn main() {\n  print(twice(21))\n}\n";
-        state.docs.lock().unwrap().insert(uri.to_string(), Doc { text: text.into(), generation: 1 });
-        let def = handle(&state, &json!({"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{
-            "textDocument": {"uri": uri}, "position": {"line": 4, "character": 9}
-        }})).unwrap();
-        assert_eq!(def["result"][0]["range"]["start"]["line"], 0, "definition points at `fn twice`");
+        let text =
+            "fn twice(x: i64) -> i64 {\n  return x * 2\n}\nfn main() {\n  print(twice(21))\n}\n";
+        state.docs.lock().unwrap().insert(
+            uri.to_string(),
+            Doc {
+                text: text.into(),
+                generation: 1,
+            },
+        );
+        let def = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":3,"method":"textDocument/definition","params":{
+                "textDocument": {"uri": uri}, "position": {"line": 4, "character": 9}
+            }}),
+        )
+        .unwrap();
+        assert_eq!(
+            def["result"][0]["range"]["start"]["line"], 0,
+            "definition points at `fn twice`"
+        );
 
-        let refs = handle(&state, &json!({"jsonrpc":"2.0","id":4,"method":"textDocument/references","params":{
-            "textDocument": {"uri": uri}, "position": {"line": 4, "character": 9}
-        }})).unwrap();
-        assert_eq!(refs["result"].as_array().unwrap().len(), 2, "declaration + one use");
+        let refs = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":4,"method":"textDocument/references","params":{
+                "textDocument": {"uri": uri}, "position": {"line": 4, "character": 9}
+            }}),
+        )
+        .unwrap();
+        assert_eq!(
+            refs["result"].as_array().unwrap().len(),
+            2,
+            "declaration + one use"
+        );
     }
 
     #[test]
@@ -428,13 +494,29 @@ mod tests {
         let state = test_state();
         let uri = "file:///h.fl";
         let text = "# Adds two numbers.\nfn add(a: i64, b: i64) -> i64 {\n  return a + b\n}\nfn main() {\n  print(add(1, 2))\n}\n";
-        state.docs.lock().unwrap().insert(uri.to_string(), Doc { text: text.into(), generation: 1 });
-        let hover = handle(&state, &json!({"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{
-            "textDocument": {"uri": uri}, "position": {"line": 5, "character": 10}
-        }})).unwrap();
+        state.docs.lock().unwrap().insert(
+            uri.to_string(),
+            Doc {
+                text: text.into(),
+                generation: 1,
+            },
+        );
+        let hover = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":5,"method":"textDocument/hover","params":{
+                "textDocument": {"uri": uri}, "position": {"line": 5, "character": 10}
+            }}),
+        )
+        .unwrap();
         let value = hover["result"]["contents"]["value"].as_str().unwrap();
-        assert!(value.contains("Adds two numbers."), "doc comment must be in hover: {value}");
-        assert!(value.contains("fn add(a: i64, b: i64)"), "signature must be in hover: {value}");
+        assert!(
+            value.contains("Adds two numbers."),
+            "doc comment must be in hover: {value}"
+        );
+        assert!(
+            value.contains("fn add(a: i64, b: i64)"),
+            "signature must be in hover: {value}"
+        );
     }
 
     #[test]
@@ -442,10 +524,20 @@ mod tests {
         let state = test_state();
         let uri = "file:///s.fl";
         let text = "fn alpha() -> i64 {\n  return 1\n}\nstruct Pair {\n  a: i64,\n}\nenum Color {\n  Red,\n}\nfn main() {\n  let x: i64 = 1\n}\n";
-        state.docs.lock().unwrap().insert(uri.to_string(), Doc { text: text.into(), generation: 1 });
-        let syms = handle(&state, &json!({"jsonrpc":"2.0","id":6,"method":"textDocument/documentSymbol","params":{
-            "textDocument": {"uri": uri}
-        }})).unwrap();
+        state.docs.lock().unwrap().insert(
+            uri.to_string(),
+            Doc {
+                text: text.into(),
+                generation: 1,
+            },
+        );
+        let syms = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":6,"method":"textDocument/documentSymbol","params":{
+                "textDocument": {"uri": uri}
+            }}),
+        )
+        .unwrap();
         let arr = syms["result"].as_array().unwrap();
         let names: Vec<&str> = arr.iter().map(|s| s["name"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["alpha", "Pair", "Color", "main", "x"]);
@@ -461,20 +553,43 @@ mod tests {
         assert!(flintc.exists(), "run this test from the lsp/ crate dir");
 
         let broken = "fn main() {\n  nope_undefined()\n}\n";
-        state.docs.lock().unwrap().insert(uri.to_string(), Doc { text: broken.into(), generation: 1 });
+        state.docs.lock().unwrap().insert(
+            uri.to_string(),
+            Doc {
+                text: broken.into(),
+                generation: 1,
+            },
+        );
         let diags = diagnostics::check(&flintc, broken);
-        assert!(!diags.is_empty(), "undefined function must produce a diagnostic");
+        assert!(
+            !diags.is_empty(),
+            "undefined function must produce a diagnostic"
+        );
 
         let clean = "fn main() {\n  print(1)\n}\n";
-        state.docs.lock().unwrap().insert(uri.to_string(), Doc { text: clean.into(), generation: 2 });
+        state.docs.lock().unwrap().insert(
+            uri.to_string(),
+            Doc {
+                text: clean.into(),
+                generation: 2,
+            },
+        );
         let none = diagnostics::check(&flintc, clean);
-        assert!(none.is_empty(), "clean program must produce no diagnostics: {none:?}");
+        assert!(
+            none.is_empty(),
+            "clean program must produce no diagnostics: {none:?}"
+        );
 
         // A compiler that cannot be executed must be visible, not reported as
         // an all-clear: silently returning zero diagnostics is the worst
         // failure mode an editor can have.
-        let missing = diagnostics::check(std::path::Path::new("./definitely-not-a-compiler"), clean);
+        let missing =
+            diagnostics::check(std::path::Path::new("./definitely-not-a-compiler"), clean);
         assert_eq!(missing.len(), 1);
-        assert!(missing[0].message.contains("compiler unavailable"), "{}", missing[0].message);
+        assert!(
+            missing[0].message.contains("compiler unavailable"),
+            "{}",
+            missing[0].message
+        );
     }
 }

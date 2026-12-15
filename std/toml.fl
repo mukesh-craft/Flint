@@ -1,0 +1,1129 @@
+# Pure-Flint TOML parser (FF-4): same value tree as the C parser in
+# runtime/flint_toml.c, written entirely in Flint -- no raw pointers,
+# bounded recursion (depth cap 512, like the C parser), and every
+# malformed document fails loudly via panic (never a silent partial
+# tree). Dates/times become strings preserved verbatim, matching the
+# C parser's normalisation stance.
+#
+# API: toml_parse(text) -> FlintValue* object. Import as:
+#   import "std.toml"
+# (the name intentionally shadows the flint_toml_parse builtin alias;
+# a user function always wins over the builtin in both compilers).
+mut _tm_text = ""
+mut _tm_bytes = bytes_alloc(0)
+mut _tm_pos: i64 = 0
+mut _tm_len: i64 = 0
+mut _tm_depth: i64 = 0
+mut _tm_key_dotted: i64 = 0
+mut _tm_date_found: i64 = 0
+
+fn _tm_at(pos: i64) -> i64 {
+    if pos >= _tm_len {
+        return -1
+    }
+    _tm_text[pos]
+}
+
+fn _tm_cur() -> i64 {
+    _tm_at(_tm_pos)
+}
+
+fn _tm_fail(msg: str) -> void {
+    mut line: i64 = 1
+    mut col: i64 = 1
+    mut i: i64 = 0
+    while i < _tm_pos {
+        if _tm_text[i] == 10 {
+            line = line + 1
+            col = 1
+        } else {
+            col = col + 1
+        }
+        i = i + 1
+    }
+    sb = sb_new()
+    sb_append(sb, "toml: ")
+    sb_append(sb, msg)
+    sb_append(sb, " at ")
+    sb_append_i64(sb, line)
+    sb_append(sb, ":")
+    sb_append_i64(sb, col)
+    m = sb_build(sb)
+    sb_free(sb)
+    panic(m)
+    return
+}
+
+fn _tm_adv() -> void {
+    _tm_pos = _tm_pos + 1
+    return
+}
+
+fn _tm_skip_ws() -> void {
+    mut go: i64 = 1
+    while go == 1 && _tm_pos < _tm_len {
+        c = bytes_get(_tm_bytes, _tm_pos)
+        if c == 32 || c == 9 || c == 13 {
+            _tm_pos = _tm_pos + 1
+        } else {
+            go = 0
+        }
+    }
+    return
+}
+
+fn _tm_skip_ws_nl() -> void {
+    mut go: i64 = 1
+    while go == 1 {
+        c = _tm_cur()
+        if byte_is_space(c) == 1 {
+            _tm_pos = _tm_pos + 1
+        } else {
+            if c == 35 {
+                while _tm_cur() != 10 && _tm_cur() != -1 {
+                    _tm_pos = _tm_pos + 1
+                }
+            } else {
+                go = 0
+            }
+        }
+    }
+    return
+}
+
+fn _tm_skip_to_eol() -> void {
+    e = str_find_any(_tm_text, _tm_pos, "\n")
+    if e < 0 {
+        _tm_pos = _tm_len
+    } else {
+        _tm_pos = e
+    }
+    return
+}
+
+fn _tm_is_digit(c: i64) -> i64 {
+    byte_is_digit(c)
+}
+
+fn _tm_is_bare(c: i64) -> i64 {
+    if byte_is_alnum(c) == 1 || c == 95 || c == 45 {
+        1
+    } else {
+        0
+    }
+}
+
+fn _tm_append_utf8(sb: ptr, cp: i64) -> void {
+    if cp < 128 {
+        sb_append_char(sb, cp)
+    } elif cp < 2048 {
+        sb_append_char(sb, 192 + (cp >> 6))
+        sb_append_char(sb, 128 + (cp & 63))
+    } elif cp < 65536 {
+        sb_append_char(sb, 224 + (cp >> 12))
+        sb_append_char(sb, 128 + ((cp >> 6) & 63))
+        sb_append_char(sb, 128 + (cp & 63))
+    } else {
+        sb_append_char(sb, 240 + (cp >> 18))
+        sb_append_char(sb, 128 + ((cp >> 12) & 63))
+        sb_append_char(sb, 128 + ((cp >> 6) & 63))
+        sb_append_char(sb, 128 + (cp & 63))
+    }
+    return
+}
+
+fn _tm_hex_val(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    -1
+}
+
+fn _tm_escape(sb: ptr) -> void {
+    # Cursor is just past the backslash.
+    e = _tm_cur()
+    if e == 34 {
+        sb_append_char(sb, 34)
+        _tm_pos = _tm_pos + 1
+    } elif e == 92 {
+        sb_append_char(sb, 92)
+        _tm_pos = _tm_pos + 1
+    } elif e == 98 {
+        sb_append_char(sb, 8)
+        _tm_pos = _tm_pos + 1
+    } elif e == 102 {
+        sb_append_char(sb, 12)
+        _tm_pos = _tm_pos + 1
+    } elif e == 110 {
+        sb_append_char(sb, 10)
+        _tm_pos = _tm_pos + 1
+    } elif e == 114 {
+        sb_append_char(sb, 13)
+        _tm_pos = _tm_pos + 1
+    } elif e == 116 {
+        sb_append_char(sb, 9)
+        _tm_pos = _tm_pos + 1
+    } elif e == 101 {
+        sb_append_char(sb, 27)
+        _tm_pos = _tm_pos + 1
+    } elif e == 117 || e == 85 {
+        mut want = 4
+        if e == 85 {
+            want = 8
+        }
+        _tm_pos = _tm_pos + 1
+        mut cp: i64 = 0
+        mut k: i64 = 0
+        while k < want {
+            hv = _tm_hex_val(_tm_cur())
+            if hv < 0 {
+                _tm_fail("bad unicode escape")
+            }
+            cp = cp * 16 + hv
+            _tm_pos = _tm_pos + 1
+            k = k + 1
+        }
+        _tm_append_utf8(sb, cp)
+    } else {
+        _tm_fail("unknown escape")
+    }
+    return
+}
+
+fn _tm_basic_string() -> str {
+    _tm_pos = _tm_pos + 1
+    sb = sb_new()
+    mut done: i64 = 0
+    while done == 0 {
+        e = str_find_any(_tm_text, _tm_pos, "\"\\\n")
+        if e < 0 {
+            sb_free(sb)
+            _tm_fail("unterminated string")
+        }
+        if e > _tm_pos {
+            seg = _tm_text.substring(_tm_pos, e)
+            sb_append(sb, seg)
+            str_free(seg)
+            _tm_pos = e
+        }
+        c = bytes_get(_tm_bytes, _tm_pos)
+        if c == 10 {
+            sb_free(sb)
+            _tm_fail("unterminated string")
+        }
+        if c == 34 {
+            _tm_pos = _tm_pos + 1
+            done = 1
+        } else {
+            _tm_pos = _tm_pos + 1
+            _tm_escape(sb)
+        }
+    }
+    sb_build(sb)
+}
+
+fn _tm_literal_string() -> str {
+    _tm_pos = _tm_pos + 1
+    sb = sb_new()
+    mut done: i64 = 0
+    while done == 0 {
+        e = str_find_any(_tm_text, _tm_pos, "'\n")
+        if e < 0 {
+            sb_free(sb)
+            _tm_fail("unterminated literal string")
+        }
+        if e > _tm_pos {
+            seg = _tm_text.substring(_tm_pos, e)
+            sb_append(sb, seg)
+            str_free(seg)
+            _tm_pos = e
+        }
+        if bytes_get(_tm_bytes, _tm_pos) == 10 {
+            sb_free(sb)
+            _tm_fail("unterminated literal string")
+        }
+        _tm_pos = _tm_pos + 1
+        done = 1
+    }
+    sb_build(sb)
+}
+
+fn _tm_multiline_basic() -> str {
+    _tm_pos = _tm_pos + 3
+    if _tm_cur() == 13 {
+        _tm_pos = _tm_pos + 1
+    }
+    if _tm_cur() == 10 {
+        _tm_pos = _tm_pos + 1
+    }
+    sb = sb_new()
+    mut done: i64 = 0
+    while done == 0 {
+        c = _tm_cur()
+        if c == -1 {
+            sb_free(sb)
+            _tm_fail("unterminated multi-line string")
+        }
+        if c == 34 && _tm_at(_tm_pos + 1) == 34 && _tm_at(_tm_pos + 2) == 34 {
+            _tm_pos = _tm_pos + 3
+            mut extra: i64 = 0
+            while _tm_cur() == 34 && extra < 2 {
+                sb_append_char(sb, 34)
+                _tm_pos = _tm_pos + 1
+                extra = extra + 1
+            }
+            done = 1
+        } elif c == 92 {
+            mut q: i64 = _tm_pos + 1
+            while _tm_at(q) == 32 || _tm_at(q) == 9 || _tm_at(q) == 13 {
+                q = q + 1
+            }
+            if _tm_at(q) == 10 {
+                _tm_pos = q + 1
+                mut go2: i64 = 1
+                while go2 == 1 {
+                    cc = _tm_cur()
+                    if byte_is_space(cc) == 1 {
+                        _tm_pos = _tm_pos + 1
+                    } else {
+                        go2 = 0
+                    }
+                }
+            } else {
+                _tm_pos = _tm_pos + 1
+                _tm_escape(sb)
+            }
+        } else {
+            sb_append_char(sb, c)
+            _tm_pos = _tm_pos + 1
+        }
+    }
+    sb_build(sb)
+}
+
+fn _tm_multiline_literal() -> str {
+    _tm_pos = _tm_pos + 3
+    if _tm_cur() == 13 {
+        _tm_pos = _tm_pos + 1
+    }
+    if _tm_cur() == 10 {
+        _tm_pos = _tm_pos + 1
+    }
+    sb = sb_new()
+    mut done: i64 = 0
+    while done == 0 {
+        c = _tm_cur()
+        if c == -1 {
+            sb_free(sb)
+            _tm_fail("unterminated multi-line literal string")
+        }
+        if c == 39 && _tm_at(_tm_pos + 1) == 39 && _tm_at(_tm_pos + 2) == 39 {
+            _tm_pos = _tm_pos + 3
+            done = 1
+        } else {
+            sb_append_char(sb, c)
+            _tm_pos = _tm_pos + 1
+        }
+    }
+    sb_build(sb)
+}
+
+fn _tm_try_date() -> str {
+    _tm_date_found = 0
+    if _tm_pos + 2 >= _tm_len {
+        return ""
+    }
+    p0 = bytes_get(_tm_bytes, _tm_pos)
+    p1 = _tm_text[_tm_pos + 1]!
+    p2 = _tm_text[_tm_pos + 2]!
+    mut is_date = 0
+    if byte_is_digit(p0) == 1 && byte_is_digit(p1) == 1 && byte_is_digit(p2) == 1 {
+        if _tm_pos + 4 < _tm_len {
+            p3 = _tm_text[_tm_pos + 3]!
+            p4 = _tm_text[_tm_pos + 4]!
+            if byte_is_digit(p3) == 1 && p4 == 45 {
+                is_date = 1
+            }
+        }
+    }
+    mut is_time = 0
+    if byte_is_digit(p0) == 1 && byte_is_digit(p1) == 1 && p2 == 58 {
+        is_time = 1
+    }
+    if is_date == 0 && is_time == 0 {
+        return ""
+    }
+    start = _tm_pos
+    mut n: i64 = 0
+    mut go: i64 = 1
+    while go == 1 && _tm_pos < _tm_len && n < 79 {
+        c = bytes_get(_tm_bytes, _tm_pos)
+        if byte_is_digit(c) == 1 || c == 45 || c == 58 || c == 84 || c == 116 || c == 90 || c == 122 || c == 43 || c == 46 || c == 32 {
+            if c == 32 {
+                if _tm_pos + 1 >= _tm_len {
+                    go = 0
+                } else {
+                    nc = _tm_text[_tm_pos + 1]!
+                    if byte_is_digit(nc) == 0 {
+                        go = 0
+                    } else {
+                        _tm_pos = _tm_pos + 1
+                        n = n + 1
+                    }
+                }
+            } else {
+                _tm_pos = _tm_pos + 1
+                n = n + 1
+            }
+        } else {
+            go = 0
+        }
+    }
+    mut end = _tm_pos
+    while end > start && _tm_text[end - 1]! == 32 {
+        end = end - 1
+    }
+    mut nd: i64 = 0
+    mut i: i64 = start
+    while i < end {
+        dc = _tm_text[i]!
+        if byte_is_digit(dc) == 1 {
+            nd = nd + 1
+        }
+        i = i + 1
+    }
+    if nd < 4 {
+        _tm_pos = start
+        return ""
+    }
+    _tm_pos = end
+    _tm_date_found = 1
+    _tm_text.substring(start, end)
+}
+
+fn _tm_number() -> ptr {
+    # Radix integers: 0x / 0o / 0b, underscores ignored.
+    if _tm_pos < _tm_len && bytes_get(_tm_bytes, _tm_pos) == 48 {
+        mut c1 = 0
+        if _tm_pos + 1 < _tm_len {
+            c1 = _tm_text[_tm_pos + 1]!
+        }
+        mut base = 0
+        if c1 == 120 || c1 == 88 {
+            base = 16
+        } elif c1 == 111 || c1 == 79 {
+            base = 8
+        } elif c1 == 98 || c1 == 66 {
+            base = 2
+        }
+        if base != 0 {
+            _tm_pos = _tm_pos + 2
+            mut v: i64 = 0
+            mut any: i64 = 0
+            mut go: i64 = 1
+            while go == 1 {
+                c = _tm_cur()
+                hv = _tm_hex_val(c)
+                if c == 95 {
+                    _tm_pos = _tm_pos + 1
+                } else {
+                    if hv >= 0 && hv < base {
+                        v = v * base + hv
+                        any = 1
+                        _tm_pos = _tm_pos + 1
+                    } else {
+                        go = 0
+                    }
+                }
+            }
+            if any == 0 {
+                _tm_fail("empty number")
+            }
+            # Trailing alnum garbage is a bad integer, like strtoll's check.
+            c2 = _tm_cur()
+            if byte_is_alnum(c2) == 1 {
+                _tm_fail("bad integer")
+            }
+            return value_i64(v)
+        }
+    }
+    nstart = _tm_pos
+    mut is_float: i64 = 0
+    mut any: i64 = 0
+    mut has_us: i64 = 0
+    mut go2: i64 = 1
+    while go2 == 1 && _tm_pos < _tm_len {
+        c = bytes_get(_tm_bytes, _tm_pos)
+        mut hit: i64 = 0
+        if c == 95 {
+            hit = 1
+            has_us = 1
+        }
+        if c == 43 || c == 45 || c == 46 || byte_is_digit(c) == 1 || c == 101 || c == 69 || c == 105 || c == 73 || c == 110 || c == 78 || c == 97 || c == 65 || c == 102 || c == 70 {
+            hit = 1
+        }
+        if hit == 1 {
+            if c != 95 {
+                any = 1
+                if c == 46 || c == 101 || c == 69 {
+                    is_float = 1
+                }
+            }
+            _tm_pos = _tm_pos + 1
+        } else {
+            go2 = 0
+        }
+    }
+    if any == 0 {
+        _tm_fail("unrecognised value")
+    }
+    mut tok: str = ""
+    if has_us == 1 {
+        sb = sb_new()
+        mut ti: i64 = nstart
+        while ti < _tm_pos {
+            if _tm_text[ti] != 95 {
+                sb_append_char(sb, _tm_text[ti])
+            }
+            ti = ti + 1
+        }
+        tok = sb_build(sb)
+        sb_free(sb)
+    } else {
+        tok = _tm_text.substring(nstart, _tm_pos)
+    }
+    # inf / nan with optional sign (case-insensitive, like the C parser).
+    # Only tiny tokens can be inf/nan, so skip the lowercase copy for
+    # ordinary numbers and words.
+    mut body: str = ""
+    mut neg = 0
+    mut have_body: i64 = 0
+    if tok.len() <= 5 && (tok[0] == 46 || tok[0] == 43 || tok[0] == 45 || tok[0] == 105 || tok[0] == 73 || tok[0] == 110 || tok[0] == 78) {
+        body = _tm_lower_of(tok)
+        have_body = 1
+        if body.len() > 0 {
+            if body[0] == 45 {
+                neg = 1
+                nb = body.substring(1, body.len())
+                str_free(body)
+                body = nb
+            } elif body[0] == 43 {
+                nb2 = body.substring(1, body.len())
+                str_free(body)
+                body = nb2
+            }
+        }
+    }
+    if body == "inf" {
+        str_free(body)
+        str_free(tok)
+        if neg == 1 {
+            return value_f64(0.0 - str_to_f64("inf"))
+        }
+        return value_f64(str_to_f64("inf"))
+    }
+    if body == "nan" {
+        str_free(body)
+        str_free(tok)
+        return value_f64(flint_nan_value())
+    }
+    if have_body == 1 {
+        str_free(body)
+    }
+    if is_float == 1 {
+        vf = _tm_parse_f64_checked(tok)
+        str_free(tok)
+        return value_f64(vf)
+    }
+    mut bad: i64 = 0
+    mut i2: i64 = 0
+    if tok.len() > 0 {
+        if tok[0]! == 43 || tok[0]! == 45 {
+            i2 = 1
+        }
+    }
+    if i2 >= tok.len() {
+        bad = 1
+    }
+    while i2 < tok.len() {
+        if _tm_is_digit(tok[i2]) == 0 {
+            bad = 1
+        }
+        i2 = i2 + 1
+    }
+    if bad == 1 {
+        v2 = _tm_parse_f64_checked(tok)
+        str_free(tok)
+        return value_f64(v2)
+    }
+    v3 = str_to_i64(tok)
+    str_free(tok)
+    value_i64(v3)
+}
+
+fn _tm_lower_of(s: str) -> str {
+    sb = sb_new()
+    mut i: i64 = 0
+    while i < s.len() {
+        mut c = s[i]!
+        if byte_is_upper(c) == 1 {
+            c = c + 32
+        }
+        sb_append_char(sb, c)
+        i = i + 1
+    }
+    sb_build(sb)
+}
+
+fn _tm_parse_f64_checked(tok: str) -> f64 {
+    mut bad: i64 = 0
+    mut i: i64 = 0
+    n = tok.len()
+    if i < n {
+        if tok[i]! == 43 || tok[i]! == 45 {
+            i = i + 1
+        }
+    }
+    mut digits: i64 = 0
+    while i < n && _tm_is_digit(tok[i]) == 1 {
+        digits = digits + 1
+        i = i + 1
+    }
+    if i < n && tok[i]! == 46 {
+        i = i + 1
+        while i < n && _tm_is_digit(tok[i]) == 1 {
+            digits = digits + 1
+            i = i + 1
+        }
+    }
+    if i < n && (tok[i]! == 101 || tok[i]! == 69) {
+        i = i + 1
+        if i < n {
+            if tok[i]! == 43 || tok[i]! == 45 {
+                i = i + 1
+            }
+        }
+        mut edigits: i64 = 0
+        while i < n && _tm_is_digit(tok[i]) == 1 {
+            edigits = edigits + 1
+            i = i + 1
+        }
+        if edigits == 0 {
+            bad = 1
+        }
+    }
+    if i != n || digits == 0 {
+        bad = 1
+    }
+    if bad == 1 {
+        _tm_fail("bad float")
+    }
+    str_to_f64(tok)
+}
+
+fn flint_nan_value() -> f64 {
+    nan()
+}
+
+fn _tm_key_part() -> str {
+    _tm_key_dotted = 0
+    c = _tm_cur()
+    if c == 34 {
+        r = _tm_basic_string()
+        if _tm_cur() == 46 {
+            _tm_key_dotted = 1
+            _tm_pos = _tm_pos + 1
+        }
+        return r
+    }
+    if c == 39 {
+        r2 = _tm_literal_string()
+        if _tm_cur() == 46 {
+            _tm_key_dotted = 1
+            _tm_pos = _tm_pos + 1
+        }
+        return r2
+    }
+    kstart = _tm_pos
+    mut go: i64 = 1
+    while go == 1 && _tm_pos < _tm_len {
+        cc = bytes_get(_tm_bytes, _tm_pos)
+        if byte_is_alnum(cc) == 1 || cc == 95 || cc == 45 {
+            _tm_pos = _tm_pos + 1
+        } else {
+            go = 0
+        }
+    }
+    if _tm_pos == kstart {
+        _tm_fail("expected key")
+    }
+    kend = _tm_pos
+    if _tm_pos < _tm_len && bytes_get(_tm_bytes, _tm_pos) == 46 {
+        _tm_key_dotted = 1
+        _tm_pos = _tm_pos + 1
+    }
+    _tm_text.substring(kstart, kend)
+}
+
+mut _tm_slot: ptr = int_to_ptr(0)
+
+fn _tm_descend(root: ptr) -> str {
+    mut cur = root
+    mut done: i64 = 0
+    while done == 0 {
+        while _tm_pos < _tm_len {
+            wc2 = bytes_get(_tm_bytes, _tm_pos)
+            if wc2 == 32 || wc2 == 9 || wc2 == 13 {
+                _tm_pos = _tm_pos + 1
+            } else {
+                break
+            }
+        }
+        part = _tm_key_part()
+        if _tm_key_dotted == 0 {
+            _tm_slot = cur
+            return part
+        }
+        mut nxt = value_obj_get(cur, part)
+        if ptr_to_int(nxt) == 0 {
+            nxt = value_obj()
+            value_obj_set(cur, part, nxt)
+        } elif value_type(nxt) != 6 {
+            str_free(part)
+            _tm_fail("key is not a table")
+        }
+        str_free(part)
+        cur = nxt
+    }
+    ""
+}
+
+fn _tm_value() -> ptr {
+    while _tm_pos < _tm_len {
+        wc = bytes_get(_tm_bytes, _tm_pos)
+        if wc == 32 || wc == 9 || wc == 13 {
+            _tm_pos = _tm_pos + 1
+        } else {
+            break
+        }
+    }
+    mut c: i64 = 0 - 1
+    if _tm_pos < _tm_len {
+        c = bytes_get(_tm_bytes, _tm_pos)
+    }
+    if c == 34 {
+        if _tm_at(_tm_pos + 1) == 34 && _tm_at(_tm_pos + 2) == 34 {
+            t = _tm_multiline_basic()
+            r = value_str(t)
+            str_free(t)
+            return r
+        }
+        t2 = _tm_basic_string()
+        r2 = value_str(t2)
+        str_free(t2)
+        return r2
+    }
+    if c == 39 {
+        if _tm_at(_tm_pos + 1) == 39 && _tm_at(_tm_pos + 2) == 39 {
+            t3 = _tm_multiline_literal()
+            r3 = value_str(t3)
+            str_free(t3)
+            return r3
+        }
+        t4 = _tm_literal_string()
+        r4 = value_str(t4)
+        str_free(t4)
+        return r4
+    }
+    if c == 91 {
+        return _tm_array()
+    }
+    if c == 123 {
+        return _tm_inline_table()
+    }
+    if c == -1 {
+        _tm_fail("expected value")
+    }
+    # true / false (prefix match, like the C parser).
+    if _tm_pos + 3 < _tm_len {
+        if bytes_get(_tm_bytes, _tm_pos) == 116 && _tm_text[_tm_pos + 1] == 114 && _tm_text[_tm_pos + 2] == 117 && _tm_text[_tm_pos + 3] == 101 {
+            _tm_pos = _tm_pos + 4
+            return value_bool(1)
+        }
+    }
+    if _tm_pos + 4 < _tm_len {
+        if bytes_get(_tm_bytes, _tm_pos) == 102 && _tm_text[_tm_pos + 1] == 97 && _tm_text[_tm_pos + 2] == 108 && _tm_text[_tm_pos + 3] == 115 && _tm_text[_tm_pos + 4] == 101 {
+            _tm_pos = _tm_pos + 5
+            return value_bool(0)
+        }
+    }
+    mut isdate: i64 = 0
+    if c >= 48 && c <= 57 {
+        if _tm_pos + 2 < _tm_len {
+            d1 = _tm_text[_tm_pos + 1]
+            d2 = _tm_text[_tm_pos + 2]
+            if d1 >= 48 && d1 <= 57 {
+                if d2 == 58 {
+                    isdate = 1
+                }
+                if _tm_pos + 4 < _tm_len {
+                    d3 = _tm_text[_tm_pos + 3]
+                    d4 = _tm_text[_tm_pos + 4]
+                    if d2 >= 48 && d2 <= 57 && d3 >= 48 && d3 <= 57 && d4 == 45 {
+                        isdate = 1
+                    }
+                }
+            }
+        }
+    }
+    if isdate == 1 {
+        d = _tm_try_date()
+        if _tm_date_found == 1 {
+            r5 = value_str(d)
+            str_free(d)
+            return r5
+        }
+    }
+    if byte_is_digit(c) == 1 || c == 43 || c == 45 || c == 105 || c == 73 || c == 110 || c == 78 {
+        return _tm_number()
+    }
+    _tm_fail("unrecognised value")
+    value_null()
+}
+
+fn _tm_array() -> ptr {
+    _tm_depth = _tm_depth + 1
+    if _tm_depth > 512 {
+        _tm_fail("nesting too deep")
+    }
+    _tm_pos = _tm_pos + 1
+    a = value_arr()
+    mut done: i64 = 0
+    while done == 0 {
+        _tm_skip_ws_nl()
+        if _tm_cur() == 93 {
+            _tm_pos = _tm_pos + 1
+            done = 1
+        } elif _tm_cur() == -1 {
+            _tm_fail("unterminated array")
+        } else {
+            v = _tm_value()
+            value_arr_add(a, v)
+            _tm_skip_ws_nl()
+            if _tm_cur() == 44 {
+                _tm_pos = _tm_pos + 1
+            } elif _tm_cur() == 93 {
+                _tm_pos = _tm_pos + 1
+                done = 1
+            } else {
+                _tm_fail("expected ',' or ']' in array")
+            }
+        }
+    }
+    _tm_depth = _tm_depth - 1
+    a
+}
+
+fn _tm_inline_table() -> ptr {
+    _tm_depth = _tm_depth + 1
+    if _tm_depth > 512 {
+        _tm_fail("nesting too deep")
+    }
+    _tm_pos = _tm_pos + 1
+    o = value_obj()
+    _tm_skip_ws()
+    if _tm_cur() == 125 {
+        _tm_pos = _tm_pos + 1
+        _tm_depth = _tm_depth - 1
+        return o
+    }
+    mut done: i64 = 0
+    while done == 0 {
+        _tm_skip_ws()
+        k2 = _tm_descend(o)
+        slot = int_to_ptr(ptr_to_int(_tm_slot))
+        _tm_skip_ws()
+        if _tm_cur() != 61 {
+            _tm_fail("expected '=' in inline table")
+        }
+        _tm_pos = _tm_pos + 1
+        _tm_skip_ws()
+        v = _tm_value()
+        value_obj_set(slot, k2, v)
+        str_free(k2)
+        _tm_skip_ws()
+        if _tm_cur() == 44 {
+            _tm_pos = _tm_pos + 1
+        } elif _tm_cur() == 125 {
+            _tm_pos = _tm_pos + 1
+            done = 1
+        } else {
+            _tm_fail("expected ',' or '}' in inline table")
+        }
+    }
+    _tm_depth = _tm_depth - 1
+    o
+}
+
+fn _tm_keyval(root: ptr) -> void {
+    k3 = _tm_descend(root)
+    slot = int_to_ptr(ptr_to_int(_tm_slot))
+    while _tm_pos < _tm_len {
+        wc3 = bytes_get(_tm_bytes, _tm_pos)
+        if wc3 == 32 || wc3 == 9 || wc3 == 13 {
+            _tm_pos = _tm_pos + 1
+        } else {
+            break
+        }
+    }
+    if _tm_cur() != 61 {
+        _tm_fail("expected '=' after key")
+    }
+    _tm_pos = _tm_pos + 1
+    while _tm_pos < _tm_len {
+        wc4 = bytes_get(_tm_bytes, _tm_pos)
+        if wc4 == 32 || wc4 == 9 || wc4 == 13 {
+            _tm_pos = _tm_pos + 1
+        } else {
+            break
+        }
+    }
+    v = _tm_value()
+    value_obj_set(slot, k3, v)
+    str_free(k3)
+    return
+}
+
+fn _tm_try_fast_keyval(ls: i64, cur: ptr) -> i64 {
+    mut le = str_find_any(_tm_text, ls, "\n")
+    if le < 0 {
+        le = _tm_len
+    }
+    mut p: i64 = ls
+    while p < le {
+        cc = bytes_get(_tm_bytes, p)
+        if byte_is_alnum(cc) == 1 || cc == 95 || cc == 45 {
+            p = p + 1
+        } else {
+            break
+        }
+    }
+    if p == ls {
+        return 0
+    }
+    ke = p
+    while p < le {
+        cc = bytes_get(_tm_bytes, p)
+        if cc == 32 || cc == 9 || cc == 13 {
+            p = p + 1
+        } else {
+            break
+        }
+    }
+    if p >= le || bytes_get(_tm_bytes, p) != 61 {
+        return 0
+    }
+    p = p + 1
+    while p < le {
+        cc = bytes_get(_tm_bytes, p)
+        if cc == 32 || cc == 9 || cc == 13 {
+            p = p + 1
+        } else {
+            break
+        }
+    }
+    if p >= le {
+        return 0
+    }
+    vs = p
+    c0 = bytes_get(_tm_bytes, vs)
+    if c0 == 34 || c0 == 39 || c0 == 91 || c0 == 123 {
+        return 0
+    }
+    if c0 >= 48 && c0 <= 57 {
+        if vs + 2 < le {
+            d1 = bytes_get(_tm_bytes, vs + 1)
+            d2 = bytes_get(_tm_bytes, vs + 2)
+            if d1 >= 48 && d1 <= 57 {
+                if d2 == 58 {
+                    return 0
+                }
+                if vs + 4 < le {
+                    d3 = bytes_get(_tm_bytes, vs + 3)
+                    d4 = bytes_get(_tm_bytes, vs + 4)
+                    if d2 >= 48 && d2 <= 57 && d3 >= 48 && d3 <= 57 && d4 == 45 {
+                        return 0
+                    }
+                }
+            }
+        }
+    }
+    mut ve = vs
+    while ve < le {
+        cc = bytes_get(_tm_bytes, ve)
+        if cc == 32 || cc == 9 || cc == 13 || cc == 35 {
+            break
+        }
+        ve = ve + 1
+    }
+    mut tp: i64 = ve
+    while tp < le {
+        cc = bytes_get(_tm_bytes, tp)
+        if cc == 32 || cc == 9 || cc == 13 {
+            tp = tp + 1
+        } else {
+            break
+        }
+    }
+    if tp < le && bytes_get(_tm_bytes, tp) != 35 {
+        return 0
+    }
+    code = str_classify_range(_tm_text, vs, ve)
+    mut v: ptr = int_to_ptr(0)
+    if code == 1 {
+        v = value_i64(str_parse_i64_range(_tm_text, vs, ve))
+    } elif code == 2 {
+        v = value_f64(str_parse_f64_range(_tm_text, vs, ve))
+    } elif code == 4 {
+        if c0 == 116 || c0 == 84 {
+            v = value_bool(1)
+        } else {
+            v = value_bool(0)
+        }
+    } else {
+        return 0
+    }
+    key = _tm_text.substring(ls, ke)
+    value_obj_set(cur, key, v)
+    str_free(key)
+    _tm_pos = le + 1
+    if _tm_pos > _tm_len {
+        _tm_pos = _tm_len
+    }
+    1
+}
+
+fn toml_parse(text: str) -> ptr {
+    _tm_text = text
+    _tm_len = text.len()
+    _tm_pos = 0
+    _tm_bytes = bytes_alloc(_tm_len)
+    mut _bi: i64 = 0
+    while _bi < _tm_len {
+        bytes_set(_tm_bytes, _bi, _tm_text[_bi])
+        _bi = _bi + 1
+    }
+    _tm_depth = 0
+    if _tm_len >= 3 {
+        if _tm_at(0) == 239 && _tm_at(1) == 187 && _tm_at(2) == 191 {
+            _tm_pos = 3
+        }
+    }
+    root = value_obj()
+    mut cur = int_to_ptr(ptr_to_int(root))
+    mut done: i64 = 0
+    while done == 0 {
+        while _tm_pos < _tm_len {
+            wc5 = bytes_get(_tm_bytes, _tm_pos)
+            if wc5 == 32 || wc5 == 9 || wc5 == 13 {
+                _tm_pos = _tm_pos + 1
+            } else {
+                break
+            }
+        }
+        mut c: i64 = 0 - 1
+        if _tm_pos < _tm_len {
+            c = bytes_get(_tm_bytes, _tm_pos)
+        }
+        if c == -1 {
+            done = 1
+        } elif c == 35 {
+            _tm_skip_to_eol()
+        } elif c == 10 {
+            _tm_pos = _tm_pos + 1
+        } elif c == 91 {
+            _tm_pos = _tm_pos + 1
+            mut is_array: i64 = 0
+            if _tm_cur() == 91 {
+                is_array = 1
+                _tm_pos = _tm_pos + 1
+            }
+            mut t = int_to_ptr(ptr_to_int(root))
+            mut hdr_done: i64 = 0
+            while hdr_done == 0 {
+                _tm_skip_ws()
+                part = _tm_key_part()
+                mut nxt = value_obj_get(t, part)
+                if is_array == 1 {
+                    mut arr = nxt
+                    if ptr_to_int(arr) == 0 {
+                        arr = value_arr()
+                        value_obj_set(t, part, arr)
+                    }
+                    if value_type(arr) != 5 {
+                        str_free(part)
+                        _tm_fail("array of tables conflicts with existing value")
+                    }
+                    elem = value_obj()
+                    value_arr_add(arr, elem)
+                    nxt = elem
+                } else {
+                    if ptr_to_int(nxt) == 0 {
+                        nxt = value_obj()
+                        value_obj_set(t, part, nxt)
+                    } else {
+                        if value_type(nxt) != 6 {
+                            str_free(part)
+                            _tm_fail("table conflicts with existing value")
+                        }
+                    }
+                }
+                str_free(part)
+                t = nxt
+                if _tm_key_dotted == 0 {
+                    hdr_done = 1
+                }
+            }
+            _tm_skip_ws()
+            if _tm_cur() == 93 {
+                _tm_pos = _tm_pos + 1
+            } else {
+                _tm_fail("expected ']' after table name")
+            }
+            if is_array == 1 {
+                if _tm_cur() == 93 {
+                    _tm_pos = _tm_pos + 1
+                } else {
+                    _tm_fail("expected ']]' after array-of-tables name")
+                }
+            }
+            cur = t
+            _tm_skip_ws()
+            if _tm_cur() == 35 {
+                _tm_skip_to_eol()
+            }
+            _tm_skip_ws()
+            if _tm_cur() == 10 {
+                _tm_pos = _tm_pos + 1
+            }
+        } else {
+            if _tm_try_fast_keyval(_tm_pos, cur) == 0 {
+                _tm_keyval(cur)
+                _tm_skip_ws()
+                if _tm_cur() == 35 {
+                    _tm_skip_to_eol()
+                } elif _tm_cur() != -1 && _tm_cur() != 10 {
+                    _tm_fail("unexpected trailing characters")
+                }
+            }
+        }
+    }
+    bytes_free(_tm_bytes)
+    root
+}

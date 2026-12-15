@@ -16,11 +16,13 @@ kind:
 because it sounds right. Where a number could not be measured on this device,
 it is marked [P]/[R] or omitted.
 
-**Update 2026-10-25 (post-assessment).** Phase 2C–2E landed after this
-assessment: loop-range facts (2C), escaping capturing closures (2D), and
-the pipeline's generics/traits/query-mode/explicit-argument work
-(2E.1–2E.6). The self-host pipeline now accepts generic, trait, and
-`f::<T>(...)` programs; the differential gate is 14/14. A capturing
+**Update 2026-11-16 (post-assessment).** Phase 2C–2E landed after this
+assessment: loop-range facts (2C), escaping capturing closures (2D), the
+pipeline's generics/traits/query-mode/explicit-argument work (2E.1–2E.6),
+and the SAFE-8 D5 target (enum equality and named function values). The
+self-host pipeline now accepts generic, trait, `f::<T>(...)`, aggregate
+equality, and named-function-value programs; the differential gate is
+16/16. A capturing
 closure can escape its defining frame: its environment box is promoted to
 the heap at the escape site (return, global store, call argument), while a
 non-escaping closure keeps its stack box and allocates nothing. Current
@@ -384,7 +386,7 @@ Flint would be a mistake.
 ### 3.1 Flint's current state [M]
 
 - `lsp/` is a **Rust** implementation, separate from the C++ compiler
-  (`lsp/` + `tests/test_lsp.sh`: 5/5 pass).
+  (`lsp/` + `tests/test_lsp.sh`: 6/6 pass).
 - The compiler exposes: `--dump-tokens` (stable token stream for tools),
   `--check-bce` (a machine-readable static property of the program),
   `docs/errors-cpp.md` (the diagnostic contract), and `agent-bench/`.
@@ -511,7 +513,7 @@ So checks are **13 % of the integer-loop gap at most** (1.89× = 89 % gap;
 
 The pattern is exact: **checks die when the bound is provable in the same
 function (constant trip count), and survive when the length is a separate
-loaded value.** `sum_array`'s surviving checks are the `flint_array_get`
+loaded value.** `sum_array`'s surviving checks are the `array_get`
 bounds checks, whose length comes from the `{ptr, i64}` slice in memory while
 the loop bound is a different value.
 
@@ -640,7 +642,7 @@ other than bytes; see `tools/bench_primes_i64.sh`,
 - ~~**Inline the array accessors.**~~ **Already the case — do not do it.**
   The optimized IR shows the accessor's fast path inlined (`icmp ult i,
   len` + branch, with only the panic path left as a call to
-  `flint_bounds_check`) [M: §4.4]. This proposal was in the first draft of
+  `bounds_check`) [M: §4.4]. This proposal was in the first draft of
   this document and **measuring the IR is what proved it wrong**. The
   problem is not a call boundary; it is that the length is a runtime value
   unrelated to the loop bound, and that the two checks block the
@@ -656,7 +658,7 @@ other than bytes; see `tools/bench_primes_i64.sh`,
 ### 5.4 Whole-program and profile-driven optimization
 
 - **PGO**: Flint can emit a profile from the JIT path and reuse it; the
-  infrastructure (JIT + counters) exists [M: ORC JIT, `flint_time_ns`].
+  infrastructure (JIT + counters) exists [M: ORC JIT, `time_ns`].
 - **LTO**: currently unavailable because the runtime is a set of `.o` files
   linked separately [M]. A single-LTO link of the app + runtime would let
   LLVM see through the accessors globally.
@@ -901,9 +903,11 @@ structs, monomorphized generics).
 Whatever is added must land in **both** frontends, or the self-host pipeline
 must be declared a bootstrap-only artifact (§26). Traits, generics and
 `::<` existed only in the C++ frontend when this was written; 2E.2–2E.6
-closed the syntax gap, and what remains is representational (bool mangling,
-a single-entry method table, a one-file query) [M: `COMPATIBILITY.md` D5] —
-that is the precedent to break, not to extend.
+closed the syntax gap. The SAFE-8 target is now closed too: enum equality
+and named function values compile in both frontends. What remains is
+representational (bool mangling, a single-entry method table, a one-file
+query) plus the pre-existing partial lambda-as-a-value parser row [M:
+`COMPATIBILITY.md` D5].
 
 ---
 
@@ -920,7 +924,7 @@ cannot outlive the frame, so the compiler refused to return or store it (a
 **2D.2 (2026-10-25) removed that restriction for capturing closures.** An
 intraprocedural escape analysis finds the escape sites (return, global
 store, call argument). A closure created there — or a binding carried to
-there — gets its box copied to the heap (`flint_malloc`), and every alias
+there — gets its box copied to the heap (`malloc`), and every alias
 of the box is repointed; a closure that stays inside its frame keeps the
 stack box and allocates nothing. Captures are snapshotted by value, so the
 copy preserves the closure. `tests/test_closure_escape.sh` pins five escape
@@ -987,7 +991,7 @@ to the C++ compiler after 2026-10-25 [M: `COMPATIBILITY.md` D5].
 
 1. It is the one with the full feature set (M3–M6, P0-NEW work, the M2
    residue work); the pipeline covers the subset the differential gate
-   exercises (14 fixtures), not the whole language.
+   exercises (16 fixtures), not the whole language.
 2. It already owns the LLVM backend, the JIT, the interface system, the
    module cache and the linker integration.
 3. A "rewrite the compiler in Flint" project would take years and would
@@ -1059,7 +1063,7 @@ usable throughout (§27).
   differential, signatures, explicit-targs, closure-escape, errors,
   errors-cpp, diagnostic-codes, docs, and the language/runtime suites).
 - A **differential gate**: the C++ compiler vs the self-hosted Flint
-  pipeline on 14 fixtures, failing on any unlisted divergence [M].
+  pipeline on 16 fixtures, failing on any unlisted divergence [M].
 - A **fixed-point gate**: the self-hosted pipeline re-compiles itself
   byte-identically over 149 cases [M].
 - A **no-hang gate**: every corpus program must terminate [M: 88 cases].
@@ -1071,7 +1075,7 @@ This is a stronger-than-average foundation for a 0.x language.
 
 | gap | why it matters |
 |---|---|
-| **No miscompilation oracle beyond the differential gate's 14 fixtures** | the differential gate compares two implementations of *Flint*, not against a reference semantics; a shared misreading passes both |
+| **No miscompilation oracle beyond the differential gate's 16 fixtures** | the differential gate compares two implementations of *Flint*, not against a reference semantics; a shared misreading passes both |
 | **Fuzzing is nightly, not per-PR** | `fuzz/run.sh` (differential grammar fuzzing) runs 100 seeds in the nightly job, so a PR can merge before it runs [M: `.github/workflows/flint.yml`] |
 | **No property-based testing** | e.g. "the optimizer preserves program semantics" is unasserted |
 | **No IR-level tests** | optimizer bugs are only visible end-to-end |
@@ -1097,7 +1101,7 @@ traits, each optimizer pass, the linker decisions). Each pass gets a
 - *No UB*: run the whole corpus under ASan/UBSan (a sanitizers gate exists
   [M: `tests/test_sanitizers.sh`]).
 
-**Layer 3 — differential**: extend the existing gate from 14 fixtures to
+**Layer 3 — differential**: extend the existing gate from 16 fixtures to
 the whole corpus, and *both* directions (C++ vs pipeline, O0 vs O2, safe
 vs unsafe).
 
@@ -1630,7 +1634,7 @@ What remains:
 The ladder is a *second implementation of the language's semantics*, and it
 can drift. 2E closed the generics/traits/`::<T>` gap; what remains is
 representational (D5), not a missing syntax. Every feature still costs two
-implementations, and the differential gate covers the 14 fixtures in its
+implementations, and the differential gate covers the 16 fixtures in its
 manifest [M].
 
 ### 26.3 Target bootstrap strategy [D]
@@ -1699,7 +1703,7 @@ improving at every step.
 | **Concurrency safety** | 42 | [M] threads + channels exist; no static race freedom; `parallel for` removed | no capability model | P1 |
 | **Type system** | 55 | [M] inference, generics (monomorphization), traits (M3), lambdas/closures (M4), enums, structs, maps, explicit type args (M2b) | no async, no associated types, no `dyn`, no operator overloading, no nullable types | P2 |
 | **Compiler maturity** | 70 | [M] 36-gate battery, differential + fixed point + no-hang gates, self-hosting ladder, 157-code catalog | two frontends that can drift (D5); the link regression shipped for months | P0 (D5) |
-| **LSP/tooling** | 42 | [M] separate Rust LSP (5/5 tests), formatter, token dump, agent benchmark, agent-bench tasks | no compiler-backed semantics, no rename/refactor, no incremental analysis | P2 |
+| **LSP/tooling** | 42 | [M] separate Rust LSP (6/6 tests), formatter, token dump, agent benchmark, agent-bench tasks | no compiler-backed semantics, no rename/refactor, no incremental analysis | P2 |
 | **Ecosystem** | 12 | [M] zero third-party packages; strong stdlib; binary registry exists | no package manager, registry, resolver, lockfile, signing, audit | P1 |
 | **Developer experience** | 66 | [M] one binary for compile/JIT/IR/interface/test; 8-lesson tutorial; one-error-per-input contract; agent-friendly contracts | young tooling, no package story, `flt_` naming inconsistencies, limited docs | P2 |
 | **Cross-platform support** | 58 | [M] Linux/Android verified here; Windows/macOS claimed but never executed from this device; aarch64/x86_64/wasm32 targets | untested platforms, QBE backend unavailable here | P2 |
@@ -1732,7 +1736,7 @@ phase-exit criteria are below.
 | **2B** | checks become IR-level data | bounds/overflow are IR operations with a safety policy, not inline code | landed |
 | **2C** | analyses | loop-range facts (landed) and escape analysis (landed as 2D.2) | landed |
 | **2D** | regions | capturing closures escape safely (NLL-style regions) | landed for escaping closures; full NLL region inference open |
-| **2E** | the pipeline consumes the same semantics | the pipeline compiles generics, traits and `::<`; D5 closed | landed through 2E.6; enum equality and named function values are still absent (`COMPATIBILITY.md` D5), so D5 is not closed |
+| **2E** | the pipeline consumes the same semantics | the pipeline compiles generics, traits and `::<`; SAFE-8 target closed | landed through 2E.6, then SAFE-8 (2026-11-16): enum equality and named function values now compile and run in both frontends (`COMPATIBILITY.md` D5) |
 
 **Phase exit criteria:** the pipeline compiles a program using traits,
 generics and `::<`; D5 is closed; the LSP can query the compiler for types.
@@ -1779,7 +1783,8 @@ length fact. Measurements and controls: `STATE.md` §4.2/§6.2.
 - Move generic instantiation and trait resolution into the type phase.
 - Give the Flint pipeline a path to emit the same HIR (end the D5 drift).
 - **Exit criteria:** the pipeline compiles a program using traits, generics
-  and `::<`; D5 is closed; the LSP can query the compiler for types.
+  and `::<`; the SAFE-8 D5 target is closed; the LSP can query the compiler
+  for types.
 
 ### Phase 3 — Static safety (8–12 weeks)
 - Range analysis + BCE + overflow-check elimination on HIR (§5, §23).

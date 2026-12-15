@@ -29,6 +29,8 @@ jobs:
         run: ${{ matrix.install }}
       - name: Build
         run: bash build.sh
+      - name: Prism MVP gate
+        run: bash prism/tests/run.sh ./prism/prism ./flintc
       - name: Smoke tests
         run: bash tests/run.sh ./flintc
       - name: Tutorial tests

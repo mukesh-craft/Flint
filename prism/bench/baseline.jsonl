@@ -1,0 +1,5 @@
+{"ts":"2026-11-02T02:02:36Z","command":"fetch","fixture":"hello","iteration":1,"ms":32,"bytes":108}
+{"ts":"2026-11-02T02:02:36Z","command":"fetch","fixture":"hello","iteration":2,"ms":26,"bytes":108}
+{"ts":"2026-11-02T02:02:36Z","command":"fetch","fixture":"hello","iteration":3,"ms":23,"bytes":108}
+{"ts":"2026-11-02T02:02:36Z","command":"fetch","fixture":"hello","iteration":4,"ms":25,"bytes":108}
+{"ts":"2026-11-02T02:02:36Z","command":"fetch","fixture":"hello","iteration":5,"ms":30,"bytes":108}

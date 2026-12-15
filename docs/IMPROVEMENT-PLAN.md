@@ -18,7 +18,7 @@
 
 `emitLoopBoundsCheck` (`src/main.cpp:5271`) gated its inline `icmp`+`br` behind
 `--loop-opt`, which defaults **off**. So the array *builtins*
-(`flint_array_get`/`flint_array_set`) emitted an opaque `bl flint_bounds_check`
+(`array_get`/`array_set`) emitted an opaque `bl bounds_check`
 on every iteration, while the `a[i]` *syntax* (`emitIndexAccess`) always inlined.
 An opaque call blocks inlining, unrolling and loop vectorization.
 
@@ -26,7 +26,7 @@ Same algorithm, same compiler, two spellings (`benchmarks/sum_array.fl`, 10M):
 
 | Form | Before | After |
 |---|---|---|
-| `flint_array_get/set` builtin | 65.4 ms | **18.7 ms** |
+| `array_get/set` builtin | 65.4 ms | **18.7 ms** |
 | `arr[i]` index syntax | 18.5 ms | 18.5 ms (already inline) |
 | C `-O0` | 41.3 ms | — |
 | C `-O2` | 8.2 ms | — |
@@ -197,7 +197,7 @@ Item 1 is one line and should land first regardless of anything else here.
 | # | Task | Expected | Size |
 |---|---|---|---|
 | 5 | ✅ **Inline bounds checks for array builtins** | **3.5× measured** | done |
-| 6 | **Inline `flint_str_length`/hot string builtins** | Removes remaining opaque calls in string loops | ~100 lines |
+| 6 | **Inline `str_length`/hot string builtins** | Removes remaining opaque calls in string loops | ~100 lines |
 | 7 | **PGO for `flintc` releases** | 20–40% compiler speed; `build.sh` only | ~40 lines |
 | 8 | **Wrapping integer types `u8..u64`** | The only route to `-O2` parity on integer reductions | ~600 lines, CPP-only, feature-gated |
 | 9 | **Extend Aegis leases to `str`/`map`/`chan`** | Closes the Copy-type UAF hole | ~400 lines |

@@ -158,6 +158,7 @@ python3 flint-fmt source.fl   # format to stdout
 python3 flint-fmt source.fl -o formatted.fl   # format to file
 python3 flint-doc source.fl   # extract docs to stdout
 python3 flint-doc source.fl --output docs.md   # extract docs to file
+python3 tools/flint_highlight.py source.fl    # ANSI syntax highlighter
 ```
 
 ## Project Structure
@@ -177,6 +178,7 @@ flint/
 ├── examples/             # 36 example programs
 ├── benchmarks/           # Performance benchmarks
 ├── lsp/                  # Rust language server (cargo)
+├── editors/              # VS Code, nano, Vim/Neovim, and Neovim LSP setup
 ├── flint-fmt              # Python formatter
 ├── flint-doc              # Python documentation generator
 ├── build.sh              # Build script

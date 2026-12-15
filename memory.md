@@ -1,6 +1,6 @@
 # Flint Compiler — Complete Project Memory
 
-**Last updated:** 2026-10-27
+**Last updated:** 2026-10-30
 **Repository:** https://github.com/shell-bay/Flint
 **Branch:** main
 
@@ -10,6 +10,32 @@
 > LONG; "finish the <category> update" means do that category in ID order,
 > skip blocked rows, then continue to the next category. `STATE.md` §0.1 is
 > the live position.
+>
+> **2026-10-30 addition:** the engineering roadmap in `~/flint.docx` is
+> ingested in "2026-10-30 — flint.docx engineering roadmap, ingested and
+> mapped" below. It appends PERF-17 … PERF-20, SAFE-12 … SAFE-17,
+> LANG-14 … LANG-16, TOOL-15 … TOOL-19, ECO-7 … ECO-8, DOC-6 … DOC-10, and
+> the `library.download(library_name)` idea; the global order is unchanged.
+>
+> **2026-10-30 final test:** "2026-10-30 — the final test: Flint Prism"
+> defines the Servo-style integration project and the PRISM-1 … PRISM-10
+> rows. PRISM is a parallel track: start PRISM-1 now; it never preempts a
+> ready compiler row, and its findings feed the categories above.
+>
+> **2026-10-30 borrow/AEGIS program:** "2026-10-30 — Rust-class borrow
+> checking and AEGIS hardening" defines SAFE-18 … SAFE-32. It is a
+> user-directed safety track: the current `BorrowChecker` is a lexical
+> move/borrow counter, not an NLL/Polonius solver, and the AEGIS static
+> pass has known flow and edge-case holes. Start SAFE-18 now; the global
+> order otherwise still begins with PERF.
+>
+> **2026-11-16 status pass:** SAFE-18 (contract + reproducer corpus), SAFE-10 (ASan/UBSan 10/10),
+> SAFE-16 (warnings-as-errors), and SAFE-8 (D5 target: enum equality +
+> named function values) are done; SAFE-4/5/7/12/17/22/24/25/27/28/30
+> are partial with the gaps named in the table; SAFE-1/2/3/6/11/14/15/
+> 19/20/21/23/26/29/31/32 are blocked on typed HIR/MIR, NLL, capabilities,
+> package security, formal verification, or external audit. The full
+> v1 gate is 45/45; the differential gate is 16/16.
 
 > **File-rename note (2026-10-21, Phase 2E):** the self-host pipeline files
 > were renamed `stage1/flint_lex.fl` → `stage1/lexer.fl`,
@@ -6005,15 +6031,17 @@ differentiator (DOMAIN), then the record (DOC), then the long bets
 
 | the user says | do, in this order | then continue with |
 |---|---|---|
-| "finish the performance update" | PERF-1 … PERF-16, skipping blocked | SAFE-1 … |
-| "finish the safety update" | SAFE-1 … SAFE-11, skipping blocked | LANG-1 … |
-| "finish the language update" | LANG-1 … LANG-13, skipping blocked | PORT-1 … |
+| "finish the performance update" | PERF-1 … PERF-20, skipping blocked | SAFE-1 … |
+| "finish the safety update" | SAFE-1 … SAFE-32, skipping blocked | LANG-1 … |
+| "finish the borrow checker" / "harden AEGIS" | SAFE-18 … SAFE-32, skipping blocked | — |
+| "finish the language update" | LANG-1 … LANG-16, skipping blocked | PORT-1 … |
 | "finish the portability update" | PORT-1 … PORT-7, skipping blocked | TOOL-1 … |
-| "finish the tooling update" | TOOL-1 … TOOL-14, skipping blocked | ECO-1 … |
-| "finish the ecosystem update" | ECO-1 … ECO-6, skipping blocked | DOMAIN-1 |
+| "finish the tooling update" | TOOL-1 … TOOL-19, skipping blocked | ECO-1 … |
+| "finish the ecosystem update" | ECO-1 … ECO-8, skipping blocked | DOMAIN-1 |
 | "finish the domain update" | DOMAIN-1 | DOC-1 … |
-| "finish the docs update" | DOC-1 … DOC-5, skipping blocked | LONG-1 … |
+| "finish the docs update" | DOC-1 … DOC-10, skipping blocked | LONG-1 … |
 | "finish the long bets" | LONG-1 … LONG-4 | — |
+| "finish the final test" | PRISM-1 … PRISM-10, skipping blocked | — |
 | "finish the next item" | first ready row in global order | — |
 | "finish everything" | global order, pausing at each blocked/decision row | — |
 
@@ -6021,22 +6049,30 @@ A category request never crosses a `needs decision` row silently: report
 it, do the next ready row in the same category, and leave the decision in
 the table.
 
+**PRISM is a parallel track, not a queue position.** PRISM-1 (scaffold
+and measurement) starts now, alongside PERF-1. Prism never preempts a
+ready compiler row; its friction ledger feeds the categories. "Finish the
+final test" means run PRISM-1 … PRISM-10 in order after the prerequisites
+each row names.
+
 **Phase map** (the roadmap phase that owns each row):
 
 | roadmap phase | rows |
 |---|---|
-| Phase 0 — measurement | PERF-6, PERF-7, PERF-8 |
+| Phase 0 — measurement | PERF-6, PERF-7, PERF-8, PERF-20, DOC-9 |
 | Phase 1 — recover regressions | PERF-3, PERF-4, PORT-1 … PORT-7 |
-| Phase 2 — compiler unification | SAFE-1, SAFE-8, LANG-9, LANG-10, LANG-11 |
-| Phase 3 — static safety | SAFE-2 … SAFE-7, SAFE-10, SAFE-11 |
-| Phase 4 — type system | LANG-1 … LANG-7, LANG-13 |
-| Phase 5 — optimization | PERF-1, PERF-2, PERF-9 … PERF-12, PERF-14 … PERF-16 |
+| Phase 2 — compiler unification | SAFE-1, SAFE-8, SAFE-12, SAFE-15, LANG-9, LANG-10, LANG-11 |
+| Phase 3 — static safety | SAFE-2 … SAFE-7, SAFE-10, SAFE-11, SAFE-13 |
+| Phase 3b — Rust-class borrow/AEGIS | SAFE-18 … SAFE-32 |
+| Phase 4 — type system | LANG-1 … LANG-7, LANG-13 … LANG-16 |
+| Phase 5 — optimization | PERF-1, PERF-2, PERF-9 … PERF-12, PERF-14 … PERF-18 |
 | Phase 6 — binary size | PERF-3, PERF-4, PERF-5 |
-| Phase 7 — LSP/tooling | TOOL-1 … TOOL-5, TOOL-9 … TOOL-14 |
-| Phase 8 — package ecosystem | ECO-1 … ECO-5 |
+| Phase 7 — LSP/tooling | TOOL-1 … TOOL-5, TOOL-9 … TOOL-19 |
+| Phase 8 — package ecosystem | ECO-1 … ECO-8, SAFE-14 |
 | Phase 9 — domain-aware compilation | DOMAIN-1 |
 | Phase 10 — differentiation | LONG-1 … LONG-4 |
-| release / hygiene | DOC-1 … DOC-5, TOOL-6, TOOL-7 |
+| release / hygiene | DOC-1 … DOC-10, TOOL-6, TOOL-7, PERF-19, SAFE-16, SAFE-17 |
+| final integration test (parallel) | PRISM-1 … PRISM-10 |
 
 ### Already done — do not redo
 
@@ -6048,7 +6084,10 @@ where a doc disagrees, the doc is stale and DOC-1 fixes it.
 - CQMA analyzer moved in-tree (`284e321`), 12/12 regressions.
 - Warning-free LLVM 21 build (`b7f096d`), 0 warnings.
 - `AegisChecker` restored (`tests/test_aegis.sh` 16/16); `BorrowChecker`
-  covers all node kinds and the loop fixpoint.
+  covers all node kinds and the loop fixpoint. **Caveat (2026-10-30
+  audit):** that is a lexical move/borrow counter, not an NLL/Polonius
+  solver, and the AEGIS pass has flow holes; SAFE-18 … SAFE-32 replace
+  the claim with Rust-parity evidence.
 - PGO / ThinLTO opt-in recipes in `build.sh`; cold panic attributes in
   `runtime/runtime.c`; `LICENSE` exists.
 - Date/time parse and format (`flint_time_parse`, `flint_time_format`).
@@ -6086,6 +6125,10 @@ allocator decisions are recorded (keep or revert, with numbers).
 | PERF-14 | TPDE-LLVM spike: evaluate it as a drop-in for `addPassesToEmitFile` (claimed 13× over LLVM -O0, ±9 % code quality). Timeboxed. [ROADMAP H3] | 5 | ready | — | reject if <10 % total compile-time win or any codegen regression; record the number |
 | PERF-15 | LRU eviction for the module/function cache (today it grows without a size policy). [ROADMAP F3] | 5 | ready | — | a size cap evicts least-recently-used entries; `tests/test_cache.sh` extended; a warm rebuild stays fast |
 | PERF-16 | Parallel function-body emission (G3e). Deferred because single-pass emit mode makes per-thread parsers impractical. [ROADMAP G3e] | 5 | blocked: needs an AST or per-thread parser design | — | a design decision first; then 2× on multicore or reject with numbers |
+| PERF-17 | Computation cache for pure computations, explicit opt-in only: the key is source hash + arguments + compiler version + flags; no observable behavior change; a bypass flag exists. [docx §8.2; Phase 5] | 5 | needs decision: which computations are provably pure and how keys are derived | — | a repeated pure computation hits the cache; a wrong-key test recomputes; `--no-compute-cache` bypasses; hit/miss logged; no behavior change |
+| PERF-18 | Persistent execution: a warm compiler/daemon or long-lived program server with process isolation, cache-key correctness, resource bounds, and an opt-out. [docx §8.3] | 5 | needs decision: compiler daemon vs program server scope | — | warm-start latency measured; a stale-cache test is caught; a worker crash does not corrupt the cache; no semantic change |
+| PERF-19 | Release performance-regression policy enforced by a script: no new correctness failures, no unresolved critical security finding, no unexplained warning growth, no material performance regression without approval, no memory-safety regression, no publication with incomplete verification; thresholds come from measured variability. [docx §10] | 0/5 | ready | PERF-6, PERF-7 | `tools/release_gate.sh` blocks a seeded regression and a missing/inconclusive check; thresholds recorded; the release checklist cites the policy |
+| PERF-20 | Benchmark report schema plus uncertainty: every result records compiler version/commit, build flags, target, suite version, input hashes, runtime/latency distributions, peak memory/allocation, executable size, compile time, failed tests/security findings, and hardware/environment; multiple runs with statistical summaries. [docx §7.1, §10; Phase 0] | 0 | ready | PERF-6 | a JSON schema validates; PERF-6/7/8 emit it; a noisy repeated run reports uncertainty; the dashboard renders it |
 
 ---
 
@@ -6097,17 +6140,38 @@ closure boxes are freed, and D5 is closed.
 
 | ID | item | phase | status | depends on | gate (done when) |
 |---|---|---|---|---|---|
-| SAFE-1 | Typed HIR: introduce HIR/MIR alongside the current path and migrate codegen to consume it incrementally. The precondition for range analysis, escape analysis, capabilities, and the LSP. *Large.* [STATE §4.2; LANGUAGE-ROADMAP §13.3] | 2 | ready | — | codegen consumes HIR; 181/181 type-audit corpus and 14/14 pipeline differential; 0 drift / 0 contract violations; `--emit-hir` dump; no behavior change |
-| SAFE-2 | Full NLL region inference from the CFG (the current escape analysis is intraprocedural and syntactic, not a region solver). [STATE §4.4; Phase 3] | 3 | ready | SAFE-1 | conditional-borrow corpus accepted/rejected correctly; no false rejects over the 181-file corpus |
-| SAFE-3 | Free an escaped closure box. There is no closure destructor, so a loop that creates escaping closures grows the heap. [STATE §4.4] | 3 | ready | — | loop creating escaping closures has bounded RSS; IR shows the free; `tests/test_closure_escape.sh` extended |
-| SAFE-4 | Capability markers (Send/Sync-like) on leases plus a check where a value crosses a thread boundary. [STATE §4.5; Phase 3] | 3 | ready | — | a data-race test is a compile error; valid parallel code still compiles |
-| SAFE-5 | Typed channels as the safe way to share mutable state. [STATE §4.5] | 3 | ready | SAFE-4 | send/recv type-checked; a race through a channel is rejected |
-| SAFE-6 | Safe parallel loops as reductions with an explicit result channel and capability-checked closures (capture-free builtins, not syntax sugar). [STATE §4.5; memory.md B6] | 3 | ready | SAFE-4, SAFE-5 | parallel sum equals serial; a capturing closure is rejected |
-| SAFE-7 | Atomics. [STATE §4.5] | 3 | ready | SAFE-4 | atomic ops exposed; stress test clean under sanitizers |
-| SAFE-8 | Close D5: enum equality by per-variant payload compare and a named function used as a value in the self-host pipeline. [COMPATIBILITY D5; STATE §4.9] | 2 | ready | — | both features compile and run in stage2/stage3; differential manifest extended; D5 table closed |
+| SAFE-1 | Typed HIR: introduce HIR/MIR alongside the current path and migrate codegen to consume it incrementally. The precondition for range analysis, escape analysis, capabilities, and the LSP. *Large.* [STATE §4.2; LANGUAGE-ROADMAP §13.3] | 2 | blocked: needs typed HIR/MIR migration (SAFE-19) | — | codegen consumes HIR; 181/181 type-audit corpus and 14/14 pipeline differential; 0 drift / 0 contract violations; `--emit-hir` dump; no behavior change |
+| SAFE-2 | Full NLL region inference from the CFG (the current escape analysis is intraprocedural and syntactic, not a region solver). [STATE §4.4; Phase 3] | 3 | blocked: needs SAFE-1 | SAFE-1 | conditional-borrow corpus accepted/rejected correctly; no false rejects over the 181-file corpus |
+| SAFE-3 | Free an escaped closure box. There is no closure destructor, so a loop that creates escaping closures grows the heap. [STATE §4.4] | 3 | blocked: closure boxes have no ownership/destructor model | — | loop creating escaping closures has bounded RSS; IR shows the free; `tests/test_closure_escape.sh` extended |
+| SAFE-4 | Capability markers (Send/Sync-like) on leases plus a check where a value crosses a thread boundary. [STATE §4.5; Phase 3] | 3 | partial: mutable-global race checker; no Send/Sync markers | — | a data-race test is a compile error; valid parallel code still compiles |
+| SAFE-5 | Typed channels as the safe way to share mutable state. [STATE §4.5] | 3 | partial: i64-only channels are type-checked; no typed payloads | SAFE-4 | send/recv type-checked; a race through a channel is rejected |
+| SAFE-6 | Safe parallel loops as reductions with an explicit result channel and capability-checked closures (capture-free builtins, not syntax sugar). [STATE §4.5; memory.md B6] | 3 | blocked: parallel for was removed; needs result-channel design | SAFE-4, SAFE-5 | parallel sum equals serial; a capturing closure is rejected |
+| SAFE-7 | Atomics. [STATE §4.5] | 3 | partial: atomics exposed; no sanitizer stress gate | SAFE-4 | atomic ops exposed; stress test clean under sanitizers |
+| SAFE-8 | Close D5: enum equality by per-variant payload compare and a named function used as a value in the self-host pipeline. [COMPATIBILITY D5; STATE §4.9] | 2 | done (2026-11-16: both features compile and run in stage2/stage3; differential 16/16) | — | both features compile and run in stage2/stage3; differential manifest extended; D5 table closed |
 | SAFE-9 | AEGIS lease coverage for `str` / `map` / `chan` (today they are covered by the quarantine backstop, not by leases). [runtime/flint_aegis.h] | 3 | needs decision: hot-path tax vs quarantine | — | decision recorded; if yes, a UAF through each is a compile-time reject or a trap |
-| SAFE-10 | UBSan/ASan sweep of the runtime and generated IR; fix what it finds. [ROADMAP J-B1; IMPROVEMENT-PLAN Tier 1] | 3 | ready | — | `tests/test_sanitizers.sh` green over the corpus; findings fixed or recorded |
-| SAFE-11 | General value escape analysis, precise lifetimes, and const/alias qualifiers on leases (the non-closure half of §8.4; the optimizer needs the alias facts). [LANGUAGE-ROADMAP §8.4] | 3 | ready | SAFE-2 | stack promotion for provably local values; `&T`/`&mut T` non-alias facts visible in IR; no false promotion |
+| SAFE-10 | UBSan/ASan sweep of the runtime and generated IR; fix what it finds. [ROADMAP J-B1; IMPROVEMENT-PLAN Tier 1] | 3 | done (2026-11-02: sanitizers 10/10) | — | `tests/test_sanitizers.sh` green over the corpus; findings fixed or recorded |
+| SAFE-11 | General value escape analysis, precise lifetimes, and const/alias qualifiers on leases (the non-closure half of §8.4; the optimizer needs the alias facts). [LANGUAGE-ROADMAP §8.4] | 3 | blocked: needs NLL/regions (SAFE-2) | SAFE-2 | stack promotion for provably local values; `&T`/`&mut T` non-alias facts visible in IR; no false promotion |
+| SAFE-12 | Publish the memory-safety contract: enumerate guarantees and limits for out-of-bounds access, use-after-free, double-free, invalid references, data races, resource leaks, integer overflow, and native-pointer/FFI risks; state what safe code guarantees and what it does not. [docx §6.1] | 2/3 | partial: contract published; adversarial coverage is not one-per-row | — | a docs page states each guarantee and limitation; an adversarial test per guarantee; unsafe boundaries documented |
+| SAFE-13 | Memory-management model evaluation record: compare ownership/borrowing, deterministic reference counting, tracing GC, region/arena, and a hybrid with bounded unsafe interfaces on safety, complexity, runtime, peak memory, latency, and compatibility; no custom allocator before the rules are fixed. [docx §6.2] | 3 | ready: decision record not written | SAFE-12 | a decision record with measured criteria; chosen and rejected models named; allocator changes gated on this record |
+| SAFE-14 | Package security: dependency audit, artifact integrity, advisories, provenance, signing, and tamper detection; a clean scan is not a guarantee of no vulnerabilities or malware. [docx §9, §11] | 8 | blocked: needs ECO-3/ECO-4 | ECO-3, ECO-4 | a tampered artifact is rejected; an advisory blocks install; provenance verified; claims state their scope |
+| SAFE-15 | Isolated verification (Flint Forge): intake validates the patch and records the commit; an isolated least-privilege worker builds/tests; correctness, security, performance, and compatibility compare against a trusted baseline; failed or inconclusive checks block automatic approval; maintainers review; protected release workflows decide. [docx §9] | 2/3 | blocked: needs an isolated runner/worker service and CI credentials | — | a seeded failing patch is blocked; a timeout or missing dependency is inconclusive, never a pass; results independently reproducible |
+| SAFE-16 | Zero-unexplained-warning gate: inventory, classify, prioritize safety/correctness, fix causes rather than suppress, fail CI on new unsuppressed warnings, track legacy exceptions, verify the full build/test matrix; platform exceptions are narrow and documented. [docx §13] | release | done (2026-11-02: -Werror in build.sh; clean rebuild) | — | a clean build has zero unexplained warnings; a seeded new warning fails CI; every exception is listed with a reason |
+| SAFE-17 | Security-claim register: every security claim in README/docs states scope and limitations; forbid "scan = no malware" and "warnings = safe" claims; review checklist. [docx §1, §11] | release | partial: scope/limits documented; no claims-review checklist | — | claims have scope/limitation text; DOC gates check them; a review checklist exists |
+| SAFE-18 | Borrow/AEGIS soundness audit and Rust-parity guarantee matrix: inventory every guarantee and edge case; code-read audit of `BorrowChecker`, `AegisChecker`, and the runtime; a reproducer for every suspected false accept/false reject; severity, owner, and row mapping. [2026-10-30 audit] | 3 | done (2026-11-02: contract + security audit green) | — | `docs/SAFETY-GUARANTEES.md` states each guarantee and limitation; `tests/test_security_audit.sh` runs the baseline; every finding has a reproducer and an owner |
+| SAFE-19 | Typed HIR/MIR with places, projections, and a CFG: borrowck and AEGIS consume MIR; model fields, indices, slices, aliases, and temporaries; `--emit-mir`; no behavior change. [SAFE-1 extension] | 3 | blocked: no MIR and no --emit-mir | SAFE-1 | MIR dump works; existing gates unchanged; borrow/AEGIS tests unchanged; no drift |
+| SAFE-20 | NLL/Polonius-class region and loan-liveness inference: CFG liveness, loans, origins, location-sensitive outlives, conditional reborrows, NLL problem case #3, map-entry patterns; no false rejects. [RFC 2094; Polonius Alpha 2026] | 3 | blocked: needs SAFE-19 | SAFE-19 | Rust-parity conditional-borrow corpus accepted/rejected correctly; 181-file corpus has no false rejects; compile-time budget met; `--explain-borrow` |
+| SAFE-21 | Move/initialization/drop analysis: partial moves, conditional initialization, drop flags, branches/loops/returns, panic/unwind, reassignment, move-out of fields, drop order. [Rust drop check] | 3 | blocked: needs SAFE-19 | SAFE-19 | rustc-parity move/init/drop corpus; use-after-move rejected; every value dropped exactly once; leak test |
+| SAFE-22 | Aliasing and exclusivity: `&mut` uniqueness, shared XOR mutable, reborrows, two-phase borrows, disjoint field borrows/view types, interior mutability, raw-pointer escape. [two-phase borrows; view types] | 3 | partial: field/const-index loans; no two-phase/NLL | SAFE-20 | Rust-parity aliasing corpus; `v.push(v.len())` accepted; conflicting borrow rejected; no unsound accept; view-types decision recorded |
+| SAFE-23 | Interprocedural effect summaries: borrow/move/escape/lease effects for functions, generics, closures, trait objects, and FFI; summaries checked against bodies; cross-function UAF/move/borrow. [SAFE-11 extension] | 3 | blocked: needs SAFE-19 effect summaries | SAFE-19 | summaries emitted with `--emit-effects`; cross-function corpus rejects; no false rejects |
+| SAFE-24 | Send/Sync-equivalent capabilities and a data-race checker: markers on types/leases; checks at `flint_thread_spawn`, channel, parallel, and FFI-callback boundaries; `Rc`-like non-Send handles; `Mutex`/atomics/channels; initialization and publication. [SAFE-4 extension] | 3 | partial: mutable-global checker; no Send/Sync capabilities | SAFE-20, SAFE-21 | a data-race test is a compile error; valid threaded code still compiles; `tests/test_data_races.sh`; no false rejects |
+| SAFE-25 | AEGIS static-flow soundness: merge branch states (including one-arm retirement), loop fixpoint, return/break/continue, alias chains, field/index projections, parameters/returns, interprocedural lease effects, borrow/unborrow balance, move/free/borrow interactions, reassignment. [2026-10-30 audit] | 3 | partial: branch/loop/return edges pass; no --explain-aegis | SAFE-19 | edge-case corpus rejects every UAF/double-free/use-after-move/free-while-borrowed/unbalanced borrow; valid code accepted; `--explain-aegis` |
+| SAFE-26 | AEGIS coverage for `str`/`map`/`chan` plus FFI and laundered handles (supersedes SAFE-9): decide lease vs quarantine per type; FFI handle table; provenance; integer laundering; dynamic free; cross-thread use. | 3 | blocked: needs SAFE-27 decision/measurement | SAFE-27 | decision record; a UAF through each is a compile-time reject or a deterministic trap; hot-path cost ≤5%; tests |
+| SAFE-27 | Runtime protocol hardening: linearizable borrow/free/move, atomic borrow counts, check-and-access atomicity, memory ordering, generation/ABA wrap, slot exhaustion, realloc, zero-size, quarantine redesign (deterministic redzones/canaries), lock contention. [runtime/flint_aegis.c] | 3 | partial: atomic checks + bounded model; no 24h stress/TSan | — | TSan/ASan/UBSan and a model-checked protocol; no TOCTOU; 24h stress clean; overhead measured; quarantine deterministic |
+| SAFE-28 | Rust-parity differential corpus: compile-fail/compile-pass cases for borrowck, moves, drops, aliasing, Send/Sync, and data races; rustc as oracle; classify false accepts (P0) and false rejects (P1); diagnostics. [Crater-style] | 3 | partial: corpus green; no rustc oracle | SAFE-20, SAFE-24, SAFE-25 | CI corpus; zero unsound accepts; every false reject triaged; report by category |
+| SAFE-29 | Dynamic UB oracle and fuzzing: Miri-like interpreter for Flint MIR with a vector-clock data-race detector and aliasing model; sanitizer matrix; concurrency stress; grammar/differential fuzz; corpus minimization. [Miri 2026; Stacked/Tree Borrows] | 3 | blocked: needs MIR (SAFE-19) | SAFE-19, SAFE-24 | fuzz clean for the agreed duration; every finding fixed/triaged; corpus checked in; oracle agrees with rustc on the corpus |
+| SAFE-30 | Diagnostics, performance, and developer experience: Rust-quality spans/suggestions/error codes/`--explain`; incremental caching; compile-time budget; safe build ≤1.2× `--unsafe`; no false rejects; docs and LSP integration. | 3/release | partial: LSP diagnostics parity; no --explain/budget gate | SAFE-20, SAFE-24 | diagnostics corpus; budgets met; LSP diagnostics match the CLI; docs updated |
+| SAFE-31 | Formal model and conformance: machine-checked core calculus (borrow/move/lease), progress/preservation, data-race freedom for the safe fragment, AEGIS lease protocol; conformance tests connect the model to the implementation. [a-mir-formality; RustBelt] | 3/10 | blocked: formal model/proofs not started | SAFE-20, SAFE-24, SAFE-27 | model and proofs checked; implementation conformance corpus; every gap documented |
+| SAFE-32 | External assurance and release: red team, independent audit, CVE/advisory process, bug bounty, claims register, and a release gate that blocks a known unsoundness or unresolved critical finding. [SAFE-15, SAFE-17] | release | blocked: external audit/red team not performed | SAFE-28, SAFE-29, SAFE-31 | external review completed; findings fixed/triaged; advisory process exercised; release gate blocks a seeded unsoundness |
 
 ---
 
@@ -6132,6 +6196,9 @@ pipeline deviations are gone.
 | LANG-11 | Per-file query in multi-file builds (today the main file's signatures are passed to imports). [STATE §4.9.1] | 2 | ready | — | imported functions get their own query; differential |
 | LANG-12 | Date/time arithmetic (parse, format, diff). [ROADMAP I-D] | 4 | done — stale doc | — | `flint_time_parse` / `flint_time_format` exist; DOC-1 corrects the row |
 | LANG-13 | Safe FFI wrapper types: owned/borrowed/unsafe handles, explicit `take`/`borrow`, null via `T?`, error-code conversion, capture rules for callbacks. [LANGUAGE-ROADMAP §25.2] | 4 | ready | LANG-4 | a C resource is owned by a Flint type with a destructor; a borrowed handle cannot outlive its region; gate |
+| LANG-14 | Standard-library API contract: string length semantics (bytes vs Unicode scalar values vs grapheme clusters), Unicode case behavior, bounds checking, allocation/copy/mutation/error behavior; coherent string/text/collection/iteration/error/file/conversion APIs. [docx §3.1] | 4 | ready | — | a contract doc plus conformance tests for Unicode, bounds, allocation, and errors; no redundant APIs |
+| LANG-15 | Indexing/slicing semantics: define get/set/slice behavior; compile-time bounds proofs where feasible, runtime checks otherwise; meaningful out-of-bounds diagnostics; a clearly named low-level escape hatch; parser/type/boundary/formatter tests. [docx §3.2] | 4 | ready | LANG-14 | `values[i]` get/set works; out-of-bounds is a diagnostic; proven indices elide checks; formatter round-trips |
+| LANG-16 | Unified error model: `Option`/`Result`, contextual errors, propagation; missing values, recoverable failures, and runtime conditions are predictable; never silently discard a must-use error. [docx §3.3] | 4 | ready | LANG-14 | propagation preserves context; a discarded must-use error is a compile error; docs and tests |
 
 ---
 
@@ -6174,6 +6241,11 @@ the `flint` driver covers the everyday subcommands.
 | TOOL-12 | ABI/versioning test for the `.flint.bc` interface format (golden interface plus a compatibility matrix). [LANGUAGE-ROADMAP §14.3 layer 5] | 7 | ready | — | old and new compilers read the golden interface; version mismatch is loud |
 | TOOL-13 | Extend the differential gate from 14 fixtures to the whole corpus, both directions (C++ vs pipeline, O0 vs O2, safe vs unsafe). [LANGUAGE-ROADMAP §14.3 layer 3] | 7 | ready | — | the whole corpus is in the manifest; both directions green |
 | TOOL-14 | Reproducible-build check: the same source compiled twice in different directories is byte-identical. [LANGUAGE-ROADMAP §26.4] | 7 | ready | — | a gate builds in two directories and compares hashes |
+| TOOL-15 | Centralized lint engine: every lint has a stable ID, severity, precise source location, explanation, remediation, tests, and configuration/suppression; IDs stay stable across releases. [docx §4] | 7 | ready | — | `flint lint` lists categories/severities; suppression is per-ID and scoped; an ID-stability test; a lint without tests is rejected |
+| TOOL-16 | Diagnostic QA: snapshot tests, compile-fail corpus, cascading-error suppression, one documented example diagnostic, and a quality rubric (actionable fix, correct location, no misleading cascade). [docx §5] | 7 | ready | TOOL-10, TOOL-15 | every diagnostic has a test; cascades are bounded; the example matches rendered output |
+| TOOL-17 | CQMA test tiers in CI: Tier 1 every commit (build, format, basic lint, changed-component, smoke); Tier 2 every PR (relevant plus full regression, static analysis, sanitizers, standard benchmarks, compatibility); Tier 3 nightly/release/high-risk (long fuzzing, cross-platform, security, stress, full performance, extended memory/resource); safety-critical components trigger extra checks. [docx §12.1–12.3] | 7 | ready | TOOL-8 | the three jobs exist; a high-risk path triggers Tier 3; a missing tool is inconclusive, not a pass |
+| TOOL-18 | Verification result states: pass / fail / inconclusive / blocked, machine-readable; a timeout or missing dependency is never reported as a pass; results recorded by commit, configuration, and environment. [docx §9.5, §12.4] | 7 | ready | TOOL-17 | a JSON state per check; a timeout test reports inconclusive or blocked; the dashboard shows states, not just pass/fail |
+| TOOL-19 | Machine-readable CLI contract: stable JSON output for every subcommand, consistent exit codes, `--help` for every subcommand, and helpful errors for missing tools/invalid configuration. [docx §14] | 7 | ready | TOOL-4 | a schema validates each subcommand's JSON; an exit-code table is tested; `flint help` matches |
 
 ---
 
@@ -6190,6 +6262,8 @@ installed by another from a lockfile, reproducibly.
 | ECO-4 | Content-addressed cache, signing, advisories, provenance on publish. [STATE §4.6] | 8 | ready | ECO-3 | tamper detected; an advisory blocks; provenance verified |
 | ECO-5 | Ten good packages plus discovery (quality over count). [STATE §4.6] | 8 | ready | ECO-2, ECO-3 | ten packages install and build from a lockfile |
 | ECO-6 | HTTP server API (listen + respond). TCP primitives exist; the server API does not. [ROADMAP I-D] | 8 | ready | — | a server listens and responds; gate |
+| ECO-7 | `library.download(library_name)` — language-level package acquisition. `library.download("flint-json")` resolves through the manifest/resolver/lockfile, verifies content hash, signature, and provenance, records the result, replays offline from the content-addressed cache, never upgrades silently, and never downloads implicitly on `import`. Optional `version:` / `offline:` arguments are design choices. [docx §11; maintainer idea 2026-10-30] | 8 | needs decision: compile-time intrinsic vs runtime call; version-selection surface | ECO-1, ECO-3, ECO-4 | a call installs a pinned package and updates the lockfile; offline rebuild works; a tampered package is rejected; an import never triggers a download; a diagnostic explains every failure |
+| ECO-8 | Package manifest plus publish/verify separation: manifest fields, source-language interoperability, one-command publish, and a hard rule that publication happens only after required verification (a failed or incomplete verify blocks publish). [docx §11.2–11.5] | 8 | ready | ECO-1, TOOL-18 | the manifest validates; `flint package verify` blocks a bad package; publish runs only on verified artifacts; interop documented |
 
 ---
 
@@ -6217,6 +6291,11 @@ signed release with a matching SBOM.
 | DOC-3 | Release checklist: signed tag, SBOM version, CHANGELOG section, migration note. [docs/RELEASE.md] | release | blocked: needs a GPG key | TOOL-7 | the checklist runs end to end on a dry run |
 | DOC-4 | Error-catalog drift gate: `docs/errors-cpp.md` must match the compiler's codes. [README diagnostics section] | release | ready | — | a script compares codes; CI fails on drift |
 | DOC-5 | Migration/versioning notes for the 0.0.x line (semver freeze rules). [docs/RELEASE.md] | release | ready | — | a migration note exists for every breaking change since 0.0.20 |
+| DOC-6 | Record this ingestion and map every docx section to existing rows or new rows; no second queue. [docx §1–18; this section] | release | done — this section | — | the map below exists; every new row has a category, phase, status, and gate |
+| DOC-7 | Adopt the Definition of Done for every row: specified/documented; normal/edge/failure tests; existing tests pass; no unexplained correctness or performance regression; performance claims with repeatable before/after; security claims scoped; reproducible build output; warnings explained not hidden; rollback/disable for risky changes; integration with quality/release workflow. [docx §16] | release | ready | DOC-6 | a checklist in the contributor docs; the next three merged rows cite it; an audit finds no row closed without it |
+| DOC-8 | Success-metrics page: easier to learn, better diagnostics, safer memory, faster runtime, smaller binaries, better CI, safer packages, stronger contributions — each with evidence, not a feature count. [docx §17] | release | ready | PERF-6, TOOL-18 | the page is generated/updated per release; every metric links to evidence; no metric is a bare claim |
+| DOC-9 | Phase 0 engineering audit: document the compiler/runtime architecture and build process; run CQMA on the current main commit; capture tests, warnings, binary sizes, runtime benchmarks; document memory guarantees and known limitations; produce a reproducible baseline and capability inventory. [docx §15 Phase 0] | 0 | ready | — | the audit doc exists; baseline results reproduce from a clean tree; limitations are listed; the first implementation sequence is recorded |
+| DOC-10 | Unified workflow contract: `flint new/fmt/check/lint/test/run/bench/profile/package verify/package publish`; consistent exit codes; missing-tool errors; `--help`; JSON; stable formatter; lockfiles; debug/release configurations; explanations for diagnostics/performance/failed verification; one command for locally available mandatory checks. [docx §14] | release | ready | TOOL-4, TOOL-19 | the contract doc exists; commands behave as documented; a test checks exit codes and `--help`; the formatter is idempotent |
 
 ---
 
@@ -6244,7 +6323,9 @@ call. A blocked row is skipped, never silently reordered.
 | PERF-12 | PERF-11 data; CGU code absent since the 09-14 wipe | PERF-11 lands |
 | PERF-13 | no `llvm-bolt` on this device | a host with BOLT |
 | PERF-16 | single-pass emit mode makes per-thread parsers impractical | an AST or per-thread parser design |
-| SAFE-9 | hot-path tax of leases on `str`/`map`/`chan` | maintainer decision |
+| SAFE-9 / SAFE-26 | hot-path tax of leases on `str`/`map`/`chan`; SAFE-26 owns the decision after SAFE-27 measures the protocol | maintainer decision |
+| SAFE-22 | scope of view types / disjoint field borrows | SAFE-20 corpus decides whether full view types are required |
+| SAFE-24 | which FFI callbacks and global handles are `Send`/`Sync` | SAFE-23 effect summaries land |
 | LANG-6 | SAFE-4 … SAFE-7 | capabilities, channels, atomics land |
 | LANG-7 | low immediate value | the cheaper type features ship |
 | LANG-8 (M7) | ABI decision on `{length, elem_size, ptr}` | maintainer decision |
@@ -6269,7 +6350,7 @@ call. A blocked row is skipped, never silently reordered.
 | Region-based memory management | conflicts with deterministic free; escape analysis gets most of the benefit [LANGUAGE-ROADMAP §30.2] |
 | A custom register allocator / instruction selection | LLVM is at C parity for this code; no measured headroom [LANGUAGE-ROADMAP §30.2] |
 | Rewriting the compiler in Flint | the ladder should converge on the shared HIR, not become a second authoritative compiler [LANGUAGE-ROADMAP §30.2] |
-| A second ownership system (Rust's borrow checker on top of leases) | two competing systems; leases are the user-visible model [STATE §4.8] |
+| A second **user-visible** ownership system (a Rust-style borrow checker exposed alongside leases) | two competing user models; leases stay the surface [STATE §4.8]. The internal checker can still be NLL/Polonius-class without a second surface (SAFE-18 … SAFE-32). |
 | BOLT as a default | no `llvm-bolt` here; never shipped as default [ROADMAP J-C3] |
 | CGU auto-tune now | cache-split is done; the CGU code is absent and the fit is low until PERF-11 data exists [ROADMAP J non-goal] |
 
@@ -6277,19 +6358,38 @@ call. A blocked row is skipped, never silently reordered.
 
 - **PERF:** safe integer loops ≤1.3× C; the dashboard reports every
   commit; hello-world ≤ C + 5 % stripped; monomorphization share measured;
-  PGO and allocator decisions recorded.
+  PGO and allocator decisions recorded; the computation-cache and
+  persistent-execution decisions are recorded with numbers; the release
+  regression gate exists.
 - **SAFE:** safe build ≤1.2× `--unsafe`; a data race is a compile error;
-  escaped boxes are freed; D5 closed.
+  escaped boxes are freed; D5 closed; the memory-safety contract is
+  published; new warnings fail CI; package integrity and advisory checks
+  work. **Rust-class gate (SAFE-18 … SAFE-32):** the Rust-parity corpus
+  has zero unsound accepts; every AEGIS edge case is a compile-time
+  reject or a deterministic trap; no known UAF/double-free/use-after-move/
+  free-while-borrowed/unbalanced-borrow hole remains in safe code; the
+  runtime protocol is model-checked and sanitizer-clean; the formal model
+  and external review are complete.
 - **LANG:** a third-party package implements a trait and returns it
-  polymorphically; `T?` and const generics work; pipeline deviations gone.
+  polymorphically; `T?` and const generics work; pipeline deviations gone;
+  the stdlib API contract, indexing semantics, and error model are
+  documented and tested.
 - **PORT:** a WASI hello executes; macOS T1; MinGW T2; `--static` works.
 - **TOOL:** LSP diagnostics identical to the CLI; rename and per-file
-  incremental analysis work; the driver covers everyday subcommands.
-- **ECO:** publish and install from a lockfile, reproducibly.
+  incremental analysis work; the driver covers everyday subcommands; lint
+  IDs are stable; CQMA tiers and result states are enforced; JSON output
+  is stable.
+- **ECO:** publish and install from a lockfile, reproducibly;
+  `library.download(library_name)` installs reproducibly, verifies
+  integrity, and works offline from the lockfile.
 - **DOMAIN:** the AI benchmark improves; the identical-output gate passes.
 - **DOC:** no stale claim in the audited docs; a signed release with a
-  matching SBOM.
+  matching SBOM; the Definition of Done and success metrics are adopted;
+  the Phase 0 audit reproduces.
 - **LONG:** ongoing; each row has evidence, not a feature count.
+- **PRISM:** the final test passes: the Definition of Done in the Flint
+  Prism section; every friction item fixed or triaged; a new contributor
+  builds and runs Prism from the docs.
 
 ### The next three actions, concretely
 
@@ -6302,7 +6402,1789 @@ call. A blocked row is skipped, never silently reordered.
 3. Then PERF-5/6/8 (monos share, history/dashboard, workload coverage) so
    every later category is measured by the same instrument.
 
-If the user says "finish the performance update", run PERF-1 … PERF-16 in
-order, skip PERF-12/13/16 with a one-line report, then continue to SAFE-1
-without asking. That is the contract this section exists to make
-unambiguous.
+**User-directed exception (2026-10-30):** the borrow-checker/AEGIS
+program (SAFE-18 … SAFE-32) is the active safety track. **SAFE-18** is
+done (2026-11-02); the next implementable safety row is the partial-gap
+closure named in the table, not a false “done” for a blocked row. It
+does not require PERF-1; PERF-1 remains the default global-order next row
+when no safety direction is given.
+
+In parallel, **PRISM-1** starts now: the Prism scaffold and measurement
+harness (see "2026-10-30 — the final test: Flint Prism"). It never
+preempts a ready compiler row.
+
+If the user says "finish the performance update", run PERF-1 … PERF-20 in
+order, skip PERF-12/13/16 and the `needs decision` rows with a one-line
+report, then continue to SAFE-1 without asking. That is the contract this
+section exists to make unambiguous.
+
+---
+
+## 2026-10-30 — flint.docx engineering roadmap, ingested and mapped
+
+**Source.** `~/flint.docx` — "Flint Language Engineering Roadmap:
+Architecture, Safety, Performance, Quality Assurance, and Package
+Ecosystem" (18 sections, ~30k characters, 606 non-empty paragraphs). The
+document describes itself as a **proposed** roadmap: every command, API,
+and policy in it is illustrative unless implementation and testing
+confirm it. This section records the ideas, deepens the ones the backlog
+did not already carry, and maps them onto the existing ordered queue. It
+does not create a second queue: the rows added here are appended to the
+category tables above, and the global order still governs.
+
+### Section map (what the document actually contains)
+
+| docx § | topic | mapped to |
+|---|---|---|
+| 1 | vision, principles, what does **not** follow from a feature | LONG-1 … LONG-4, SAFE-17, DOC-7 |
+| 2 | six connected layers: developer experience, compiler, memory/runtime, QA, ecosystem, release | SAFE-1, TOOL-1, ECO-1, this map |
+| 3 | language and standard-library improvements | LANG-14 … LANG-16, PERF-2 |
+| 4 | centralized lint engine | TOOL-15 |
+| 5 | advanced compiler diagnostics | TOOL-16, LANG-16 |
+| 6 | memory safety and runtime design | SAFE-12, SAFE-13, SAFE-9, LONG-1, LONG-2 |
+| 7 | runtime performance engineering | PERF-6 … PERF-8, PERF-20 |
+| 8 | incremental compilation and safe caching | PERF-11, PERF-15, PERF-17, PERF-18 |
+| 9 | Flint Forge: private verification infrastructure | SAFE-15, TOOL-18 |
+| 10 | benchmark reliability and regression gates | PERF-19, PERF-20 |
+| 11 | library ecosystem | ECO-1 … ECO-8, SAFE-14 |
+| 12 | CQMA: continuous quality and measurement automation | TOOL-17, TOOL-18, PERF-6 |
+| 13 | zero-unexplained-warning build policy | SAFE-16 |
+| 14 | unified developer workflow | DOC-10, TOOL-19, TOOL-4 |
+| 15 | phased implementation roadmap | DOC-9, existing phases |
+| 16 | definition of done | DOC-7 |
+| 17 | success metrics | DOC-8 |
+| 18 | final engineering priorities | LONG-1 … LONG-4, this section |
+
+### Engineering principles (section 1)
+
+The document's non-claims matter as much as its goals:
+
+- Smaller binaries do not automatically execute faster; dead-code
+  elimination must preserve observable program behavior.
+- Compiler warnings cannot prove a program safe. Static analysis,
+  testing, fuzzing, sanitizers, and language-level guarantees address
+  different classes of defects.
+- Automated verification cannot prove arbitrary code is bug-free or free
+  of malware.
+- A custom memory allocator does not automatically provide memory
+  safety; safety depends on the language rules, compiler implementation,
+  runtime, and native interfaces.
+- Performance improvements must be reproducible and evaluated against
+  correctness, memory consumption, binary size, and compilation time.
+
+### Architecture — six connected layers (section 2)
+
+Flint is one engineering system, not a collection of independent
+features. The layers share safety requirements, diagnostic conventions,
+testing infrastructure, and release policies:
+
+1. **Developer experience** — concise syntax, native standard-library
+   APIs, automatic formatting, IDE/LSP support, and clear project
+   creation, testing, debugging, and publishing commands.
+2. **Compiler intelligence** — parsing and semantic analysis, type
+   checking, a centralized lint engine, structured diagnostics, safe
+   optimization passes, and IR/code-generation improvements.
+3. **Memory and runtime** — explicit memory-safety guarantees,
+   ownership/lifetime rules or an appropriately safe managed model,
+   efficient allocation/collection, runtime profiling, and safe
+   execution/resource management.
+4. **Quality and verification** — unit and integration tests,
+   regression testing, fuzzing and sanitizers, security/dependency
+   analysis, reproducible benchmarks, and protected CI/release gates.
+5. **Library ecosystem** — manifests and dependency resolution,
+   versioned publishing, dependency auditing, artifact integrity,
+   compatibility/API checks, and release provenance/signing.
+6. **Release engineering** — protected branches, trusted release
+   workflows, reproducible builds, and isolated test environments.
+
+A change in one layer is evaluated against the guarantees of the others;
+that is why the rows below cross categories instead of forming one
+feature list.
+
+### Performance — the details behind PERF-17 … PERF-20
+
+The document's ordering is explicit and matches this repo's measurement
+discipline: **incremental compilation and build caching come before
+general-purpose computation caching**, because they give broad benefit
+without changing program execution semantics. It also insists that
+performance claims are reproducible and judged against correctness,
+memory consumption, binary size, and compilation time — never against a
+single score.
+
+**Baseline protocol.** Every benchmark row must record compiler version
+and commit hash, build flags, target architecture, benchmark-suite
+version and input hashes, runtime and latency distributions, peak memory
+and allocation metrics, executable size, compilation time, failed tests
+and security findings, and hardware/environment information. Important
+benchmarks run multiple times; reports use statistical summaries and
+uncertainty estimates. A suspicious regression is reproduced before it
+is attributed. This is the acceptance detail for PERF-6/7/8 and the new
+PERF-20 schema.
+
+**Profile before optimizing.** A regression is diagnosed with a profile
+and a reproducible workload, not guessed from source shape. The CQMA
+"Diagnose" and "Explain" responsibilities exist so that a number always
+arrives with the component and workload that produced it.
+
+**Workload-specific optimization.** Coverage is deliberately broad:
+allocation, strings, collections, channels/threads, networking, and one
+realistic application, each with a C or Rust mirror. A fast microbenchmark
+that does not resemble a program is not evidence.
+
+**Compilation cache (already present, keep honest).** The
+content-addressed, version-salted cache is the foundation. PERF-11
+closes the interface-cache remainder and process-init timing; PERF-15
+adds LRU eviction so the cache cannot grow without a size policy.
+
+**Computation cache (new, opt-in).** PERF-17 exists because memoizing
+arbitrary calls is a semantics change. A cache hit is allowed only for a
+provably pure computation, keyed by source hash + arguments + compiler
+version + flags. Side effects, I/O, allocation identity, and anything
+observable disqualify a computation. A bypass flag is mandatory. The
+default must behave exactly as today.
+
+**Persistent execution (new, opt-in).** PERF-18 covers a warm compiler
+daemon or a long-lived program server. The risks are stale keys, cache
+poisoning, and a worker crash corrupting state; therefore process
+isolation, resource bounds, crash containment, and an opt-out are part of
+the row, not follow-up work.
+
+**Required safeguards.** A timeout or a missing dependency must never be
+reported as a pass. Results are stored by commit, compiler configuration,
+and environment. A failed or inconclusive check blocks automatic
+approval. CQMA must not accept an optimization merely because it improves
+a score: behavior and safety guarantees must remain intact.
+
+**Release policy (new PERF-19).** No new correctness failures; no
+unresolved critical security finding that violates policy; no unexplained
+increase in project warnings; no material performance regression without
+explicit approval; no memory-safety regression in supported safe-code
+paths; no publication when required verification is incomplete.
+Thresholds are derived from actual benchmark variability, not invented.
+
+### Security and safety — the details behind SAFE-12 … SAFE-17
+
+The document separates two things this project must keep separate in its
+documentation: **memory management** (an allocator allocates and releases)
+and **memory safety** (the language's rules decide which operations a
+program may perform). A custom allocator does not create safety; a
+garbage collector does not prevent data races or every invalid
+native-pointer access. The existing lease + deterministic-free + quarantine
+model is the project's answer; this ingestion makes the contract explicit.
+
+**The contract (SAFE-12).** Document, per class, what safe Flint code
+guarantees and what it does not: out-of-bounds access, use-after-free,
+double-free, invalid reference access, data races, resource leaks,
+integer overflow, and native-pointer/FFI risks. Each guarantee gets an
+adversarial test. "Safe" is a scope statement, not a slogan.
+
+**Model evaluation (SAFE-13).** Compare ownership/borrowing,
+deterministic reference counting, tracing GC, region/arena allocation, and
+a hybrid with bounded unsafe interfaces on safety, implementation
+complexity, runtime overhead, peak memory, latency, and compatibility
+with existing Flint programs. The current choices (leases, deterministic
+free, quarantine backstop; regions rejected because they conflict with
+deterministic free) are recorded with reasons. No custom allocator is
+introduced before ownership, lifetime, aliasing, and concurrency rules
+are fixed.
+
+**Safe by default.** Ordinary safe code should not require manual memory
+management. Invalid reference access is prevented by enforceable rules or
+appropriate runtime checks. Unsafe pointers and native interfaces have
+explicit boundaries and documented obligations. Resource ownership is
+clear and predictable. Memory failures produce useful diagnostics where
+detection is possible. Testing includes sanitizers, fuzzing, stress
+tests, and negative tests. No single technique eliminates every defect.
+
+**Security update pipeline.** Dependency audit, artifact integrity,
+advisories, provenance, signing, and tamper detection are part of the
+package path (SAFE-14), not an afterthought. A successful scan is not a
+guarantee that a package contains no vulnerabilities or malicious
+behavior; every security claim states its scope and limitations
+(SAFE-17).
+
+**Isolated verification (SAFE-15).** Flint Forge: a contributor submits
+a change; intake validates the patch and records the source commit; an
+isolated, least-privilege worker builds and tests the candidate;
+correctness, security, performance, and compatibility checks run against
+a trusted baseline; failed or inconclusive checks block automatic
+approval; authorized maintainers review; protected release workflows
+decide whether the change can merge or publish. Verification result
+states are `pass`, `fail`, `inconclusive`, and `blocked`; a timeout or
+missing dependency is never a pass (TOOL-18).
+
+**Verification domains (SAFE-15).** Compiler: clean builds, crashes,
+warnings/errors, deterministic output where expected. Language semantics:
+parser and type-checker tests, conformance, regressions. Runtime:
+incorrect output, crashes/hangs, abnormal exits, resource exhaustion.
+Memory: sanitizers, ownership invariants, lifetime/aliasing tests, leak
+checks. Fuzzing: tokenizer, parser, type checker, optimizer, runtime
+APIs, package metadata. Security: static analysis, dependency audits,
+secret scanning, unsafe-code review, sandbox-escape testing.
+Performance: runtime speed, allocation, peak memory, executable size,
+compile time. Compatibility: existing programs, supported platforms,
+API/ABI changes, standard-library behavior.
+
+**Isolated execution (SAFE-15).** Untrusted builds run in disposable
+environments with strict CPU, memory, disk, and time limits and
+restricted network access. Production secrets are never exposed. Test
+workers cannot publish packages, push trusted code, change branch
+protection, or reach signing credentials; signing stays in a separate
+environment. Build scripts and dependencies are treated as untrusted
+inputs. Reports are tied to the exact source commit, and a candidate
+branch cannot modify its own workflow to declare itself verified.
+
+**Public and private testing (SAFE-15).** Public tests help contributors
+reproduce and fix ordinary failures locally. Selected adversarial tests,
+sensitive infrastructure, and privileged release mechanisms may remain
+private. Private testing is not an excuse for opaque failures: useful
+diagnostics are provided without exposing sensitive test data or exploit
+details.
+
+**Zero-unexplained-warning policy (SAFE-16).** Inventory existing
+warnings, classify defects vs portability vs intentional vs false
+positive, prioritize safety and correctness, fix causes rather than
+suppress, fail CI on new unsuppressed warnings, track legacy exceptions,
+and re-run the full build/test matrix. Platform exceptions are narrow,
+documented, and justified. Zero warnings is a quality target, not proof
+of zero defects.
+
+### Diagnostics, lint, and QA — the details behind TOOL-15 … TOOL-19
+
+**Lint engine.** Every lint defines a stable diagnostic identifier, a
+severity level, a precise source location, an explanation, a remediation
+suggestion, test cases, and configuration/suppression behavior. IDs stay
+stable across releases wherever possible. Unrelated warning mechanisms
+scattered through the codebase are consolidated here. The document's
+proposed categories:
+
+| category | examples |
+|---|---|
+| correctness | unreachable code, impossible/suspicious conditions, incorrect control flow, suspicious comparisons/conversions |
+| unused code | unused variables/parameters/imports/assignments, unused functions, unnecessary mutability, redundant declarations |
+| memory | invalid lifetimes, escaping references, unsafe aliasing, suspicious ownership, detectable resource leaks |
+| performance | redundant allocations, repeated conversions, unnecessary copies, inefficient loops, missed optimization opportunities |
+| style | naming, formatting, redundant syntax, idiomatic patterns |
+| API/compatibility | deprecated interfaces, unstable APIs, API/ABI risks, migration requirements |
+| security | unsafe operations, unchecked boundaries, risky FFI, insecure randomness, suspicious dependencies/build scripts |
+
+Lint rules reflect Flint's semantics rather than copying another
+language's rules indiscriminately. Violations of mandatory safety
+requirements are errors, not advisory warnings. Severity levels: error
+(invalid or violates a mandatory rule), warning (substantial risk of
+incorrect behavior), performance advisory, style advisory, information
+(migration/design consideration). The proposed CLI (illustrative; align
+with the existing CLI) is `flint check src/`, `flint lint src/`,
+`flint lint src/ --category correctness`,
+`flint lint src/ --category performance`,
+`flint lint src/ --deny warnings`, and
+`flint lint src/ --explain FLINT-W001`. The engine supports
+project configuration, command-line overrides, stable codes,
+machine-readable JSON, and safe automatic fixes only where the compiler
+can determine the intended change confidently.
+
+**Diagnostics.** Every compiler diagnostic answers five questions: what
+went wrong, where it happened, why the operation is invalid, how to
+correct it, and which related code or language rule caused it. Required
+capabilities: precise file/line/column/source spans; highlighted
+expressions and related locations; expected vs actual types; actionable
+corrections; related locations for type and ownership errors; stable
+identifiers; recovery from syntax errors without excessive cascades;
+machine-readable output for IDEs and automation; language-server
+integration with quick fixes. A diagnostic must be actionable: correct
+location, plain-language explanation, suggested fix, and no misleading
+cascade. The document includes an example diagnostic and a QA section;
+the row requires a snapshot test per diagnostic, a compile-fail corpus,
+and a quality rubric. Machine-readable output is part of the CLI
+contract (TOOL-19). The document's illustrative example (its exact
+syntax is not a Flint commitment):
+
+```
+Error [FLINT-E104]: Incompatible types
+src/main.fl:8:17
+  |
+8 | let total: Int = "42"
+  |                 ^^^^ expected Int, found String
+Explanation: total is declared as an integer, but the expression
+produces a string.
+Illustrative correction: let total: Int = parse_int("42")?
+```
+
+**Diagnostic QA (TOOL-16).** Maintain snapshot tests for diagnostic
+output; test malformed input, incomplete expressions, nested syntax, and
+Unicode source files; verify that suggested fixes compile and preserve
+intended behavior; measure the frequency of misleading or unnecessary
+cascading errors; keep identifiers stable across releases wherever
+possible.
+
+**CQMA tiers.** Tier 1 runs locally or on every commit: build checks,
+formatting, basic linting, changed-component tests, smoke tests. Tier 2
+runs on every pull request: relevant and full regression tests, static
+analysis, sanitizer jobs, standard performance benchmarks, compatibility
+checks. Tier 3 runs nightly, before releases, and for high-risk changes:
+long-running fuzzing, cross-platform tests, security analysis, stress
+testing, full performance suites, extended memory and resource testing.
+Changes to the allocator, garbage collector, optimizer, parser, unsafe
+interfaces, or other safety-critical components trigger additional
+relevant checks. Full verification is not required after every small
+edit; the tiers provide the right coverage at the right cost.
+
+**CQMA responsibilities.** Measure, compare, diagnose, explain, validate,
+record, gate. The gate blocks releases when mandatory requirements fail.
+An optimization is never accepted on score alone.
+
+### Language and standard library — the details behind LANG-14 … LANG-16
+
+**Native standard-library APIs.** The document proposes consistent,
+documented functions by category:
+
+| category | proposed APIs |
+|---|---|
+| strings | `len()`, `starts_with()`, `ends_with()`, `contains()`, `replace()` |
+| text transformation | `capitalize()`, `lower()`, `upper()`, `trim()` |
+| collections | `len()`, `is_empty()`, `contains()`, `push()`, `pop()`, `sort()` |
+| iteration | `map()`, `filter()`, `fold()`, `enumerate()`, `zip()` |
+| errors | `Result`, `Option`, contextual errors, propagation |
+| files | safe reading, writing, path handling, streaming |
+| conversion | explicit parsing, formatting, checked numeric conversions |
+
+Final names follow Flint's conventions and type system. The design must
+answer: does string length count bytes, Unicode scalar values, or
+grapheme clusters; how does Unicode capitalization behave; what is the
+bounds-checking contract for arrays and collections; what are the
+allocation, copying, mutation, and error semantics; and is the surface
+coherent rather than redundant. These are LANG-14's acceptance
+questions, not documentation footnotes.
+
+**Concise syntax and indexing.** Direct collection indexing may replace
+repetitive getter/setter calls. Requirements: define indexing and
+slicing semantics; prefer compile-time bounds proofs where feasible; use
+runtime checks when safety cannot be established statically; provide
+meaningful diagnostics for invalid indexing; keep low-level operations
+available through clearly defined interfaces; test parsing, type
+checking, boundary conditions, and formatting. LANG-15 owns this.
+
+**Consistent error handling.** `Option`, `Result`, contextual errors, and
+propagation should make missing values, recoverable failures, and
+exceptional runtime conditions predictable. Propagation preserves useful
+context, identifies the source of failure, and never silently discards an
+important error. LANG-16 owns this.
+
+### Library ecosystem — the details behind ECO-7 and ECO-8
+
+The document's ecosystem layer has five pieces: package manifests and
+dependency resolution; versioned publishing; dependency auditing;
+artifact integrity; and compatibility/API checks, provenance, and
+signing. Publication is separate from verification: a package is
+published only after required verification passes, and a successful
+scan is not described as a guarantee of no vulnerabilities or malicious
+behavior. The service architecture is a static, self-hostable registry
+with an offline mirror (ECO-2); the versioned manifest and
+source-language interoperability are documented (ECO-8); one-command
+publishing runs only after verification.
+
+**The maintainer idea: `library.download(library_name)`.** Library users
+should be able to acquire a library with one explicit call:
+
+```flint
+library.download("flint-json")
+library.download("flint-json", version: "1.2.0")
+library.download("flint-json", version: ">=1.0, <2.0", offline: true)
+```
+
+The first form is the requested minimum surface; the optional arguments
+are design choices, not commitments. Semantics:
+
+- **Explicit, never implicit.** `import` never triggers a network
+  download. Only the call does. This keeps builds auditable and avoids
+  surprise I/O in safe code.
+- **Resolver + lockfile.** The call resolves through the package
+  manifest and resolver, selects a version by the published
+  minimal-version rule, and records the exact resolution in
+  `flint.lock` with content hashes. No silent upgrade: an already-locked
+  version is reused unless the call explicitly requests a change.
+- **Integrity before use.** Content hash, signature, and provenance are
+  verified before the library is added to the build. A mismatch is a
+  loud diagnostic, never a fallback.
+- **Offline replay.** The content-addressed cache can satisfy the call
+  with no network. `offline: true` makes the no-network requirement
+  explicit and turns a cache miss into a clear error.
+- **Reproducibility.** A clean checkout plus the lockfile rebuilds the
+  same dependency graph byte-for-byte; the call is idempotent when the
+  lockfile already satisfies it.
+- **Sandboxed build scripts.** Third-party build steps run isolated and
+  least-privilege by default; a package cannot silently execute
+  arbitrary host commands during download.
+- **Audit and advisories.** The download path consults the advisory
+  database (SAFE-14); a blocked advisory stops the call with a
+  remediation message.
+- **Diagnostics.** Every failure (unknown package, no matching version,
+  hash mismatch, advisory, offline miss, registry unreachable) names the
+  package, the constraint, and the next action.
+
+**Design decision to make (ECO-7 status).** Is `library.download` a
+compile-time intrinsic that updates the manifest/lockfile during the
+build, or a runtime call that fetches into a cache when the program
+runs? The recommendation is the compile-time intrinsic: it keeps
+deployed binaries deterministic, avoids network access in production,
+and makes the lockfile the single source of truth. A runtime mode, if it
+ever exists, must be opt-in, sandboxed, and explicit about its network
+and cache behavior. Either way, the call is explicit and the import path
+stays pure.
+
+**Threat model to record with the row:** typosquatting, dependency
+confusion, cache poisoning, compromised registry credentials, malicious
+build scripts, version drift, and offline/cache mismatch. The gate must
+demonstrate a rejected tampered package, a blocked advisory, a working
+offline replay, and no download on `import`.
+
+**Publish/verify separation (ECO-8).** The manifest is versioned and
+validated; source-language interoperability is documented; one command
+publishes, but only after `flint package verify` returns a verified
+result. A failed or incomplete verification blocks publication.
+
+### Workflow, definition of done, and release — the details behind DOC-6 … DOC-10
+
+**Unified workflow.** Proposed commands:
+`flint new`, `flint fmt`, `flint check`, `flint lint`, `flint test`,
+`flint run`, `flint bench`, `flint profile`, `flint package verify`,
+`flint package publish`. Required developer-experience features:
+consistent exit codes; helpful errors for missing tools and invalid
+configuration; `--help` for every subcommand; machine-readable JSON;
+stable formatter behavior; reproducible dependency lockfiles; clear
+debug and release configurations; explanations for diagnostics,
+performance reports, and failed verification; one command to run locally
+available mandatory checks. These are proposed interfaces and may be
+adjusted to the existing CLI (TOOL-4, TOOL-19, DOC-10).
+
+**Definition of Done (DOC-7).** A feature is complete only when its
+behavior is specified and documented; automated tests cover normal
+behavior, edge cases, and relevant failures; existing tests pass; no
+unexplained correctness or performance regression remains; performance
+claims include repeatable before-and-after measurements; security claims
+state their scope and limitations; build output is sufficiently
+reproducible for investigation; warnings are explained rather than
+hidden; risky changes have an appropriate rollback or disable mechanism;
+and the implementation integrates with the project's quality and release
+workflow.
+
+**Success metrics (DOC-8).** Easier to learn: fewer steps to express
+common algorithms and better error-recovery results. Better diagnostics:
+actionable fixes validated by tests and fewer misleading cascading
+errors. Safer memory: explicit guarantees backed by language rules and
+adversarial testing. Faster runtime: reproducible, workload-specific
+gains without safety regressions. Smaller binaries: measured size
+reductions with unchanged observable behavior. Better CI: reproducible
+results, protected release gates, no unexplained warning growth. Safer
+packages: pinned dependencies, isolated builds, artifact integrity,
+transparent reports. Stronger contributions: appropriate tests, baseline
+comparisons, and review evidence for merged changes.
+
+**Phase 0 audit (DOC-9).** Before feature work: document the current
+compiler and runtime architecture and build process; run CQMA against
+the current main commit; capture tests, warnings, binary sizes, and
+runtime benchmarks; document existing memory guarantees and known
+limitations; produce a reproducible baseline and a capability inventory.
+Exit criteria: reproducible baseline results and a documented inventory
+of existing capabilities and limitations. The phases establish dependency
+order, not fixed calendar estimates.
+
+### The document's final priorities, restated for this repo
+
+Three priorities guide long-term development: **trust** (define
+memory-safety guarantees and make the compiler and runtime continuously
+testable), **performance** (use CQMA, profiling, and reproducible
+benchmarks to optimize on evidence), and **developer productivity**
+(concise syntax, actionable diagnostics, simple library publishing).
+They are connected through one verification system so every change is
+evaluated against consistent engineering standards. The objective is to
+catch defects early, reduce the likelihood of regressions, block changes
+that fail required checks, and make the language's guarantees explicit.
+Passing a test suite is evidence of quality, not proof of perfection.
+
+The first implementation step is a repository-level engineering audit of
+Flint and CQMA to establish the existing architecture, identify completed
+features, find design conflicts, and determine the safest implementation
+sequence — DOC-9.
+
+**Why these rows do not reorder the queue.** PERF-17/18 are
+`needs decision`; PERF-19/20 and DOC-9 are measurement/hygiene; SAFE-12 …
+SAFE-17 make existing guarantees and gates explicit; LANG-14 … LANG-16
+deepen existing language rows; TOOL-15 … TOOL-19 consolidate tooling
+already scattered across TOOL-1 … TOOL-14; ECO-7/8 extend the package
+path; DOC-6 … DOC-10 record and enforce the process. The next three
+actions above are unchanged: PERF-1, PERF-2, then PERF-3/PERF-4.
+
+---
+
+## 2026-10-30 — the final test: Flint Prism, a Servo-style flagship project
+
+**Purpose.** The compiler backlog proves features one at a time. A
+language is not proven until one real, large, long-running program uses
+all of them together, under failure, concurrency, untrusted input, and
+performance pressure. This section defines that program: **Flint Prism**
+(working name), a terminal-first browser engine and workbench written in
+Flint. It is the final integration test of the language — the project
+whose friction log drives the last round of language, stdlib, tooling,
+and runtime fine-tuning.
+
+**The Servo precedent, stated correctly.** Servo is the browser engine
+Mozilla Research started in 2012 alongside Rust; Mozilla used Servo as a
+testing project to check that Rust was good enough for a large,
+concurrent, security-sensitive system. Servo grew to over 400k lines of
+Rust, structured as message-passing actors, and became the main
+production test of Rust's ownership and data-race guarantees. Firefox
+later adopted Servo components (WebRender, Stylo). Servo is now an
+independent project under Linux Foundation Europe, and by 2025 it was
+passing more than 1.7 million Web Platform Tests subtests (about 92.7%
+of those it runs). The lesson is not "write a browser"; it is **use the
+hardest realistic program as the language's integration test, and let
+its failures define the language work.**
+
+### What the research says
+
+| source | what it proves | what Flint should copy |
+|---|---|---|
+| Servo / Rust (2012–) | A large browser engine can be built in a new systems language; ownership + channels make data-race-free parallel layout and rendering practical; 400k+ lines is a real stress test. | The browser as the integration test; message-passing components; parallel fetch/decode/layout; an experience report at the end. |
+| Servo experience report (2015) | Ownership and data-race freedom worked; challenges were parallel-hostile libraries, too many threads, and manual reasoning about progress/termination. | Keep a small number of worker pools; isolate FFI behind documented boundaries; design cancellation and shutdown explicitly; do not spawn a thread per task. |
+| Go / Docker / Kubernetes | A language becomes infrastructure when a flagship project uses its concurrency, networking, and deployment story. | Networking, storage, long-running service behavior, and packaging are first-class test surfaces, not afterthoughts. |
+| Zig self-hosted compiler | A compiler written in its own language is a stress test of the language, stdlib, build system, and compiler; self-hosting exposed memory use and build-system constraints. | Self-hosted stages stay in the gate; Prism must build with the self-hosted compiler too, not only the C++ bootstrap. |
+| Rust Crater | Building/testing the whole ecosystem against a candidate compiler catches breakage that unit tests miss; it needs isolation and has scope limits. | A Crater-like "Prism + packages" run for compiler changes; isolated, offline, report by commit; never claim it covers all code. |
+| rustc-perf | Per-commit performance tracking with a dashboard prevents silent regressions. | The same JSONL/dashboard discipline for Prism runtime, compile time, RSS, binary size, and render latency. |
+| WPT / html5lib-tests / CSS WG tests | External conformance suites are objective oracles; reftests compare rendering; a browser without them is self-graded. | Use the HTML tree-construction tests, WPT URL/parsing subsets, and CSS test subsets as conformance ladders, not as a vague "looks right". |
+| w3m / Lynx / Chawan / yata | A terminal browser is viable; yata implements its own HTML parser, CSS cascade, cell layout, and paint pipeline, with networking/media libraries and a channel-driven event loop. | Terminal cells are the right first backend: cheap, portable, testable, and enough to exercise the whole pipeline. |
+| fastrender / xtc | A modern rendering pipeline is parse → style → layout → paint, with immutable stages; a TUI compositor can do flexbox-like layout and grapheme-aware text. | Stage boundaries as immutable transforms; cache by stage; grapheme/Unicode width from day one. |
+
+**Synthesis — seven rules for the final test:**
+
+1. **The project is the test, not the product.** Success is language
+   findings and a repeatable gate, not browser market share.
+2. **Terminal-first.** A cell-based renderer is feasible on Termux and
+   exercises the full pipeline; a GPU browser is a later, optional shell.
+3. **No JavaScript in v1.** JS would dominate the project and test
+   another language. Flint itself is the extension/scripting language;
+   that is the dogfooding win.
+4. **External oracles.** HTML, CSS, URL, and Unicode conformance come
+   from public test suites; visual output is compared as golden frames.
+5. **Adversarial by default.** Untrusted HTML/CSS/images, malformed
+   input, huge input, slow networks, TLS failures, and sandbox escape
+   are test categories, not edge cases.
+6. **Measure everything.** Every phase produces runtime, memory,
+   binary-size, compile-time, and latency numbers on the same dashboard
+   as the compiler.
+7. **Every workaround is a language finding.** A workaround that is not
+   fixed in the compiler/stdlib/tooling must be recorded, reproduced,
+   and triaged. That ledger is the fine-tuning input.
+
+### The project: Flint Prism
+
+**Definition.** Flint Prism is a terminal-first browser engine and
+workbench: it fetches a URL, parses HTML, applies a CSS subset, lays out
+a document in terminal cells, paints an ANSI frame, and lets the user
+navigate, search, follow links, fill simple forms, and keep history and
+cookies. It is also a set of packages, a test harness, a benchmark
+suite, and a language-friction ledger. It is deliberately one to two
+orders of magnitude smaller than Servo: the target is roughly **10k–20k
+lines of Flint for the MVP and 25k–40k for the full test**, not 400k.
+If it grows past ~40k, cut scope, not quality.
+
+**Working name.** "Flint Prism" is a placeholder; rename it before the
+first public release. Avoid Firefox/Servo names and trademarks.
+
+**Repository shape (all names provisional):**
+
+```
+prism/
+  flint.toml                  # workspace + dependencies
+  flint.lock                  # pinned revisions + hashes
+  src/main.fl                 # prism CLI: fetch, render, test, bench, serve
+  packages/
+    prism-net/                # URL, HTTP, TLS (libcurl FFI), cache, cookies
+    prism-html/               # tokenizer, tree builder, DOM arena, entities
+    prism-css/                # tokenizer, parser, selectors, cascade
+    prism-layout/             # box tree, block/inline/flex, text measurement
+    prism-paint/              # display list, ANSI cell buffer, diff, color
+    prism-image/              # PNG/JPEG decode via FFI, half-block rendering
+    prism-store/              # SQLite FFI: history, cookies, cache index
+    prism-ui/                 # event loop, keys/mouse, tabs, URL bar, find
+    prism-ext/                # Flint extension API, reader mode, adblock
+    prism-test/               # conformance, golden, fuzz, soak harnesses
+  tests/
+    conformance/              # html5lib/WPT/CSS/URL subsets + manifest
+    golden/                   # terminal frames and AST/CSS/layout snapshots
+    adversarial/              # malformed, huge, slow, hostile inputs
+    integration/              # local server: navigation, forms, cookies
+  bench/                      # page corpus, benchmark scripts, baselines
+  docs/                       # architecture, conformance scope, findings
+```
+
+**Non-goals for v1 (write them down and enforce them):** no JavaScript
+engine, no WebAssembly, no full WPT, no GPU compositing, no video/audio,
+no DRM, no full CSS, no per-site multi-process isolation, no mobile GUI,
+no extension marketplace, no telemetry. These are stretch goals only
+after the final test passes.
+
+**Design decisions to record before P1 (recommendations, not blockers):**
+
+| decision | recommendation | why |
+|---|---|---|
+| HTTP/TLS transport | libcurl via FFI for P3; own HTTP/1.1 parser only after the pipeline works | TLS, redirects, and proxy behavior are not the language test; parsing and layout are |
+| image decode | libpng or stb_image via FFI | image codecs are not the language test; the FFI boundary is |
+| storage | SQLite via FFI | transactions and crash safety come for free; the FFI/resource test remains |
+| renderer isolation | one renderer process with resource limits; no per-site processes | security without browser-scale complexity |
+| extension language | Flint scripts through a documented API; no JS/WASM in v1 | dogfooding the language is the point |
+| terminal renderer | ANSI cell buffer first; SDL backend optional | deterministic, portable, and testable |
+| test corpus | local snapshots plus a small public conformance subset; no full WPT | scope control with external oracles |
+| golden frames | text-cell snapshots, not pixel screenshots | deterministic and cheap to review |
+
+### Architecture and the language aspects it exercises
+
+The pipeline is a sequence of immutable stages. No stage reaches back
+into an earlier tree; each stage's output is cacheable and testable.
+
+```
+URL -> fetch -> HTML bytes -> tokenize -> DOM arena
+                                  |
+                                  +--> CSS parse -> cascade -> styled tree
+                                                                 |
+                                                                 v
+                                                        box tree -> layout
+                                                                 |
+                                                                 v
+                                                    display list -> paint
+                                                                 |
+                                                                 v
+                                                    ANSI cell buffer -> frame
+```
+
+Event loop: a single UI thread owns the terminal and the engine state;
+fetch workers, image decoders, and (later) layout workers are producers
+on channels. Input is coalesced; dirty flags (`restyle`, `relayout`,
+`repaint`) keep updates incremental.
+
+| component | what it must do | language features exercised |
+|---|---|---|
+| `prism-net` | URL parse, HTTP request/response, TLS verification, redirects, cookies, cache, timeouts | strings, maps, enums, error handling, FFI, ownership across buffers, timeouts/cancellation |
+| `prism-html` | tokenizer with states, tree construction with error recovery, entities, Unicode | enums + match, recursion, arrays/maps, strings, slices, diagnostics, fuzzing |
+| `prism-css` | tokenizer, parser, selectors, specificity, cascade, inheritance, computed values | structs, enums, maps, sorting, closures, generics, traits, error recovery |
+| `prism-layout` | box tree, block/inline/flex subset, margins/padding/borders, line breaking, text measurement | math, structs, enums, recursion, arrays, traits for layout modes, Unicode width |
+| `prism-paint` | display list, cell buffer, ANSI diff, truecolor/256, optional image protocol | arrays, strings, bit operations, FFI (terminal ioctl/termios), performance |
+| `prism-image` | PNG/JPEG decode via FFI, resize, dither to half-blocks | FFI ownership, buffers, error handling, concurrency, safety boundaries |
+| `prism-store` | history, cookies, cache index in SQLite; transactions | FFI, strings, error handling, resource cleanup, tests |
+| `prism-ui` | event loop, keys/mouse, tabs, URL bar, find, downloads, forms | closures, enums, channels, threads, timers, state machines |
+| `prism-ext` | Flint extension API, reader mode, adblock, custom CSS | closures, traits, generics, modules, packages, docs |
+| `prism-test` | conformance, golden, fuzz, soak, benchmark harnesses | file I/O, processes, strings, maps, reporting, determinism |
+| `prism-wasm` (stretch) | render a static page under WASI/WASM | portability, no-OS assumptions, binary size |
+
+### Coverage matrix — every language aspect has a home
+
+| language aspect | where Prism exercises it | gate |
+|---|---|---|
+| ownership / leases / deterministic free | DOM arena, fetch buffers, image buffers, cache entries, extension handles | 24h soak with bounded RSS; no UAF/double-free under AEGIS; escaped boxes freed |
+| generics / monomorphization | parser combinators, `Renderer`/`Fetcher`/`Store` traits, collection helpers | Prism builds with self-hosted compiler; code-size report; no duplicate-symbol issues |
+| traits / dynamic dispatch | renderer backends (ANSI, optional SDL), fetchers, storage backends | a second backend plugs in without changing the pipeline |
+| enums / `match` | token kinds, CSS values, layout boxes, events, errors | exhaustive matches; malformed input never panics |
+| closures / lambdas | selectors, event handlers, iterator pipelines, extension hooks | closure-heavy modules compile; no capture bugs; escape analysis test |
+| maps / arrays / strings | DOM attributes, CSS properties, caches, text, URLs | Unicode, bounds, allocation, and mutation tests |
+| error handling | network failures, parse errors, I/O, TLS, OOM, timeouts | every failure is a diagnostic, never a crash; no silent discard |
+| FFI | libcurl, SQLite, stb_image/libpng, termios/ioctl, optional SDL | owned/borrowed handles; no leak; unsafe boundary documented; sanitizer clean |
+| concurrency | fetch workers, image decode, parallel style/layout, cancellation | data-race tests are compile errors where possible; stress clean; shutdown deterministic |
+| async / timers | event loop, retries, animations, deferred layout (after LANG-6) | no lost wakeups; cancellation; bounded queues |
+| modules / packages | workspace packages, `flint.toml`, `flint.lock`, `library.download` | offline rebuild; publish/install; dependency audit |
+| tooling | `prism` CLI, LSP for extensions, formatter, docs, debugger | LSP diagnostics identical to CLI; formatter idempotent; docs generated |
+| portability | Linux x64/ARM64, macOS, MinGW, WASI; terminal capability matrix | each target builds and runs the smoke page; WASI hello renders text |
+| security | untrusted HTML/CSS/images, TLS, cookies, sandbox, fuzzing | no critical finding; fuzz clean; origin tests; sandbox-escape tests |
+| performance | parse/style/layout/paint, fetch, memory, binary size, compile time | dashboard per commit; regression gate; comparison with reference browsers |
+| ecosystem | packages, registry, Crater-like run, advisories | Prism + packages build/test against candidate compilers; signed release |
+| docs / DX | architecture docs, conformance scope, friction ledger, final report | a new contributor builds and runs from the docs |
+
+### Test strategy — eight levels
+
+**L0 — unit tests.** Per module: tokenizer states, tree construction
+cases, CSS parsing, selector matching, layout arithmetic, color
+conversion, URL parsing, cache keys.
+
+**L1 — phase snapshots.** Deterministic token, AST, CSS, layout, and
+paint snapshots. One fixture may request several outputs; update mode
+refreshes only the snapshots it owns; diffs are small.
+
+**L2 — conformance ladders.** Public suites, run as subsets with a
+recorded manifest and pass rate: html5lib tree-construction tests
+(now maintained in WPT `html/syntax/parsing`), WPT URL and HTML parsing
+subsets, selected CSS 2.1/CSS3 tests, and Unicode UAX #29/#14 cases.
+Do not claim full WPT. Publish the exact subset and pass rate; a rising
+ladder is the signal.
+
+**L3 — golden frames / reftests.** Render a curated corpus (Wikipedia,
+MDN, Hacker News, blogs, docs, forms) to terminal cells; compare against
+golden frames with a perceptual diff; keep a "known differences" list
+with reasons. Reftests compare two pages that must render identically.
+
+**L4 — integration.** A local test server (also written in Flint) serves
+fixtures: redirects, cookies, caching headers, forms, errors, timeouts,
+slow responses, huge bodies, bad TLS. Tests cover navigation, history,
+back/forward, find, downloads, and cache replay.
+
+**L5 — adversarial.** Fuzz the tokenizer, tree builder, CSS parser,
+selector matcher, URL parser, image decoders, and cache parser. Include
+malformed, truncated, deeply nested, huge, and hostile inputs; slowloris
+and decompression bombs; TLS failures; sandbox-escape attempts. Run under
+ASan/UBSan and the AEGIS backstop. A timeout or missing dependency is
+`inconclusive`/`blocked`, never a pass.
+
+**L6 — soak, performance, and memory.** A 24-hour session that loads
+thousands of pages; bounded RSS; no fd/thread leaks; latency
+distributions; peak memory; binary size; compile time; comparison with
+w3m/Lynx/yata on the same corpus where the comparison is fair. Track all
+of it on the dashboard.
+
+**L7 — ecosystem and compiler regression.** A Crater-like run: build and
+test Prism and every published package against the candidate compiler,
+offline, in isolation, and report by commit. Catch compiler regressions
+before release. Never claim the corpus is the whole world.
+
+### The fine-tuning loop
+
+The point of Prism is not just to pass tests; it is to find where Flint
+is unpleasant, unsafe, slow, or incomplete, and fix it.
+
+**Friction ledger.** Every pain point gets an ID (`PRISM-PAIN-001`) with:
+
+- a minimal reproducer (file + command);
+- expected vs actual behavior;
+- category: syntax, type inference, ownership/leases, diagnostics,
+  stdlib, strings/Unicode, collections, FFI, concurrency, async, modules,
+  packages, build/cache, LSP/formatter, docs, performance, binary size,
+  portability, security;
+- the workaround used;
+- severity (blocks the phase / slows the phase / paper cut);
+- proposed language, stdlib, tooling, or runtime change;
+- linked backlog row and status.
+
+**Rules.**
+
+1. **No unexplained workaround.** Every workaround is either fixed or
+   recorded in the ledger with a decision. A silent workaround is a bug
+   in the process.
+2. **A language change names its Prism workload.** If a proposed
+   language feature does not unblock a real Prism workload, it is not a
+   priority for the final test (it may still be a long-term bet).
+3. **Reproducer first.** The ledger entry is a failing test before it is
+   a compiler change; the test stays in the corpus after the fix.
+4. **Measure the tax.** Track lines of code per feature, compile errors
+   per 1k lines, FFI wrapper lines, `--unsafe` block count, workaround
+   count, time-to-first-render, compile time, binary size, and RSS.
+5. **Close the loop.** Fix compiler/stdlib/tooling, rebuild Prism, rerun
+   the gate, and record the before/after number. A fix without a Prism
+   rerun is not done.
+6. **Dogfood daily.** The maintainer uses Prism for reading
+   documentation and articles during development; paper cuts are logged
+   the same day.
+
+**Dashboard.** One page per commit: Prism tests (by level), conformance
+pass rates, golden-frame diffs, benchmark distributions, RSS, binary
+size, compile time, and open friction items. The same JSONL/renderer as
+PERF-6/PERF-20; no separate measurement universe.
+
+### Phased plan (dependency order, not calendar promises)
+
+| phase | deliverable | exit gate |
+|---|---|---|
+| **P0 — scaffold and measure** | repo, workspace, CI, local test server, golden/reftest harness, conformance manifest, baseline benchmarks, `prism fetch` + `prism dump` | clean build on Termux; test server and harness work; baseline JSONL; `prism fetch URL` and `prism dump` work |
+| **P1 — parse and dump** | URL parser, HTML tokenizer/tree builder, DOM arena, entities, text extraction, `prism render --text` | selected html5lib/WPT parsing subset at target; no crashes on corpus; golden AST/token snapshots; Unicode tests |
+| **P2 — style and layout** | CSS tokenizer/parser, selectors/specificity/cascade/inheritance, block/inline/flex subset, cell layout, ANSI paint, `prism render` | 20 golden pages identical; CSS subset gate; no layout panics; formatter round-trips |
+| **P3 — navigate and persist** | libcurl HTTP/TLS FFI, redirects, cookies, cache, history, forms, images, tables, SQLite FFI, concurrent fetch/decode, cancellation | integration suite; 50-page corpus; cache hit/offline; cookie origin tests; bounded RSS |
+| **P4 — harden and port** | TLS verification, origin/storage isolation, renderer process isolation/resource limits, fuzzers, sanitizers, malicious corpus; Linux x64/ARM64, macOS, MinGW, WASI | fuzz clean; sanitizer clean; 24h soak; cross-platform matrix; security tests; no critical finding |
+| **P5 — extend and dogfood** | Flint extension API, reader mode, adblock/custom CSS in Flint, LSP/formatter/doc integration, package publishing, `library.download`; daily use | extensions run; LSP diagnostics identical; formatter idempotent; offline package install; 2-week dogfood log |
+| **P6 — tune and report** | profiles, benchmarks vs reference terminal browsers, binary size/compile time/RSS, Crater-like ecosystem run, friction-ledger closure, final report, Prism 1.0 | benchmark report; ecosystem run green; every friction item fixed/triaged; final report; release |
+
+The phases are ordered by dependency. P0 starts now, in parallel with
+the compiler queue; Prism never preempts a ready compiler row, but its
+findings feed the categories. P4/P5 may need `LANG-6` (async) only if
+the event loop proves that threads + channels are insufficient; do not
+block P0–P3 on async.
+
+**Start here (first week).**
+
+1. Create the `prism/` workspace and `flint.toml`; add empty packages;
+   make `flint build` green.
+2. Write `prism serve` (a local fixture server in Flint) and
+   `prism fetch` / `prism dump`; record a baseline JSONL.
+3. Add the golden-frame harness: capture ANSI frames to files and diff
+   them deterministically.
+4. Add the conformance manifest with one html5lib/WPT fixture and one
+   CSS fixture; record the first pass rate.
+5. Open `PRISM-PAIN-001` for the first friction point. The ledger starts
+   on day one, not after the browser works.
+
+### CI and infrastructure
+
+Copy Servo's shoestring-CI discipline and Rust's isolation rules:
+
+- **Isolated workers.** Untrusted PRs build in disposable environments
+  with CPU/memory/disk/time limits, restricted network, no production
+  secrets, and no permission to publish or push. Signing stays separate.
+- **Tiered jobs.** Tier 1 on every commit (build, format, lint, changed
+  component, smoke); Tier 2 on every PR (full regression, conformance
+  subset, sanitizers, standard benchmarks); Tier 3 nightly/release
+  (long fuzzing, cross-platform, full corpus, soak, security).
+- **Caching.** Cache packages, compiler artifacts, test-server fixtures,
+  and conformance data by content hash; never cache a result whose key
+  is incomplete.
+- **Result states.** `pass`, `fail`, `inconclusive`, `blocked`; a timeout
+  or missing dependency is never a pass; reports are tied to the exact
+  commit and configuration.
+- **Cost control.** Run the expensive corpus on a schedule, the cheap
+  corpus on every change, and the whole thing on release candidates.
+  Measure CI minutes and keep them visible.
+
+### Risks and scope control
+
+| risk | mitigation |
+|---|---|
+| Scope creep into a real browser | Non-goals are enforced; no JS, no GPU, no video, no full WPT; cut scope before quality |
+| Standards complexity | Conformance ladders with published subsets; external oracles; "known differences" list |
+| FFI/TLS dependencies on Termux | Use system libcurl/SQLite/stb_image; document versions; a missing dependency is `blocked`, not a silent fallback |
+| Performance work becomes the project | Timebox P6; optimize only measured regressions; keep the safe path checked |
+| Security surface | No JS; sandboxed renderer; fuzz + sanitizers; TLS verification; origin isolation; advisory checks |
+| Solo-maintainer time | Vertical slices; each phase ships a usable tool; no phase depends on an unshipped language feature |
+| Compiler regressions break Prism | Crater-like run (PRISM-8); pin the compiler used for the golden corpus; report by commit |
+| "It works on my phone" | Cross-platform matrix; WASI smoke; recorded terminal capabilities; no hidden host assumptions |
+| The test becomes self-graded | External conformance suites, golden frames, differential checks, and a published scope/limitations statement |
+
+### Definition of done — the final test passes when
+
+1. Prism builds with the self-hosted compiler and the C++ bootstrap, on
+   Linux x64/ARM64, macOS, and MinGW; the WASI smoke renders text.
+2. A curated 100-page corpus renders without crash or hang; golden frames
+   match (or differences are documented); the conformance ladder is at
+   its published target.
+3. A 24-hour soak loads thousands of pages with bounded RSS, no fd/thread
+   leaks, and no AEGIS/UAF/double-free finding.
+4. The fuzz corpus (tokenizer, parser, CSS, URL, image) runs clean under
+   sanitizers; a seeded bug is caught.
+5. Security tests pass: TLS verification, cookie/storage origin
+   isolation, renderer isolation, malicious-input corpus, advisory
+   checks; no unresolved critical finding.
+6. The performance dashboard reports runtime, latency, RSS, binary size,
+   and compile time per commit; no unexplained regression; the release
+   gate blocks a seeded regression.
+7. Prism installs from `flint.lock` offline; `library.download` works;
+   packages are published with provenance/signature; a Crater-like run
+   is green.
+8. Every friction item is fixed, triaged, or explicitly deferred with a
+   reason; the final report states what Flint made easy, what it made
+   hard, what changed, and what remains.
+9. A new contributor can build, test, and run Prism from the docs on a
+   clean machine.
+
+Passing this is **evidence, not proof**: publish the exact scope and
+limitations (SAFE-17). The compiler is "ready for real use" when the
+final test passes and the findings are closed or scheduled.
+
+### New backlog rows — PRISM
+
+PRISM is a parallel integration track. It starts at P0 now, never
+preempts a ready compiler row, and feeds findings into PERF/SAFE/LANG/
+PORT/TOOL/ECO/DOC/LONG.
+
+| ID | item | phase | status | depends on | gate (done when) |
+|---|---|---|---|---|---|
+| PRISM-1 | P0 scaffold and measurement: repo, `flint.toml` workspace, packages, CI, local test server, golden/reftest harness, baseline benchmarks, `prism fetch` + `prism dump`, conformance manifest. | P0 | done | — | clean build on Termux; test server and harness work; baseline JSONL; `prism fetch URL` and `prism dump` work; docs |
+| PRISM-2 | P1 parse and dump: URL parser, HTML tokenizer/tree builder, DOM arena, entities, text extraction, `prism render --text`; html5lib/WPT parsing subset; malformed-input corpus. | P1 | in progress | PRISM-1 | selected html5lib/WPT tree-construction subset at target; no crashes on corpus; golden AST/token snapshots; Unicode/entity tests |
+| PRISM-3 | P2 style and layout: CSS tokenizer/parser, selectors/specificity/cascade/inheritance, block/inline/flex subset, cell layout, ANSI paint, `prism render`; golden frames. | P2 | in progress | PRISM-2 | 20 golden pages render identically; CSS subset gate; no layout panics; formatter round-trips |
+| PRISM-4 | P3 navigate and persist: HTTP/TLS via libcurl FFI, redirects, cookies, cache, history, forms, images, tables, SQLite FFI, concurrent fetch/decode, cancellation. | P3 | in progress | PRISM-3 | integration suite; 50-page corpus; cache hit/offline; cookie origin tests; bounded RSS |
+| PRISM-5 | P4 harden and port: TLS verification, origin/storage isolation, renderer process isolation/resource limits, fuzzing (tokenizer/parser/CSS/URL/image), sanitizers, malicious corpus; Linux x64/ARM64, macOS, MinGW, WASI. | P4 | ready | PRISM-4 | fuzz clean; sanitizer clean; 24h soak; cross-platform matrix; security tests; no critical finding |
+| PRISM-6 | P5 extend and dogfood: Flint extension API, reader mode, adblock/custom CSS in Flint, LSP/formatter/doc integration, package publishing, `library.download`; daily use. | P5 | ready | PRISM-5 | extensions run; LSP diagnostics identical; formatter idempotent; offline package install; 2-week dogfood log |
+| PRISM-7 | P6 tune and report: profiles, benchmarks vs w3m/Lynx/yata where fair, binary size/compile time/RSS, Crater-like ecosystem run, friction-ledger closure, final report, Prism 1.0. | P6 | ready | PRISM-6 | benchmark report; ecosystem run green; every friction item fixed/triaged; final report; release |
+| PRISM-8 | Compiler-regression corpus: a Crater-like tool that builds/tests Prism and every published package against candidate compilers, isolated and offline, with a report by commit. | P4–P6 | ready | PRISM-4, TOOL-18 | a seeded compiler regression is caught; report by commit/config; no false pass; runs on the package corpus |
+| PRISM-9 | Language-fine-tuning ledger: `PRISM-PAIN-###` entries with reproducer, category, workaround, proposed language/stdlib/tooling change, and status; linked to backlog rows. | P0–P6 | in progress | PRISM-1 | every workaround has an entry; each entry links to a fix or a documented decision; the ledger is reviewed per phase |
+| PRISM-10 | Final-test report: what Flint made easy/hard, what changed, what remains, exact scope/limits, and the evidence for every claim; publish with the release. | P6 | ready | PRISM-7, PRISM-9 | the report exists; claims cite gates/benchmarks; limitations stated; a new contributor can build/run from docs |
+
+### How Prism feeds the existing queue
+
+- **PERF:** real workloads (parse, layout, paint, fetch, image decode)
+  replace microbenchmarks; PERF-6/7/8/20 get a production corpus.
+- **SAFE:** the DOM arena, FFI handles, and concurrent fetch/decode are
+  the first real adversarial users of leases, AEGIS, and the memory-safety
+  contract (SAFE-12).
+- **LANG:** every stdlib gap and paper cut becomes LANG-14 … LANG-16 or
+  a new row; async (LANG-6) is justified only if the event loop needs it.
+- **PORT:** the cross-platform matrix is a real application, not a hello
+  world; WASI gets a meaningful smoke test.
+- **TOOL:** the LSP/formatter/docs are used on a large codebase;
+  diagnostics quality is measured by how fast a Prism bug is found.
+- **ECO:** Prism is the first multi-package workspace; `library.download`
+  (ECO-7) is tested by a real consumer; publish/verify (ECO-8) is
+  exercised by every Prism package.
+- **DOC:** the final report is the project's most honest document; it
+  states scope and limitations, not marketing claims.
+- **LONG:** the final test is where the trust/performance/productivity
+  claims either hold or fail.
+
+### References (checked 2026-10-30)
+
+- Servo project overview — https://servo.org/about/
+- Servo history and WPT pass rates (Igalia, 2025) —
+  https://blogs.igalia.com/mrego/servo-a-new-web-engine-written-in-rust/
+- "Experience Report: Developing the Servo Web Browser Engine using
+  Rust" (2015) — https://arxiv.org/html/1505.07383v1
+- Servo design and testing wikis —
+  https://github.com/servo/servo/wiki/Design and
+  https://github.com/servo/servo/wiki/Testing
+- "Web engine CI on a shoestring budget" (2025) —
+  https://www.azabani.com/2025/12/18/shoestring-web-engine-ci.html
+- Web Platform Tests — https://github.com/web-platform-tests/wpt/ and
+  https://web-platform-tests.org/test-suite-design.html
+- html5lib-tests — https://github.com/html5lib/html5lib-tests/
+- W3C CSS test suites — https://www.w3.org/Style/CSS/Test/Overview.en.html
+- Rust Crater — https://rustc-dev-guide.rust-lang.org/tests/crater.html
+  and https://github.com/rust-lang/crater
+- rustc-perf — https://perf.rust-lang.org/ and
+  https://github.com/rust-lang/rustc-perf
+- Zig self-hosted compiler — https://kristoff.it/blog/zig-self-hosted-now-what/
+- Go, Docker, Kubernetes — https://cacm.acm.org/research/the-go-programming-language-and-environment/
+- Compiler bootstrapping — https://www.languagelineage.org/guides/what-is-compiler-bootstrapping
+- Terminal browser reference: yata — https://github.com/kashgohil/yata
+- Terminal browser reference: Chawan —
+  https://git.tilde.institute/ahoang/chawan/tree/readme.md
+- w3m history — https://damnsmallbsd.org/docs/sharedocs/w3m/STORY.html
+- Rust rendering engine reference: fastrender —
+  https://github.com/wilsonzlin/fastrender
+- Zig TUI compositor reference: xtc — https://github.com/lessrest/xtc
+
+---
+
+## 2026-10-30 — Rust-class borrow checking and AEGIS hardening
+
+**Verdict.** Flint has a borrow checker and AEGIS, but neither is
+Rust-class today. This section is the audit, the guarantee target, the
+edge-case register, and the implementation plan. The goal is not "more
+checks": it is a defensible claim that safe Flint code has Rust's core
+guarantees, with a runtime backstop only where Rust would require
+`unsafe`. "As secure as Rust" means parity on the safe fragment plus an
+explicit, tested unsafe boundary — not a claim of zero bugs.
+
+### What exists today (code-read audit)
+
+| component | what it is | what it is not |
+|---|---|---|
+| `BorrowChecker` (`src/main.cpp:14606`) | lexical move/borrow counter: scopes, `moved`, `borrowCount`, `isCopyType`, `isMutable` | no CFG, lifetimes, loans, places, NLL/Polonius, `&` vs `&mut`, partial moves, drops, effects, Send/Sync |
+| `AegisChecker` (`src/main.cpp:14895`) | lease state machine: `Live/Freed/Moved`, borrow count, one alias chain | no branch merge, loop fixpoint, return/break/continue, projections, interprocedural effects, borrow balance |
+| `runtime/flint_aegis.c` | generational lease table, global mutex, checked access, quarantine | no data-race prevention; unchecked accessors and quarantine are not thread-safe; 32-bit generation; global lock |
+| `runtime/runtime.c` threading | `flint_thread_create/join`, `flint_thread_spawn` | no `Send`/`Sync`, no capture check, no shared-state check; globals are unprotected |
+| `README.md:727` | states the current truth: leases are memory-safe across threads but do not prevent data races | the sentence this program must earn the right to change |
+
+**`BorrowChecker` in detail.**
+
+- It tracks a variable as `moved`, not a place. `Ref` increments a count
+  only when the target is a bare variable; `&T` and `&mut T` are the same.
+  Borrows end only when the lexical scope exits.
+- `If` checks the then-block and else-block sequentially on the same
+  state. There is no branch merge; a move in one arm is visible in the
+  other and after the join.
+- `While` walks the body twice, then `reviveMoved()` clears `moved` on
+  every binding in every scope. That is a soundness hole: a value moved
+  inside the loop is treated as live after the loop.
+- `Return`, `Break`, and `Continue` do not change the state. `Match` arms
+  are checked without merging. `Lambda` bodies are checked in the current
+  scope, so captures are not modeled. Calls check arguments only; callee
+  effects (borrow, move, free, escape, thread) are invisible.
+- No field/index/slice projections, partial moves, initialization
+  analysis, drop flags, drop order, panic/unwind, raw pointers,
+  interior mutability, generics, trait objects, FFI, globals, or
+  self-referential values.
+- Assignment to a variable clears `moved` on the target; there is no
+  check that the target is initialized on every path.
+
+**`AegisChecker` in detail.**
+
+- Branch effects are recorded per arm but committed only when both arms
+  recorded the same name. A free or move on one arm is lost at the join:
+  `if c { free(a) } use(a)` is accepted. This is a false negative, not a
+  conservative choice.
+- Loops walk the body twice; there is no fixpoint. `Return`, `Break`, and
+  `Continue` are ignored. Parameters are declared as non-leases.
+- Aliases are a single `aliasOf` chain with a 16-hop guard. There are no
+  field/index projections, no struct/array/map members, no parameters or
+  returns, and no interprocedural summaries.
+- `_move` and `_borrow` are modeled only when the argument is a bare
+  variable. `flint_aegis_check` is exempt by design, but a check followed
+  by a use is not atomic.
+- `unborrow` decrements only when the count is positive. A double
+  unborrow, or an unborrow of a never-borrowed lease, is silently
+  accepted; it can consume another live borrow's count and let `free`
+  run while a borrow is still in use.
+
+**Runtime in detail.**
+
+- Checked `alloc/free/read/write/len/move/borrow/unborrow` take a global
+  mutex, look up the generation, bounds-check, and access under the lock.
+  This prevents stale-lease UAF and double-free for checked operations.
+- `_unchecked` accessors do not lock, compare the generation, or
+  bounds-check. `aegis_unchecked_guard` reads `g_slots`/`g_cap` without
+  the mutex, racing with `realloc`. A stale lease can read a recycled
+  allocation. These are `--unsafe` opt-outs, but the backstop itself is
+  racy.
+- The UAF quarantine for `str`/`map`/`chan` has no mutex. `g_qblocks`,
+  `g_qset`, `g_qcount`, `g_qbytes`, `g_qhead`, and the lazy `g_qon` are
+  shared mutable state; concurrent free/check is a data race and can
+  corrupt the ring or set. It is also bounded (8 MiB) and probabilistic:
+  a UAF after eviction is not caught.
+- Generation is 32-bit; 4 billion reuses wraps in a long-running server.
+  The global mutex serializes every lease operation, which is a
+  performance ceiling and a contention point.
+- `flint_thread_spawn("f", n)` passes one i64 and captures nothing;
+  globals and any shared handles are unchecked. `parallel for` was
+  removed because it was a cross-thread UAF. `flint_thread_create`'s
+  pool array and counter are not mutex-protected.
+- `aegis_quarantine_push` returns on allocation failure without freeing
+  the block (leak). `aegis_ensure_cap_locked` can leave `g_slots`
+  dangling if the second `realloc` fails before the panic exits
+  (robustness, not reachable if `flint_panic` truly aborts).
+
+### Known findings (2026-10-30, code-read)
+
+| ID | severity | finding | impact | row |
+|---|---|---|---|---|
+| F1 | critical | loop `reviveMoved()` clears moves of outer bindings | use-after-move accepted after a loop | SAFE-21 |
+| F2 | critical | AEGIS branch join drops a one-arm retirement | use-after-free accepted after `if` | SAFE-25 |
+| F3 | critical | `&T` and `&mut T` are the same borrow count | mutation through an alias accepted | SAFE-22 |
+| F4 | critical | no `Send`/`Sync` or data-race check | safe code can race through threads/globals | SAFE-24 |
+| F5 | critical | quarantine globals are unlocked | data race/corruption in `str`/`map`/`chan` free/check | SAFE-27 |
+| F6 | critical | unchecked guard reads table globals unlocked | data race/UAF under `--unsafe` | SAFE-27 |
+| F7 | high | double `unborrow` consumes another borrow's count | free-while-borrowed accepted | SAFE-25/27 |
+| F8 | high | no projections/interprocedural AEGIS | field/element/helper UAF accepted | SAFE-23/25 |
+| F9 | high | branch/loop/return imprecision | false rejects and false accepts | SAFE-20/25 |
+| F10 | high | 32-bit generation wrap | stale lease resurrection | SAFE-27 |
+| F11 | high | `flint_aegis_check` is a non-atomic weak query | TOCTOU if used as a guard | SAFE-26/27 |
+| F12 | high | `thread_spawn` + globals/captures unchecked | data races in "safe" code | SAFE-24 |
+| F13 | medium | global lease mutex | contention; safe/unsafe performance gap | SAFE-27/30 |
+| F14 | medium | quarantine is probabilistic | UAF escapes after 8 MiB of frees | SAFE-26/27 |
+| F15 | claim | README says data races are not prevented | docs must not overclaim before SAFE-24 | SAFE-17/30 |
+
+These are the starting corpus, not the whole register. SAFE-18 turns each
+into a reproducer with an expected result and a status; SAFE-28 keeps it
+in CI.
+
+### What Rust actually guarantees (the bar)
+
+Rust's safe fragment guarantees:
+
+1. no use-after-free, double-free, or dangling reference;
+2. no use-before-initialization; every value is dropped exactly once,
+   with a defined drop order;
+3. mutation XOR sharing: a `&mut T` is unique, a `&T` is shared, and
+   reborrows follow the same discipline;
+4. no data races: `Send`/`Sync` gate ownership transfer and sharing;
+5. bounds and overflow are checked and panic rather than cause UB;
+6. `unsafe` is explicit, its contracts are documented, and violating
+   them is the programmer's responsibility.
+
+Rust's checker is not magic. NLL (RFC 2094) infers lifetimes from the
+CFG/MIR; Polonius Alpha (nightly in 2026) adds location-sensitive loan
+liveness and accepts NLL problem case #3 and lending-iterator patterns;
+full Polonius is future work. Two-phase borrows make `v.push(v.len())`
+work; drop check handles destructor liveness; Stacked Borrows and Tree
+Borrows define the aliasing rules for `unsafe`; Miri uses vector clocks
+to detect data races; RustBelt and a-mir-formality are the formal
+anchors. Polonius Alpha still has one known soundness issue (dead regions
+outlived by opaque types), and false rejects remain. "Rust-class" means
+matching the guarantees and the evidence culture, not pretending the
+checker is perfect.
+
+### Flint's model: strengthen, do not replace
+
+Flint stays leases + regions + runtime backstop, with deterministic free
+and no GC. The user-visible model remains leases; this program does not
+add a second user-visible ownership system. The internal checker can be
+NLL/Polonius-class without exposing Rust lifetimes. The runtime is the
+last line of defense for FFI, integer-laundered handles, dynamic frees,
+and `--unsafe`; it must be thread-safe and deterministic where it claims
+to be a backstop.
+
+### Performance model (what "as powerful as Rust" means)
+
+Rust's safety is compile-time and zero-cost: the checker proves facts, and
+codegen uses them. Flint must not buy safety with a global lock on every
+access.
+
+- **Static first.** Every check that can be proven at compile time is
+  removed from the hot path. AEGIS runtime checks remain only at the
+  FFI/laundered/`unsafe` boundary and where the static analysis cannot
+  see.
+- **Runtime fast path.** Checked lease access should be one lookup and
+  one atomic/lock, not a process-wide mutex; measure per-slot locks,
+  seqlocks, or sharded tables. `_unchecked` is allowed only after a
+  documented proof and stays `unsafe`.
+- **Budgets.** Safe build ≤1.2× `--unsafe`; hot lease path ≤5% over the
+  unchecked path; borrowck + AEGIS ≤10–15% of compile time on the
+  corpus; no false-reject growth. These are gates, not aspirations.
+- **Measure on real code.** Use Prism (PRISM-1/7) and PERF-6/7/8/20
+  workloads, not only microbenchmarks. Record compiler version, flags,
+  target, input hashes, distributions, and peak memory.
+
+### Guarantee matrix
+
+| guarantee | Rust safe | Flint today | target | row |
+|---|---|---|---|---|
+| no use-after-free | yes | AEGIS only, with flow holes | compile-time reject or deterministic trap | SAFE-25/26/27 |
+| no double-free | yes | AEGIS only, with flow holes | compile-time reject or trap | SAFE-25/27 |
+| no use-after-move | yes | partial, loop hole | compile-time reject | SAFE-21/25 |
+| no dangling reference | yes | no lifetime model | region/loan inference | SAFE-20/23 |
+| no data race | yes | no | compile-time reject in safe code | SAFE-24 |
+| initialization/drop | yes | partial | dataflow + drop elaboration | SAFE-21 |
+| aliasing XOR mutability | yes | no | `&`/`&mut` + projections | SAFE-22 |
+| bounds/overflow | yes (panic) | yes (checked) | keep; optimize without weakening | PERF-1 |
+| FFI/unsafe boundary | explicit | `--unsafe` opt-out, partial | explicit contract + tests | SAFE-26/32 |
+| leak freedom | safe code yes | escaped closures leak | bounded/freed | SAFE-3 |
+| diagnostics | strong | basic | Rust-quality spans/suggestions | SAFE-30 |
+| performance | zero-cost static | safe ~3x C, global lease lock | safe ≤1.2x `--unsafe`; hot path ≤5% | SAFE-27/30 |
+
+### Edge-case register
+
+**Borrow/move/drop.** Each item gets a compile-pass or compile-fail case
+in SAFE-28.
+
+1. Loop move revival (F1): a value moved in a loop is treated as live
+   after the loop.
+2. Conditional borrow/move: one arm moves, the other does not; the join
+   must be a maybe-moved state, not "live" or "moved".
+3. Match arms: each arm has its own effects; the join is a merge.
+4. `return`/`break`/`continue`: unreachable paths must not pollute the
+   join; reachable paths must.
+5. Partial move: `s.f` moved, `s.g` still usable; moving all of `s`
+   after a partial move is an error.
+6. Index/slice move and borrow: `a[i]` and `a[i..j]` are places, not
+   opaque values.
+7. Reborrow: `&mut *r` creates a shorter loan; the parent is frozen for
+   the child's lifetime.
+8. Two-phase borrow: `v.push(v.len())` reserves the receiver, evaluates
+   arguments as shared, then activates the mutable borrow.
+9. NLL problem case #3: conditional return of a borrow from
+   `map.get_mut` vs `map.insert`; Polonius Alpha accepts it.
+10. Closures: capture by reference, by move, escaping closures, and
+    destructor/free behavior.
+11. Drop order, drop flags, panic/unwind, and `return` from a block.
+12. `&T` and `&mut T` through a call: the callee must not retain an
+    alias beyond the loan.
+13. Interior mutability and raw pointers: a `Cell`-like escape hatch
+    must be explicit, and raw pointers are `unsafe`.
+14. Generics, trait objects, and FFI: effects and capabilities must be
+    inferred or declared, not silently `Any`.
+15. Globals/statics: shared mutable state is not a local; it needs
+    synchronization and a `Sync`-like check.
+16. Self-referential structs: rejected or handled by a documented
+    pinned/arena pattern.
+17. Conditional initialization: a variable initialized in one arm is
+    maybe-uninitialized at the join.
+18. Reassignment after move: reinitializes the place; the old value is
+    gone.
+19. Borrow in a condition: the loan may end before the body if NLL
+    proves it dead.
+20. Cross-function effects: a helper that frees/moves/borrows its
+    argument must be visible to the caller.
+
+**AEGIS static.**
+
+1. One-arm free/move at a branch join (F2).
+2. Both arms retire differently (freed vs moved): both are dead, but
+   the diagnostic and the state must be a merge.
+3. Loop fixpoint: free on iteration 2, move before use, break/continue.
+4. `return`/`break`/`continue` effects.
+5. Alias chains, alias reassignment, and alias of an alias.
+6. Alias of a freed/moved lease.
+7. Double `unborrow`, unborrow of a never-borrowed lease (F7).
+8. Borrow then free/move through an alias.
+9. Lease stored in a struct field, array element, map value, or slice.
+10. Lease parameter and lease return.
+11. Helper function frees/moves/borrows a lease.
+12. Integer laundering, FFI round-trip, dynamic free.
+13. `flint_aegis_check` followed by a use (F11).
+14. Reassignment to a fresh lease clears the old state.
+15. Conditional borrow: one arm borrows, the other does not.
+16. Nested borrows and unborrow order.
+17. `_move` result aliasing the old lease.
+18. Slot/generation wrap (F10).
+19. Cross-thread free/use and borrow.
+20. Quarantine eviction/escape (F14).
+
+**Runtime and data races.**
+
+1. Two threads write the same lease: checked ops are serialized by the
+   mutex, but the logical race remains; unchecked ops are UB.
+2. Read while another thread frees: checked ops are safe; unchecked
+   ops are not.
+3. Borrow on one thread, free on another: the runtime blocks checked
+   free while the count is positive; the static checker must too.
+4. Double unborrow across threads: can consume another borrow's count.
+5. Global variable shared through `thread_spawn`: no check today (F12).
+6. Channel send/recv: type, ownership, close, and happens-before.
+7. Parallel worker/reduction captures: the removed `parallel for` was a
+   cross-thread UAF; the replacement must be capture-checked.
+8. FFI callbacks and global state: no check today.
+9. `check` then use: non-atomic weak query.
+10. Quarantine free/check from multiple threads (F5).
+11. Lazy `g_qon` initialization race.
+12. Slot-table `realloc` vs unchecked guard (F6).
+13. Publication: a thread that sees a handle must also see its
+    initialization (release/acquire or join).
+14. Torn reads: i64 is atomic on 64-bit, not on 32-bit; checked ops
+    under the mutex are fine, unchecked are not.
+15. Join/free ordering: a joined thread's writes must be visible; a
+    freed lease must not be used by a detached/unjoined thread.
+16. Thread pool ID reuse and the `flint_thread_pool`/`flint_thread_count`
+    race.
+17. `flint_thread_create` failure and pool exhaustion.
+18. Detached threads: the API has no detach; a leaked thread is a leak.
+19. Signal handlers/async: out of scope unless documented.
+20. Process fork: the lease table and mutex are not fork-safe; document
+    or handle.
+
+### Architecture
+
+```
+source
+  -> AST
+  -> typed HIR
+  -> MIR: CFG + places (x, x.f, x[i], *r) + temporaries + drop flags
+  -> move/init/drop dataflow
+  -> NLL/Polonius loan liveness
+  -> aliasing/exclusivity (shared XOR mutable)
+  -> interprocedural effect summaries
+  -> capabilities (Send/Sync) + data-race checker
+  -> AEGIS lease checker (flow-sensitive fixpoint)
+  -> diagnostics (spans, codes, suggestions)
+  -> codegen
+```
+
+- **MIR and places.** Borrowck and AEGIS must talk about places, not
+  variable names. A place is a local plus a projection list
+  (`field`, `index`, `deref`, `slice`). This is the single change that
+  makes partial moves, field borrows, and lease-in-struct tractable.
+- **Loans and liveness.** A loan is created at a borrow, killed at its
+  last use, and flows through the CFG. NLL/Polonius computes live loans
+  per program point; a move/write/free invalidates a live loan. Start
+  with NLL and the Polonius Alpha rules; do not attempt full Polonius
+  in the first iteration.
+- **Move/init/drop.** Dataflow facts `maybe_initialized`,
+  `maybe_moved`, and `drop_live`; drop elaboration inserts flags; the
+  checker proves no use of a maybe-uninitialized/maybe-moved place and
+  exactly one drop per path.
+- **Aliasing.** `&mut` is unique for its loan; `&` is shared; a
+  reborrow creates a child loan; disjoint field projections may be
+  borrowed separately. Interior mutability and raw pointers are
+  explicit `unsafe` boundaries. Adopt Stacked/Tree Borrows as the
+  dynamic model for unsafe code, not as a source-level rule.
+- **Effects.** A function summary records reads, writes, borrows,
+  moves, frees, escapes, thread transfers, and unknown/FFI effects.
+  Summaries are inferred for Flint bodies and declared for externs;
+  recursion uses a fixpoint. A call with an unknown effect is treated
+  conservatively.
+- **Capabilities.** `Send`/`Sync`-like markers on types and leases;
+  `thread_spawn`, channel, parallel, and FFI-callback boundaries check
+  them. `Rc`-like handles are non-`Send`; `Mutex`/atomics/channels are
+  the safe sharing tools. The check is about ownership transfer and
+  sharing, not about "this function looks threaded".
+- **AEGIS.** The state lattice is `Live`, `MaybeDead(Freed|Moved)`,
+  `Dead(Freed|Moved)`, plus a borrow balance. Errors use a must
+  analysis (definitely dead/borrowed on all paths); joins use a may
+  analysis (dead on any path becomes `MaybeDead`). Loops use a
+  fixpoint, not two walks. Return/break/continue transfer state to the
+  target. Aliases and places share one owner. `unborrow` is checked
+  against the borrow that created it; a mismatch is an error.
+- **Runtime protocol.** Per-lease state with an atomic borrow count and
+  a generation; checked access is linearizable (lookup + access under
+  the same lock, or a per-slot lock/seqlock); `free`/`move` require the
+  borrow count to be zero; `unborrow` must identify the borrow (a token
+  or a count owned by the alias), not just decrement a shared counter.
+  Use 64-bit generations. Replace the probabilistic quarantine with a
+  deterministic redzone/canary or allocator integration where it is
+  claimed as a backstop. The unchecked path is `unsafe`-only and
+  documented as requiring external proof.
+- **Diagnostics.** Rust-quality errors: primary span, secondary spans
+  for the loan/free/move, a suggestion, a stable error code, and
+  `--explain`. The LSP must serve the same diagnostics (TOOL-1).
+
+### Testing and evidence
+
+1. **Rust-parity corpus.** Compile-pass and compile-fail programs in
+   categories: NLL, two-phase, reborrow, moves, partial moves, drops,
+   aliasing, closures, generics, FFI, Send/Sync, data races, AEGIS.
+   `rustc` is the oracle. A false accept is P0; a false reject is P1 and
+   must be triaged. The corpus is versioned and checked in.
+2. **Compile-fail tests.** `tests/test_borrowck.sh` and an extended
+   `tests/test_aegis.sh` assert the error code, the span, and the
+   suggestion, not just "some error".
+3. **Dynamic oracle.** A Miri-like interpreter for Flint MIR with a
+   vector-clock data-race detector and a Stacked/Tree Borrows-style
+   aliasing model; ASan/UBSan/TSan on generated C/LLVM; a loom-style
+   model for the lease protocol; stress tests for free/borrow/move
+   races.
+4. **Fuzzing.** Grammar-based program generation, differential
+   accept/reject against rustc, mutation of the corpus, crash
+   minimization, and a checked-in corpus.
+5. **Formal model.** A small-step core calculus for borrow/move/lease;
+   progress, preservation, and data-race freedom for the safe fragment;
+   a TLA+/Alloy model of the AEGIS protocol; conformance tests between
+   model and implementation. a-mir-formality is the reference for the
+   style, not a dependency.
+6. **Performance.** Compile-time budget for borrowck/AEGIS; runtime
+   overhead budget; safe ≤1.2× `--unsafe`; hot lease path ≤5%; no
+   global lock on the read path if measurements justify a per-slot
+   design. Measure before optimizing.
+7. **Security.** Threat model, red team, external audit, advisory/CVE
+   process, and a claims register. A clean fuzz run is evidence, not a
+   proof (SAFE-17).
+
+### Phases
+
+| phase | rows | outcome |
+|---|---|---|
+| BC0 — audit | SAFE-18 | guarantee matrix, reproducer corpus, severity register |
+| BC1 — MIR | SAFE-19 | places, projections, CFG, drop flags |
+| BC2 — loans | SAFE-20 | NLL/Polonius Alpha-class liveness, no false rejects |
+| BC3 — moves/drops | SAFE-21 | init/drop dataflow, partial moves, drop order |
+| BC4 — aliasing | SAFE-22 | `&`/`&mut`, reborrows, two-phase, disjoint fields |
+| BC5 — effects | SAFE-23 | interprocedural summaries, cross-function checks |
+| BC6 — races | SAFE-24 | Send/Sync, data-race checker, thread boundaries |
+| BC7 — AEGIS flow | SAFE-25 | branch/loop/return/alias/projection soundness |
+| BC8 — AEGIS coverage | SAFE-26, SAFE-27 | str/map/chan/FFI, runtime protocol, deterministic backstop |
+| BC9 — evidence | SAFE-28, SAFE-29 | Rust-parity corpus, fuzzing, dynamic oracle |
+| BC10 — UX/perf | SAFE-30 | diagnostics, budgets, LSP parity |
+| BC11 — assurance | SAFE-31, SAFE-32 | formal model, external audit, release gate |
+
+### Definition of done (world-class)
+
+1. The Rust-parity corpus has zero unsound accepts; every false reject
+   is fixed or documented with a reason.
+2. A data race in safe code is a compile error; all sharing/transfer
+   APIs are checked.
+3. No known use-after-free, double-free, use-after-move,
+   free-while-borrowed, or unbalanced-borrow hole remains in safe code.
+4. Move/init/drop/aliasing behavior matches rustc on the corpus.
+5. The runtime backstop catches FFI/laundered/`unsafe` cases
+   deterministically; ASan/UBSan/TSan and the concurrency stress are
+   clean.
+6. The AEGIS protocol is model-checked; the formal core model has
+   progress/preservation and data-race-freedom proofs for the safe
+   fragment.
+7. Performance budgets are met: safe ≤1.2× `--unsafe`; hot lease path
+   ≤5%; compile-time overhead recorded.
+8. Diagnostics are Rust-quality and the LSP matches the CLI.
+9. README/docs state the exact guarantees and limits; the "does not
+   prevent data races" sentence is replaced only by evidence.
+10. External review/red team completed; advisory/CVE process exercised;
+    the release gate blocks a seeded unsoundness.
+
+### First week (SAFE-18)
+
+1. Write `docs/SAFETY-GUARANTEES.md` with the matrix above and a
+   per-row "guaranteed / not guaranteed / unsafe boundary" statement.
+2. Add `tests/test_borrowck_audit.sh` with a reproducer for F1–F15 and
+   a `known_fail` manifest, so CI reports the gap without turning red
+   before the fixes land.
+3. Inventory every `flint_aegis_*` call site and every `thread_spawn`
+   site in the repo and examples; classify each as checked, unchecked,
+   or FFI.
+4. Write the MIR/place design note for SAFE-19 (fields, indices,
+   slices, temporaries, drop flags) and the AEGIS state lattice for
+   SAFE-25.
+5. Measure the current compile-time cost of `BorrowChecker` and
+   `AegisChecker`, and the runtime cost of checked vs unchecked lease
+   access; record the baseline.
+6. Add the first 20 corpus cases (10 accept, 10 reject) and make the
+   harness print a category report.
+
+### Implementation update (2026-10-31) — soundness fixes landed
+
+The audit above is the 2026-10-30 starting point. This update records what
+has actually landed since; do not read the old "what exists today" table as
+the current state.
+
+**Static checker (F1, F2, F3, F7, F8, F9, F11).**
+
+- `BorrowChecker`'s loop `reviveMoved()` is gone. A move in one pass is
+  visible in the next, so use-after-move on the next iteration is rejected.
+  A binding re-initialised before use each pass clears its own flag.
+- `BorrowChecker` snapshots and merges move state at `if`, `while`, and
+  `match` joins: a symbol is moved after the join if either arm moved it.
+  This closes the one-arm move false negative.
+- `&T` and `&mut T` are distinct: `RefExprAST::isMutable`, `mutBorrowCount`
+  and `mutBorrowRecords` track exclusive loans. `&mut` requires a mutable
+  binding and cannot coexist with another loan on the same place or the
+  whole base; the owner cannot be used directly while the loan is live.
+  `&mut *r` is a reborrow through a mutable reference; `&*r` is a shared
+  reborrow. Struct-field and constant-index loans are tracked by place
+  (`&mut s.x`/`&mut s.y`, `&mut a[0]`/`&mut a[1]` coexist); a dynamic index
+  loans the whole container and conflicts with every projection.
+  `E0310` reports use while mutably borrowed.
+- `AegisChecker` has `Live`, `MaybeDead`, `Freed`, `Moved`; branch joins
+  merge per-name effects (`MaybeDead` for one dead arm, `Freed` for both).
+  Move/borrow/free/use resolve aliases to the owning lease.
+- Flow is path-aware enough to avoid false rejects after a returning arm:
+  `return`, `break`, and `continue` stop the current block; an `if` arm
+  that returns does not poison the fallthrough join. Loops use a bounded
+  (8-pass) fixpoint over outer lease states and enclosing branch effects,
+  so a move/free in iteration N is visible in N+1, including inside an
+  `if` arm. The loop exit joins the zero-iteration path with the post-body
+  path, so a producer re-initialisation inside a loop cannot hide a
+  pre-loop free when the loop does not run.
+- The QBE backend runs `AegisChecker` before emission, so `--backend qbe`
+  cannot silently disable the lease checks.
+- Aegis is interprocedural: `buildAegisSummaries` computes per-function
+  `freed`/`moved`/`borrowed`/`unborrowed` parameter effects and
+  `returnsLease`, iterating to a fixpoint. Helpers that retire, move,
+  borrow, or unborrow a lease parameter now affect the caller; a helper
+  returning `flint_aegis_alloc`/`_move` is treated as a producer.
+- Lease projections: `s.lease` and `arr[0]` are tracked through struct and
+  array literals. A dynamic projection of a lease container is rejected
+  rather than silently ignored. `flint_aegis_check` followed by an
+  `_unchecked` access is rejected as `aegis_toctou`; the checked accessors
+  re-check liveness/bounds atomically, so `check` + `read_i64` remains
+  valid.
+- `ThreadSafetyChecker` indexes functions and mutable globals and rejects
+  `flint_thread_spawn`, `flint_thread_create(&f)`, and
+  `flint_parallel_for(..., &f)` when the target reaches a mutable global,
+  directly or through user-function calls (`E0311`). Immutable globals and
+  local-only workers are accepted.
+- `flint_thread_spawn` validates a one-`i64` target (`E0082` arity,
+  `E0081` parameter type) and a copied `i64` argument (`E0312`).
+
+**Runtime (F5, F6, F10, F11, F13, F14, plus edge cases).**
+
+- Quarantine is mutex-protected. The ring append uses
+  `(head + count) % cap`; growth copies logical order, resets the head, and
+  the qset rehash walks the set itself (not just the ring), so strict-mode
+  entries and ring entries both survive growth. The qset now has its own
+  live count instead of assuming it equals the ring count.
+- Quarantine OOM frees the block; double free panics; `size == 0` checks
+  the quarantine set before freeing. `FLINT_AEGIS_QUARANTINE_STRICT=1`
+  retains every freed block for the process lifetime, making UAF detection
+  deterministic (unbounded memory, debug/test only). The default remains
+  bounded and therefore probabilistic after eviction.
+- Lease generation is 42 bits (slot high 21, generation low 42) with a
+  64-bit xorshift start. `unborrow` panics on dead/underflow; `borrow`
+  panics on overflow.
+- The lease table uses a `pthread_rwlock`: checked reads under read lock,
+  mutations under write lock, and `_unchecked` guard+access under the same
+  lock. Table growth allocates both arrays, copies, then commits.
+- `flint_thread_create/join` are mutex-protected; double join returns -1;
+  `parallel_for` joins only started threads.
+- `flint_thread_spawn` passes the i64 argument directly (no `i8*` ABI
+  mismatch).
+- `flint_str_free`, `flint_map_free`, and `flint_chan_free` check liveness
+  before poisoned metadata.
+
+**Tests and evidence.**
+
+- `tests/test_aegis.sh`: 63/63, including one-arm free/move, alias free,
+  double free, unborrow mismatch, quarantine traps, helper free/move/
+  borrow/unborrow, transitive helpers, returning producers, struct-field
+  and constant-index projections, dynamic-index rejection, TOCTOU, and a
+  4-thread quarantine stress.
+- `tests/test_borrowck.sh`: 37/37, covering loop move revival,
+  use-after-move, move-while-borrowed, borrow-after-move, copy types,
+  mutable assignment, reinit-after-move, branch joins, `&mut`, shared
+  reads while shared-borrowed, reborrows, disjoint-field loans, and
+  disjoint constant-index loans (dynamic indices use the whole container).
+- `tests/test_thread_spawn.sh`: 4/4 (valid i64 target, `E0082`, `E0081`,
+  unknown target).
+- `tests/test_data_races.sh`: 9/9 (mutable-global direct/transitive,
+  `thread_create`, `parallel_for`, heap argument, local/immutable accepts).
+- `tests/test_aegis_runtime.sh` + `tests/aegis_runtime_test.c`: 11/11,
+  including 200k-block ring invariants, double-free/unborrow panics,
+  `flint_free`-after-quarantine, lease lifecycle, 8-thread quarantine,
+  concurrent unchecked reads during table growth, strict quarantine
+  after the bounded budget, and a 50k-operation deterministic lifecycle
+  fuzz oracle (SAFE-29). The harness was also clean under ASan+UBSan.
+- `tests/test_security_audit.sh` is the single entry point for the
+  security corpus; it runs borrowck, AEGIS, AEGIS runtime, the bounded
+  protocol model, thread-spawn, data-races, and diagnostic-codes.
+- `tests/aegis_protocol_model.py` exhaustively checks 118 reachable states
+  and 4000 transitions of the slot/generation/free/borrow protocol.
+- `tests/test_release_gate.sh` blocks seeded UAF, double-free, move, and
+  data-race programs and accepts a valid lease program; it is a fast gate.
+- `tests/test_diagnostic_codes.sh`: 16/16; `tests/test_errors_cpp.sh`:
+  159/159 patterns in sync. New codes: `E0310` (use while mutably
+  borrowed), `E0311` (thread target mutable global), `E0312`
+  (`thread_spawn` argument type), `E0313` (mutable borrow of a function),
+  `E0314`/`E0315` (immutable/borrowed field base), `E0316`/`E0317`/
+  `E0318` (field-address errors), `E0319` (address of a non-array element).
+- Fast gate at that time: 26 passed, 9 failed; all nine were environment
+  artifacts (missing `flint_std.o`, self-host binaries, `stage3/*.ll`).
+  The 2026-11-02 pass fixed the harnesses and the self-host move errors:
+  45 gates (36 fast + 9 slow), fast 36/36, slow gates green individually.
+- Measured on this device (20M checked reads): checked 0.95 s,
+  `--unsafe` unchecked 0.75 s (~21% faster). `strrev` quarantine on
+  0.12 s vs off 0.088 s (~1.36x).
+
+**Still open (do not overclaim).**
+
+- F4/F12: the thread checker covers mutable globals and named targets.
+  The thread ABI is a function pointer plus one copied `i64`, so there is
+  no closure-capture path; channels pass only `i64`. FFI callbacks and
+  hand-built native threads remain outside the checker. A worker that only
+  reads an immutable global is accepted by design.
+- F3: struct-field and constant-index loans are tracked by place, so
+  `&mut p.x`/`&mut p.y` and `&mut a[0]`/`&mut a[1]` coexist; a whole-base
+  loan still conflicts with every projection, and a dynamic index loans the
+  whole container. Dynamic projections of AEGIS lease containers are
+  rejected. This is still a lexical borrow checker, not NLL/Polonius.
+- F8/F9: Aegis summaries are path-insensitive (union of effects). Loops
+  now iterate a bounded (8-pass) fixpoint over the outer lease states and
+  the enclosing branch-effect maps, so a loop inside an `if` carries a
+  free into the next iteration;
+  nested `if` arms save/restore enclosing effects and update the enclosing
+  arm instead of the committed state, so a free before an inner branch is
+  visible in both inner arms and at the outer join. This is still not a
+  CFG-level dataflow fixed point, and return/break/continue handling
+  remains conservative, not a full NLL/Polonius model.
+- F11: `flint_aegis_check` is still a weak snapshot query. The compiler
+  rejects check-then-unchecked-use, and the checked accessors are atomic;
+  arbitrary user code that treats `check` as a lock is still a misuse.
+- F14: the default quarantine remains bounded and therefore probabilistic
+  after eviction; strict mode is deterministic but retains unbounded
+  memory and is intended for tests/debugging.
+- Runtime contention: the global rwlock is correct but still a performance
+  ceiling; per-slot locks/seqlocks or a sharded table remain the next
+  performance step.
+- SAFE-31 contract: `docs/SAFETY-GUARANTEES.md` states the per-guarantee
+  matrix, unsafe boundary, and residual risks. `tests/aegis_protocol_model.py`
+  is a bounded exhaustive model of the slot/generation/free/borrow protocol
+  (118 states, 4000 transitions), not a machine-checked proof. SAFE-32 has
+  no external audit yet; `tests/test_release_gate.sh` blocks seeded UAF,
+  double-free, move, and data-race programs and is part of the fast gate.
+  The evidence here is tests, invariants, and the static/runtime checks.
+
+### References (checked 2026-10-30)
+
+- Servo project overview — https://servo.org/about/
+- Servo history and WPT pass rates (Igalia, 2025) —
+  https://blogs.igalia.com/mrego/servo-a-new-web-engine-written-in-rust/
+- "Experience Report: Developing the Servo Web Browser Engine using
+  Rust" (2015) — https://arxiv.org/html/1505.07383v1
+- Servo design and testing wikis —
+  https://github.com/servo/servo/wiki/Design and
+  https://github.com/servo/servo/wiki/Testing
+- "Web engine CI on a shoestring budget" (2025) —
+  https://www.azabani.com/2025/12/18/shoestring-web-engine-ci.html
+- Web Platform Tests — https://github.com/web-platform-tests/wpt/ and
+  https://web-platform-tests.org/test-suite-design.html
+- html5lib-tests — https://github.com/html5lib/html5lib-tests/
+- W3C CSS test suites — https://www.w3.org/Style/CSS/Test/Overview.en.html
+- Rust Crater — https://rustc-dev-guide.rust-lang.org/tests/crater.html
+  and https://github.com/rust-lang/crater
+- rustc-perf — https://perf.rust-lang.org/ and
+  https://github.com/rust-lang/rustc-perf
+- Zig self-hosted compiler — https://kristoff.it/blog/zig-self-hosted-now-what/
+- Go, Docker, Kubernetes — https://cacm.acm.org/research/the-go-programming-language-and-environment/
+- Compiler bootstrapping — https://www.languagelineage.org/guides/what-is-compiler-bootstrapping
+- Terminal browser reference: yata — https://github.com/kashgohil/yata
+- Terminal browser reference: Chawan —
+  https://git.tilde.institute/ahoang/chawan/tree/readme.md
+- w3m history — https://damnsmallbsd.org/docs/sharedocs/w3m/STORY.html
+- Rust rendering engine reference: fastrender —
+  https://github.com/wilsonzlin/fastrender
+- Zig TUI compositor reference: xtc — https://github.com/lessrest/xtc
+
+\## 2026-11-01 — Documentation Refresh and Roadmap Audit
+
+**Scope.** Audit of `README.md` and `memory.md` only. No source, runtime,
+tests, scripts, config, `STATE.md`, or other docs were modified. Historical
+records, task IDs, dependencies, and roadmap order are preserved.
+
+**Benchmark refresh.** The README performance table was replaced with
+2026-11-01 AOT medians (3 runs each, Termux AArch64): sum_array Flint 12.3 ms
+vs C 9.2 ms; pi 717 ms vs C 727 ms; primes 462 ms vs C 195 ms; fib(45) 7,766
+ms vs C 8,549 ms; strrev 4.4 ms vs C 6.0 ms; matmul unchanged from 2026-10-26.
+`--unsafe` was not re-measured this session. Flint `bytes` primes remains
+185.8 ms vs C 195.5 ms (`benchmarks/controls/`).
+
+**README.** Added a short "Why Flint exists" section comparing Flint against
+C/C++, Rust, and Go. Updated the benchmarks prose caveats accordingly.
+
+**Roadmap audit.** Total tracked roadmap rows (excluding PRISM parallel
+track): 127. PRISM-1…PRISM-10 are a parallel track, not queue positions.
+
+Status counts by category (PARTIAL and IN PROGRESS are not counted as completed):
+
+| Category | Total | DONE | PARTIAL | IN PROGRESS | READY | BLOCKED | NEEDS DECISION | Strict DONE% | Eligible DONE% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| PERF | 20 | 0 | 6 | 0 | 13 | 3 | 2 | 0.00% | 0.00% |
+| SAFE | 32 | 1 | 19 | 0 | 11 | 1 | 1 | 3.13% | 3.23% |
+| LANG | 16 | 1 | 1 | 0 | 11 | 3 | 0 | 6.25% | 8.33% |
+| PORT | 7 | 0 | 1 | 0 | 1 | 5 | 0 | 0.00% | 0.00% |
+| TOOL | 19 | 1 | 6 | 0 | 10 | 1 | 1 | 5.26% | 5.88% |
+| ECO | 8 | 0 | 3 | 0 | 4 | 0 | 1 | 0.00% | 0.00% |
+| DOMAIN | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0.00% | 0.00% |
+| DOC | 10 | 2 | 4 | 0 | 3 | 1 | 0 | 20.00% | 25.00% |
+| LONG | 4 | 0 | 0 | 4 | 0 | 0 | 0 | 0.00% | n/a |
+| PRISM | 10 | 1 | 0 | 4 | 5 | 0 | 0 | 10.00% | 10.00% |
+| **Total** | **127** | **6** | **40** | **8** | **54** | **14** | **5** | **4.72%** | **5.56%** |
+
+Strict DONE% = DONE / Total × 100. Eligible DONE% = DONE / (Total − BLOCKED − NEEDS DECISION − INCONCLUSIVE) × 100. LONG rows are `ongoing` (IN PROGRESS).
+
+**Newly verified completed work.**
+
+- `tests/test_sanitizers.sh`: 10/10 → SAFE-10 (ASan/UBSan sweep of runtime
+  and generated IR) is DONE.
+- `tests/test_fuzz_corpus.sh` + CI PR fuzz replay + nightly 100-seed fuzz →
+  TOOL-8 (per-PR fuzz smoke) is DONE.
+- `tests/test_errors_cpp.sh`: 159/159 error-catalog sync → DOC-4 is DONE.
+- `docs/SAFETY-GUARANTEES.md` memory-safety contract → SAFE-12 PARTIAL
+  (page exists; adversarial test per guarantee not complete), SAFE-17 PARTIAL
+  (claims scoped; review checklist absent).
+- AEGIS branch/loop hardening + `tests/test_aegis.sh` 63/63, borrowck 37/37,
+  protocol model (118 states / 4000 transitions), release gate → SAFE-18,
+  SAFE-23, SAFE-24, SAFE-25, SAFE-27 remain PARTIAL (implementation exists;
+  gates require `--explain-aegis`, `--emit-effects`, 24h stress, external
+  audit that are not present).
+
+**Still open / honest limits.** Lexical borrow checker, not NLL/Polonius;
+no typed HIR/MIR; no Send/Sync markers on all types; no formal proof; no
+external audit; bounded quarantine default; global lease rwlock contention;
+F11 `flint_aegis_check` is a weak snapshot query; FFI callbacks/native
+threads outside the data-race checker; dynamic indices loan whole container;
+`flint_std.o` missing from clean builds blocks AOT array benchmarks until the
+Rust stdlib object is built.
+
+---
+
+## 2026-11-02 — Prism MVP engine
+
+**Status.** PRISM-1 is done. PRISM-2 (parse/text), PRISM-3 (style/layout/
+paint), PRISM-4 (navigate/persist), and PRISM-9 (friction ledger) are in
+progress with a bounded MVP. This is not a claim that those phases are done:
+there is no DOM arena, full HTML5 tree construction, CSS cascade, external
+conformance run, cookies, cache, form submission, image decoding, or
+SQLite persistence.
+
+**Implemented.** `prism/main.fl` now implements the CLI (`fetch`, `dump`,
+`text`, `render`, `links`, `title`, `search`, `forms`, `submit`, `browse`,
+`version`, `help`),
+local/`file://`/HTTP(S) loading, a streaming HTML tokenizer with entities,
+comments, doctype, raw `script`/`style`/`svg` skipping, `<base>`, a CSS subset
+(tag/class/id, inline style, named/hex/short-hex colors, background, bold,
+italic, underline, `display:none`, `visibility:hidden`, `white-space:pre`,
+specificity ordering, source-order tie-breaks, text-style inheritance,
+`text-align` left/center/right),
+terminal word wrap, headings/lists/blockquote/pre/simple tables/image
+alt/input placeholders, ANSI paint, link resolution, in-memory history, and
+interactive `browse`, form collection with GET/urlencoded POST submission,
+a single in-memory cookie header, and an in-memory GET cache. Version is
+`0.2.0-mvp`.
+
+**Evidence.** Clean `bash build.sh` completed (compiler, driver, runtime,
+`flint_net.o`, and `flint_std.o`). `./flintc prism/main.fl -o prism/prism
+--no-run --link "-Wl,--no-as-needed $(clang -print-file-name=libcurl.so)"`
+is clean. `bash
+prism/tests/run.sh ./prism/prism ./flintc` → 129 `ok:` lines
+(126 checks + 3 goldens), `prism-mvp: failures=0`. `bash prism/tests/golden.sh ./prism/prism` →
+`checked=3 failures=0` (`hello`, `page`, `edge`). `bash
+prism/bench/run.sh ./prism/prism` → 5 JSONL rows, 23–32 ms, 108 bytes.
+ASan with `detect_leaks=0` is clean on `text`, `render`, `links`, the
+inheritance/specificity fixtures, forms, cookies, cache, and a scripted
+`browse` session. Local HTTP fetch/render redirects, final-URL link
+resolution, redirect-loop rejection, and browse follow/back/forward/search/
+URL/mailto-refusal/EOF paths pass. Live HTTPS fetch and text rendering of
+`https://example.com/` passed (200, 577-byte body), including the plain-HTTP
+→ HTTPS redirect, after linking libcurl. No commits were made.
+
+**Not done / limits.** The offline gate does not depend on network access;
+HTTPS needs libcurl linked into the AOT binary. Redirects are followed up to
+five on both plain HTTP and HTTPS; cookies are one global in-memory header
+with no domain/path/expiry/Secure policy. `text-align` is applied per line.
+Forms are text/checkbox/radio with GET/urlencoded POST; no select/textarea,
+multipart, file upload, or submit-button routing. The cache is in-memory GET
+only, with no revalidation. The fixture server remains
+Python bootstrap glue, and no external html5lib/WPT/CSS suite has run;
+`prism/tests/conformance.json` records `not-run`/`local-only` statuses.
+
+**PRISM-PAIN ledger.** These are the workarounds that cost the most time
+while building the MVP. Reproducers live in `prism/main.fl` history and the
+local fixtures; the proposed fixes are language/tooling changes, not Prism
+features.
+
+| ID | category | pain | workaround | proposed fix | status |
+|---|---|---|---|---|---|
+| PRISM-PAIN-001 | language | Locals require `mut`; block scoping hides reused names and causes duplicate declarations | Declare reused locals at function top; prefix locals with `mut` | Infer immutability or emit a clearer block-scope diagnostic | open |
+| PRISM-PAIN-002 | parser | `else if` is not supported and can execute both branches | Rewrite all `else if` chains as `elif` | Support `else if` or reject it with a hard error | open |
+| PRISM-PAIN-003 | types | No `-> void`; a function's last expression drives return inference | Omit return type and append a bare `return` to void helpers | Explicit `-> void` or better inference diagnostics | open |
+| PRISM-PAIN-004 | semantics | `&&` is not safe as a short-circuit bounds guard around `flint_str_char_at` | Rewrite conditions as nested bounds checks | Guarantee short-circuit evaluation and add a bounds-safe accessor | open |
+| PRISM-PAIN-005 | ownership | String literals and heap strings share `str`; `free_str` on a literal crashes and `str` cannot return `0` | Return `""` plus a global failure flag; guard every free | Separate literal/heap ownership or make `free_str` a no-op on literals | open |
+| PRISM-PAIN-006 | I/O | `print` is buffered while `flint_print` writes through, so output order changes | Use `flint_print` for ordered stdout and render resets | Document or unify stream semantics | open |
+| PRISM-PAIN-007 | stdlib | No URL, HTML, or CSS standard library | Implement the subset inside Prism | Add reusable URL/HTML/CSS modules | open |
+
+---
+
+## 2026-11-01 — PRISM-1 P0 scaffold
+
+**Status.** PRISM-1 P0 is complete; the 2026-11-02 MVP section above
+supersedes this scaffold record. At the time, the P0 scaffold existed under
+`prism/`:
+`main.fl` implements `prism fetch <url>` and `prism dump <path>`;
+`tests/server.py` is the bootstrap fixture oracle; `tests/run.sh` is the
+offline smoke gate; `tests/golden.sh` is a byte-golden harness (render
+frames arrive in P2); `tests/conformance.json` is a manifest with no suite
+claimed as run; `bench/run.sh` emits JSONL and `bench/baseline.jsonl` holds
+a sample; `docs/ARCHITECTURE.md` records the P0 boundary.
+
+**Runtime fixes.** Plain HTTP in `runtime/flint_net.c` now parses the status
+line and sets `flint_http_status()`, matching the HTTPS/libcurl path. Before
+this, `prism fetch` saw status 0 for every plain-HTTP response. The HTTPS
+sink now uses the documented 8 MiB cap instead of 64 KiB, and the HTTPS POST
+path forwards its content type and body instead of issuing an empty GET.
+
+**Evidence.** `bash prism/tests/run.sh ./prism/prism ./flintc` → 21/21,
+failures=0; `bash prism/tests/golden.sh ./prism/prism` → 1/1.
+`bash prism/bench/run.sh ./prism/prism 5` → 5 JSONL rows
+(20–28 ms fetch against the local fixture, 107-byte body). `./flintc
+prism/main.fl -o prism/prism --no-run` builds. At the time, CI had a
+`Prism P0 smoke gate` step (now `Prism MVP gate`).
+
+**Not done / limits.** A clean `bash build.sh` was not re-run to completion
+this session (the local compiler was already present; a targeted
+`flint_net.o` rebuild was used). HTTPS to `example.com` failed from this
+device/network during the check, so only the offline HTTP path is verified.
+No URL parser, HTML/CSS/layout/paint, redirect policy, cookie/cache/history,
+or conformance pass rate exists yet. The Python fixture server is
+bootstrap-only; L4 replaces it with a Flint server. At the time, no
+`PRISM-PAIN-###` entries were filed.
+
+---
+
+---
+## 2026-12-13 — Flint-first program (FF): dogfood the language, raise maturity/stability/security
+
+**Purpose.** Everything new is written in Flint itself: missing language
+features land in `src/main.cpp` (compiler only), while kernels, wrappers,
+parsers, and security tooling are pure `.fl`. Using Flint on itself is how
+the language bugs get found (35+ fixed through the DataFrame work) and how
+the maturity/stability/security scores rise. Baseline comparison recorded
+2026-12-13 (C vs Flint, /10): speed 9/7, memory 9/6, safety 3/8, ease 5/8,
+dev loop 8/5, ecosystem 10/3, portability 9/5, concurrency 5/7,
+correctness tooling 4/8, maturity 10/4 — overall C 7.2, Flint 6.1.
+
+| ID | Item | Pri | Status | Depends | Done when |
+|---|---|---|---|---|---|
+| FF-1 | Stage3 lowering for the CSV range builtins (`flint_str_classify_range`, `flint_str_parse_i64_range`, `flint_str_parse_f64_range`) so `std/dataframe.fl`'s CSV path runs on the self-hosted pipeline (today: C++-only, see COMPATIBILITY D5 pin-limitation) | P0 | done 2026-12-13 | — | differential fixtures `t_csv_range` + `t_df_csv` green on the pipeline (22/22); also fixed en route: elif handling (bare-if sexp stays fixpoint-stable; stage3 e_if_stmt/e_block_single_expr recurse on bare-if elses and the decl prepass `e_pre_stmt` recurses too — the stage2 block-wrap experiment was reverted), ptr-family conversions + float-literal/neg/not/field infer in stage3, 44 missing runtime sigs, thread_spawn lowering, duplicate stdlib helpers/globals removed, `-> void` annotations |
+| FF-1b | (found by FF-1) stage3 `e_infer_init` had no `neg`/`not`/`field` typing and always returned i64 for float literals — all fixed in `stage3/emitter.fl` | P0 | done 2026-12-13 | FF-1 | covered by t_df_csv + differential |
+| FF-0 | Short builtin names: Flint-facing syntax drops the `flint_` prefix (`str_length`, `vec_push`, `str_parse_f64_range`, ...; `print` unchanged as the canonical special name). Alias canonicalization in `src/main.cpp` (parser/checker/codegen/emit-mode, user functions always win) and stage2 `p_alias` (printer inverse `pp_unalias`); runtime C symbols unchanged. 5,600+ call sites in `.fl` sources migrated. LSP completions + current-facing docs migrated to short names the same day; stage2 gained a PFNNAMES guard so user fns shadow aliases on the pipeline too | P0 | done 2026-12-14 | — | gates green: differential 22/22, fixpoint/parse rc=0, selfhost A+B+C, dataframe 13/13, lsp 6/6, docs-check 0 failures |
+| FF-2 | Stage3 element-width tracking for `[f64]`/`[str]`/`[bool]` annotated arrays (M7 parity; today loads are i64) | P1 | done 2026-12-13 | FF-1 | typecodes 12/13/14, typed literal emission at annotated decls, element-typed index/for-in, base-aware index infer; fixture `t_typed_arrays` green (differential 23/23) |
+| FF-3 | In-house security layer: port the Aegis protocol model + audit checks from Python/C (`tests/aegis_protocol_model.py`, `tests/test_aegis_runtime.c`) to a pure-Flint `tools/security_audit.fl` — the audit runs in the language it audits | P0 | done 2026-12-13 | — | `tools/security_audit.fl` reproduces the Python oracle exactly (118 states, 4000 transitions) under flintc JIT, AOT, and the self-hosted pipeline; wired into `tests/test_security_audit.sh` as aegis-model-flint. 2026-12-15: the static checker itself ported to pure Flint (`tools/aegis_check.fl`, method-for-method over stage2 sexp: branch frames, loop fixpoint, aggregate projections, interprocedural summaries); differential gate `tests/test_aegis_flint.sh` extracts the live `test_aegis.sh` corpus (53 cases) and requires verdict + message parity with flintc — 53/53, wired into the security umbrella as aegis-flint. Battle-tested on real code: accepts stage2/parser.fl (122 fns), stage3/emitter.fl (211), std/dataframe.fl (494) in <1s each; hardening found en route: EOF-desync spins in sexp loops (now guarded + step budget + EOF-hit warning), snapshot-copy string leaks (sym_copy shares owned strings), `map_keys` newline-joined-string API, str_free on string literals segfaults (guarded sfree) |
+| FF-4 | Parsers in Flint: TOML/YAML (and JSON refresh) reimplemented in pure Flint, replacing the C parsers whose deep-nesting crashes started the hardening work; memory-safe by construction | P1 | done (TOML+YAML) 2026-12-13 | FF-3 | `std/toml.fl` + `std/yaml.fl` pure-Flint parsers with parity gates (`test_toml_flint.sh`, `test_yaml_flint.sh` vs C oracles incl. malformed-doc panics); both also verified pipeline-compiled with identical output. Speed round (same day): hash side-index in flint_value_obj_set (O(n^2) insert scan -> O(1); C TOML parse 49x faster too) + bulk-scan/copy cuts in both Flint parsers; differential fuzz vs C oracles 360/360 agree (`tests/test_parser_fuzz.sh`). Flint still trails C (TOML ~2x, YAML ~5x on 150KB docs) on per-op overhead. JSON standalone module queued in FF-6 (DataFrame's Flint JSON parser already exists in std/dataframe.fl); C parsers remain as fallback pending retirement. 2026-12-15: hot paths use `byte_is_*` predicates + proven-guard `s[i]!` (YAML −12%, TOML −3% same-window A/B); pipeline TOML restored by adding stage3 bytes lowering (typecode 9 `{ptr,i64}`, inline get/set/len, alloc/free/data as real struct-ABI calls) — pipeline fixture all-passed incl. loud bad-doc panics |
+| FF-5 | Stage2 lambda-as-a-value completion (last partial D5 row; emitter shapes exist, parser lags) | P2 | queued | — | lambda differential fixture green on the pipeline |
+| FF-6 | Small language/state items: compound index-assign (`a[i] += 1`, currently a clean error), stage-2 CSV materialize inlining (last CSV perf item), `tools/perf_audit.fl` regression baselines | P2 | queued | FF-3 | each item lands with gate + audit delta recorded |
+| FF-7 | Byte predicates (`byte_is_digit/alpha/alnum/space/upper/lower/hex`) + unchecked index `s[i]!`: inline icmp-range lowering in C++ (AST + emit-mode + QBE) and stage3 (`e_byte_pred`), `(index-u ...)` in stage2 with printer/infer support; default indexing stays checked | P1 | done 2026-12-15 | FF-1 | differential `t_bytepred` + both-reject `t_bytepred_bad` green (25/25); fixed silent-accept bugs (non-integer arg / unknown predicate suffix now E0061 on both C++ paths); QBE SSA verified inline (no qbe binary on device to link) |
+
+Session evidence so far (2026-12-13): bitwise operators `& | ^ << >> ~`
+and compound forms `&= |= ^= <<= >>=` added C++-first in `src/main.cpp`,
+mirrored in stage1/stage2/stage3, gated by `tests/test_bitwise.sh` and
+differential `t_bitwise`; DataFrame null bitmaps bit-packed in pure Flint
+(frame RAM 1.60 MB -> 0.81 MB at 20k rows); module-cache sidecar-clobber
+bug found via the profiler and fixed in `src/main.cpp`; Mac LLVM 20+
+compatibility commits integrated with forward guards (>=21 Triple API,
+>=20 StringRef, legacy), verified building on LLVM 21.1.8 here and ready
+for 23 (StringRef overloads removed there; our `>=21` branches are the
+23 forms).

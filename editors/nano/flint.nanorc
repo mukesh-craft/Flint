@@ -1,0 +1,32 @@
+## Flint syntax highlighting for GNU nano (Termux).
+## Installed as $PREFIX/share/nano/flint.nanorc; nano includes that directory
+## by default. No plugin, package, or external library is needed.
+
+syntax "Flint" "\.fl$"
+comment "#"
+
+# Comments (last so strings/numbers win where they overlap).
+color lightblack "#.*"
+color lightblack "//.*"
+color lightblack start="/\*" end="\*/"
+
+# Strings, including escaped characters.
+color brightgreen ""([^"]|\\.)*""
+
+# Numbers: decimal, float, scientific, hex, binary.
+color brightcyan "\<(0[xX][0-9a-fA-F_]+|0[bB][01_]+|[0-9][0-9_]*(\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?)\>"
+
+# Keywords, then types so the type words win.
+color magenta "\<(and|break|continue|def|elif|else|enum|extern|fn|for|if|import|in|let|match|mut|not|or|parallel|python|return|struct|try|var|while)\>"
+color yellow "\<(bool|f64|i64|ptr|str)\>"
+color yellow "\<(true|false|self|this)\>"
+
+# Calls first, then builtins so builtin names win on a call.
+color brightyellow "\<[A-Za-z_][A-Za-z0-9_]*[[:blank:]]*\("
+color blue "\<flint_[A-Za-z0-9_]*\>"
+color blue "\<(ag_|adam_)[A-Za-z0-9_]*\>"
+color yellow "\<[A-Z][A-Za-z0-9_]*\>"
+
+# Operators and punctuation.
+color brightwhite "(:[=]|[|]>|->|\.\.|<<=|>>=|==|!=|<=|>=|&&|[|][|]|&=|[|][=]|[\^]=|<<|>>|[-+*/%!<>=&|?~^])"
+color lightblack "[][{}():,;.]"

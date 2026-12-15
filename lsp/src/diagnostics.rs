@@ -82,14 +82,18 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<Diag> {
     for raw in stderr.lines() {
         let line = raw.trim();
         if !line.starts_with('{') {
-            continue;   // a summary line ("function body emission failed")
+            continue; // a summary line ("function body emission failed")
         }
         let v: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(_) => continue,
         };
         let message = v.get("message").and_then(|m| m.as_str()).unwrap_or("");
-        let code = v.get("code").and_then(|c| c.as_str()).unwrap_or("").to_string();
+        let code = v
+            .get("code")
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .to_string();
         let mut text = if code.is_empty() {
             message.to_string()
         } else {
@@ -104,7 +108,11 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<Diag> {
         let primary = spans.and_then(|spans| {
             spans
                 .iter()
-                .find(|s| s.get("is_primary").and_then(|p| p.as_bool()).unwrap_or(false))
+                .find(|s| {
+                    s.get("is_primary")
+                        .and_then(|p| p.as_bool())
+                        .unwrap_or(false)
+                })
                 .or_else(|| spans.first())
         });
         match primary {
@@ -115,7 +123,11 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<Diag> {
                 out.push(Diag {
                     line: line_no.saturating_sub(1),
                     character: col_no.saturating_sub(1),
-                    end_character: if end_col > col_no { end_col - 1 } else { col_no },
+                    end_character: if end_col > col_no {
+                        end_col - 1
+                    } else {
+                        col_no
+                    },
                     message: text,
                     code,
                 });

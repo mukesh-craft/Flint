@@ -1,0 +1,10 @@
+# Returning a value from a `-> void` function must be rejected by both
+# compilers (C++ E0291 checker; emitter E0242 type mismatch).
+fn bad() -> void {
+    return 5
+}
+
+fn main() -> i64 {
+    print(2)
+    0
+}

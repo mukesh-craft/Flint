@@ -32,6 +32,9 @@ are prefixed `parse error` with line/col and are not catalogued here.
 - `emit error[E0177]: default type mismatch calling lambda`
 - `emit error[E0174]: cannot reassign lambda`
 - `emit error[E0157]: bad lambda param type`
+- `emit error[E0061]: byte predicate needs an i64 byte value`
+- `emit error[E0074]: thread_spawn first arg must be a string literal (function name)`
+- `emit error[E0078]: thread_spawn unknown function`
 - `emit error[E0145]: arg type mismatch calling`
 - `emit error[E0146]: arrays support only + in G3`
 - `emit error[E0147]: as-cast needs i64 or f64 value`
@@ -72,7 +75,6 @@ are prefixed `parse error` with line/col and are not catalogued here.
 - `emit error[E0182]: duplicate struct field`
 - `emit error[E0183]: duplicate type`
 - `emit error[E0184]: duplicate variant`
-- `emit error[E0185]: field global init needs annotation`
 - `emit error[E0186]: field needs a struct`
 - `emit error[E0187]: field type mismatch`
 - `emit error[E0188]: fn body must be a block`
@@ -181,5 +183,21 @@ are prefixed `parse error` with line/col and are not catalogued here.
 - `emit error[E0296]: explicit type argument count disagrees`
 - `emit error[E0297]: explicit type argument is not a type`
 - `emit error[E0298]: explicit type arguments are only allowed on a generic function`
+- `emit error[E0300]: flint_bytes_get needs a bytes value`
+- `emit error[E0301]: flint_bytes_set needs a bytes value`
+- `emit error[E0302]: flint_bytes_set needs an integer value`
+- `emit error[E0306]: flint_bytes_len needs a bytes value`
+- `emit error[E0308]: flint_bytes_data needs a bytes value`
+- `emit error[E0309]: flint_bytes_free needs a bytes value`
+- `emit error[E0312]: thread_spawn argument must be i64`
+- `emit error[E0320]: missing arg calling function value`
+- `emit error[E0321]: truncated function type`
+- `emit error[E0322]: bad function type`
+- `emit error[E0323]: bad function arity`
+- `emit error[E0324]: aggregate equality too deep`
+- `emit error[E0325]: unsupported aggregate field`
+- `emit error[E0326]: aggregates support only ==/!=`
+- `emit error[E0327]: bitwise op needs i64 operands`
+- `emit error[E0328]: ~ needs an i64 operand`
 
-Total: 149 messages.
+Total: 167 messages.

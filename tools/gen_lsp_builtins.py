@@ -17,7 +17,10 @@ OUT = "lsp/src/builtins.rs"
 
 
 def render(names):
-    flint = [n for n in names if n.startswith("flint_")]
+    # User-facing completions use the short names (flint_ prefix dropped,
+    # as canonicalized by the compiler's alias table); the runtime C
+    # symbols keep their long names.
+    flint = [n[len("flint_"):] for n in names if n.startswith("flint_")]
     raw = [n for n in names if not n.startswith("flint_")]
     lines = [
         "//! The compiler-registered builtin table, GENERATED from src/main.cpp",
@@ -28,7 +31,8 @@ def render(names):
         "//! here is invisible to completion forever, and nobody notices until a user",
         "//! reports it. `tests/test_lsp.sh` regenerates this file and fails on drift.",
         "",
-        "/// Flint runtime builtins callable from user code (`flint_*`).",
+        "/// Flint runtime builtins callable from user code (short names;",
+        "/// the `flint_` prefix is dropped, matching compiler aliases).",
         "pub const BUILTINS: &[&str] = &[ // %d names, generated" % len(flint),
     ]
     lines += ['    "%s",' % n for n in flint]

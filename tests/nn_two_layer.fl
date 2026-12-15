@@ -82,7 +82,7 @@ fn main() -> i64 {
     }
 
     # ---- evaluate every point
-    flint_println("predictions")
+    println("predictions")
     i = 1
     while i <= 4 {
         xq = flt_create_2d(H, 1)

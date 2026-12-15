@@ -36,6 +36,7 @@ gate merge bash tests/test_merge.sh "$FLINTC"
 gate registry bash tests/test_registry.sh "$FLINTC"
 gate differential bash tests/test_differential.sh "$FLINTC"
 gate signatures bash tests/test_signatures.sh "$FLINTC"
+gate hir bash tests/test_hir.sh "$FLINTC"
 gate driver bash tests/test_driver.sh "$FLINTC"
 if [ -x tools/rust/target/release/flint-tool ]; then
   gate decl-order tools/rust/target/release/flint-tool decl-order stage1/lexer.fl stage2/parser.fl stage3/emitter.fl driver/flintc.fl tools/merge_sexp.fl
@@ -57,10 +58,17 @@ gate bytes bash tests/test_bytes.sh "$FLINTC"
 gate string-methods bash tests/test_string_methods.sh "$FLINTC"
 gate unused-warnings bash tests/test_unused_warnings.sh "$FLINTC"
 gate aegis bash tests/test_aegis.sh "$FLINTC"
+gate aegis-runtime bash tests/test_aegis_runtime.sh
+gate borrowck bash tests/test_borrowck.sh "$FLINTC"
+gate thread-spawn bash tests/test_thread_spawn.sh "$FLINTC"
+gate data-races bash tests/test_data_races.sh "$FLINTC"
+gate security-audit bash tests/test_security_audit.sh "$FLINTC"
+gate release bash tests/test_release_gate.sh "$FLINTC"
 gate stdlib bash tests/test_ai.sh "$FLINTC"
 # The documentation and diagnostic-catalogue gates are fast and need no
 # compiler run, so they belong to the default battery.
 gate docs bash tests/test_docs.sh
+gate highlight bash tests/test_highlight.sh
 gate errors-cpp bash tests/test_errors_cpp.sh
 gate diagnostic-codes bash tests/test_diagnostic_codes.sh "$FLINTC"
 if [ "$FULL" = 1 ]; then

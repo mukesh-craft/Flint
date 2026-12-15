@@ -26,7 +26,10 @@ pub fn read_message<R: BufRead>(input: &mut R) -> io::Result<Option<Value>> {
             // EOF. A header block that already announced a length but never
             // delivered the body is a truncated frame, not a clean close.
             return if content_length.is_some() {
-                Err(io::Error::new(io::ErrorKind::UnexpectedEof, "truncated frame"))
+                Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "truncated frame",
+                ))
             } else {
                 Ok(None)
             };
@@ -46,10 +49,18 @@ pub fn read_message<R: BufRead>(input: &mut R) -> io::Result<Option<Value>> {
     let len = match content_length {
         Some(l) => l,
         // No Content-Length at all: the peer is not speaking LSP framing.
-        None => return Err(io::Error::new(io::ErrorKind::InvalidData, "missing Content-Length")),
+        None => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "missing Content-Length",
+            ))
+        }
     };
     if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
     }
 
     let mut buf = vec![0u8; len];
@@ -58,7 +69,10 @@ pub fn read_message<R: BufRead>(input: &mut R) -> io::Result<Option<Value>> {
         Ok(v) => Ok(Some(v)),
         // Malformed JSON inside a well-formed frame: report it, keep reading.
         // Killing the server on one bad message loses every subsequent one.
-        Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, format!("invalid JSON: {e}"))),
+        Err(e) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid JSON: {e}"),
+        )),
     }
 }
 
