@@ -45,16 +45,16 @@ mut PEKIND: i64 = 0
 mut PSTEPS: i64 = 0
 # Declared names: name -> scope id (0 = absent). Top-level names also in
 # PTOP (never cleared). Types: name -> code (0 unknown).
-PDECL = map {
+mut PDECL = map {
     "": 0
 }
-PTOP = map {
+mut PTOP = map {
     "": 0
 }
-PTYPE = map {
+mut PTYPE = map {
     "": 0
 }
-PFNNAMES = map {
+mut PFNNAMES = map {
     "": 0
 }
 PMAPSTRUCT = map {
@@ -208,16 +208,93 @@ fn p_emit_top(out, e: str) -> i64 {
         1
     }
 }
-fn p_declared(name: str) -> i64 {
-    if PDECL.has(name) == 1 {
-        if PDECL.get(name) == PSCOPE {
-            1
-        } else {
-            0
-        }
-    } else {
-        0
+# Block scoping (FF-6): PSCSTK holds live scope ids (PSCOPE is the id
+# generator); every PDECL/PTYPE write through p_declare/p_scope_declare
+# is logged so p_scope_pop restores shadowed bindings. p_declared sees a
+# name iff its recorded scope id is on the stack (mirrors C++ scopes).
+mut PSCSTK = vec_new()
+mut PSC_LOGN = vecp_new()
+mut PSC_LOGD = vec_new()
+mut PSC_LOGT = vec_new()
+mut PSC_MARKS = vec_new()
+fn p_scope_cur() -> i64 {
+    mut r: i64 = PSCOPE
+    if vec_len(PSCSTK) > 0 {
+        r = vec_get(PSCSTK, vec_len(PSCSTK) - 1)
     }
+    r
+}
+fn p_scope_log(name: str) -> void {
+    vecp_push(PSC_LOGN, name)
+    mut d: i64 = -1
+    if PDECL.has(name) == 1 {
+        d = PDECL.get(name)
+    }
+    vec_push(PSC_LOGD, d)
+    mut t: i64 = -1
+    if PTYPE.has(name) == 1 {
+        t = PTYPE.get(name)
+    }
+    vec_push(PSC_LOGT, t)
+    return
+}
+fn p_scope_declare(name: str, id: i64) -> void {
+    p_scope_log(name)
+    PDECL.set(name, id)
+    return
+}
+fn p_scope_push(id: i64) -> void {
+    vec_push(PSCSTK, id)
+    vec_push(PSC_MARKS, vecp_len(PSC_LOGN))
+    return
+}
+fn p_scope_new() -> i64 {
+    PSCOPE = PSCOPE + 1
+    p_scope_push(PSCOPE)
+    PSCOPE
+}
+fn p_scope_pop() -> void {
+    if vec_len(PSC_MARKS) > 0 {
+        mark = vec_pop(PSC_MARKS)
+        while vecp_len(PSC_LOGN) > mark {
+            nm = vecp_pop(PSC_LOGN)
+            dv = vec_pop(PSC_LOGD)
+            tv = vec_pop(PSC_LOGT)
+            if dv < 0 {
+                PDECL.set(nm, 0)
+            } else {
+                PDECL.set(nm, dv)
+            }
+            if tv < 0 {
+                PTYPE.set(nm, 0)
+            } else {
+                PTYPE.set(nm, tv)
+            }
+        }
+        vec_pop(PSCSTK)
+    }
+    return
+}
+fn p_declared(name: str) -> i64 {
+    mut r: i64 = 0
+    if PDECL.has(name) == 1 {
+        id = PDECL.get(name)
+        if id > 0 {
+            mut i: i64 = 0
+            while i < vec_len(PSCSTK) {
+                if vec_get(PSCSTK, i) == id {
+                    r = 1
+                }
+                i = i + 1
+            }
+            if vec_len(PSCSTK) == 0 {
+                if id == PSCOPE {
+                    r = 1
+                }
+            }
+        }
+    }
+    r
 }
 # Either scope model: current function/locals OR top-level globals.
 fn p_any_declared(name: str) -> i64 {
@@ -228,7 +305,7 @@ fn p_any_declared(name: str) -> i64 {
     }
 }
 fn p_declare(name: str, top: i64) -> i64 {
-    PDECL.set(name, PSCOPE)
+    p_scope_declare(name, p_scope_cur())
     PTYPE.set(name, 0)
     if top == 1 {
         PTOP.set(name, 1)
@@ -2590,13 +2667,92 @@ fn p_array_lit() -> str {
         }
     }
 }
-# a[i] <op>= v: rejected like C++ (use a[i] = a[i] + v), but the rhs is
-# consumed so parsing always makes progress (no hangs).
-fn p_compound_index() -> str {
+# a[i] <op>= v (raw form, Array-gated like idx-set / C++).
+fn p_idx_compound(op: str, b: str, idx: str) -> str {
     p_next()
-    _rhs = p_expr()
-    p_note_err()
-    ""
+    rhs = p_expr()
+    if p_is_err(rhs) == 1 {
+        ""
+    } else {
+        bn = p_var_name(b)
+        if bn == "" {
+            p_note_err()
+            ""
+        } else {
+            tc = p_type_of(bn)
+            if tc == 4 || tc == 9 || tc == 10 || tc == 11 {
+                "(idx-compound " + op + " " + b + " " + idx + " " + rhs + ")"
+            } else {
+                p_note_err()
+                ""
+            }
+        }
+    }
+}
+mut PFS_HIT: i64 = 0
+# After a field postfix: `b.f = v` / `b.f <op>= v` parse into a raw
+# (field-set OP BASE FIELD VALUE) node (stage3 rejects it like C++:
+# structs are values, no field-store lowering yet). No-op (PFS_HIT=0)
+# when the next token is not an assignment.
+fn p_field_set(b: str, name: str) -> str {
+    k = p_kind()
+    mut op: str = ""
+    if k == 73 {
+        op = "="
+    } else {
+        if k == 63 {
+            op = "+"
+        } else {
+            if k == 66 {
+                op = "-"
+            } else {
+                if k == 68 {
+                    op = "*"
+                } else {
+                    if k == 70 {
+                        op = "/"
+                    } else {
+                        if k == 72 {
+                            op = "%"
+                        } else {
+                            if k == 93 {
+                                op = "&"
+                            } else {
+                                if k == 94 {
+                                    op = "|"
+                                } else {
+                                    if k == 95 {
+                                        op = "^"
+                                    } else {
+                                        if k == 96 {
+                                            op = "<<"
+                                        } else {
+                                            if k == 97 {
+                                                op = ">>"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if op == "" {
+        PFS_HIT = 0
+        b
+    } else {
+        PFS_HIT = 1
+        p_next()
+        rhs = p_expr()
+        if p_is_err(rhs) == 1 {
+            ""
+        } else {
+            "(field-set " + op + " " + b + " " + name + " " + rhs + ")"
+        }
+    }
 }
 fn p_primary() -> str {
     k = p_kind()
@@ -2888,30 +3044,55 @@ fn p_postfix(base: str) -> str {
                                 }
                             } else {
                                 if p_kind() == 63 {
-                                    p_compound_index()
+                                    b = p_idx_compound("+", b, idx)
                                     go = 0
                                 } else {
                                     if p_kind() == 66 {
-                                        p_compound_index()
+                                        b = p_idx_compound("-", b, idx)
                                         go = 0
                                     } else {
                                         if p_kind() == 68 {
-                                            p_compound_index()
+                                            b = p_idx_compound("*", b, idx)
                                             go = 0
                                         } else {
                                             if p_kind() == 70 {
-                                                p_compound_index()
+                                                b = p_idx_compound("/", b, idx)
                                                 go = 0
                                             } else {
                                                 if p_kind() == 72 {
-                                                    p_compound_index()
+                                                    b = p_idx_compound("%", b, idx)
                                                     go = 0
                                                 } else {
-                                                    if p_kind() == 77 {
-                                                        p_next()
-                                                        b = "(index-u " + b + " " + idx + ")"
+                                                    if p_kind() == 93 {
+                                                        b = p_idx_compound("&", b, idx)
+                                                        go = 0
                                                     } else {
-                                                        b = "(index " + b + " " + idx + ")"
+                                                        if p_kind() == 94 {
+                                                            b = p_idx_compound("|", b, idx)
+                                                            go = 0
+                                                        } else {
+                                                            if p_kind() == 95 {
+                                                                b = p_idx_compound("^", b, idx)
+                                                                go = 0
+                                                            } else {
+                                                                if p_kind() == 96 {
+                                                                    b = p_idx_compound("<<", b, idx)
+                                                                    go = 0
+                                                                } else {
+                                                                    if p_kind() == 97 {
+                                                                        b = p_idx_compound(">>", b, idx)
+                                                                        go = 0
+                                                                    } else {
+                                                                        if p_kind() == 77 {
+                                                                            p_next()
+                                                                            b = "(index-u " + b + " " + idx + ")"
+                                                                        } else {
+                                                                            b = "(index " + b + " " + idx + ")"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2938,7 +3119,13 @@ fn p_postfix(base: str) -> str {
                                 go = 0
                             }
                         } else {
-                            b = "(field " + b + " " + name + ")"
+                            nb = p_field_set(b, name)
+                            if PFS_HIT == 1 {
+                                b = nb
+                                go = 0
+                            } else {
+                                b = "(field " + b + " " + name + ")"
+                            }
                         }
                     } else {
                         p_note_err()
@@ -3253,7 +3440,31 @@ fn p_match_str() -> str {
                             p_note_err()
                             return ""
                         }
+                        p_scope_new()
+                        if bind != "-" {
+                            # Space-joined payload names: declare each.
+                            mut brest: str = str_substring(bind, 0, str_length(bind))
+                            mut bdleft: i64 = 1
+                            while bdleft == 1 {
+                                sp = str_index_of(brest, " ")
+                                mut bn2: str = ""
+                                if sp == -1 {
+                                    bn2 = str_substring(brest, 0, str_length(brest))
+                                    bdleft = 0
+                                } else {
+                                    bn2 = str_substring(brest, 0, sp)
+                                    brest = str_substring(brest, sp + 1, str_length(brest))
+                                }
+                                if bn2 != "" {
+                                    p_scope_declare(bn2, p_scope_cur())
+                                    PTYPE.set(bn2, 0)
+                                }
+                                str_free(bn2)
+                            }
+                            str_free(brest)
+                        }
                         body = p_arm_body()
+                        p_scope_pop()
                         if p_is_err(body) == 1 {
                             return ""
                         }
@@ -3357,6 +3568,7 @@ fn p_block(out) -> i64 {
         p_note_err()
         return 0
     }
+    p_scope_new()
     p_emit(out, "(block ")
     mut go: i64 = 1
     while go == 1 {
@@ -3379,12 +3591,13 @@ fn p_block(out) -> i64 {
         }
     }
     p_emit(out, ")")
-    if p_accept(53) == 1 {
-        1
-    } else {
+    mut r: i64 = 1
+    if p_accept(53) == 0 {
         p_note_err()
-        1
+        r = 1
     }
+    p_scope_pop()
+    r
 }
 fn p_while_stmt(out) -> i64 {
     p_next()
@@ -3428,10 +3641,14 @@ fn p_for_stmt(out, tag: str) -> i64 {
         if p_kind() == 34 {
             p_next()
             r = p_for_range()
-            t = p_block_str()
             if p_is_err(r) == 1 {
                 0
             } else {
+                p_scope_new()
+                p_scope_declare(v, p_scope_cur())
+                PTYPE.set(v, 0)
+                t = p_block_str()
+                p_scope_pop()
                 if p_is_err(t) == 1 {
                     0
                 } else {
@@ -3488,6 +3705,10 @@ fn p_letdecl(out, top: i64) -> i64 {
     if p_kind() == 1 {
         name = p_text()
         p_next()
+        if p_declared(name) == 1 {
+            print("variable '" + name + "' already declared")
+            p_note_err()
+        }
         mut ty: str = "-"
         if p_accept(58) == 1 {
             ty = p_type_token()
@@ -3531,6 +3752,10 @@ fn p_destruct(out, top: i64, dkind: str, kind: str) -> i64 {
                 first = 0
             } else {
                 names = names + " " + p_text()
+            }
+            if p_declared(p_text()) == 1 {
+                print("variable '" + p_text() + "' already declared")
+                p_note_err()
             }
             p_declare(p_text(), top)
             p_next()
@@ -3836,7 +4061,7 @@ fn p_params() -> str {
             if p_accept(73) == 1 {
                 df = p_expr()
             }
-            PDECL.set(pn, PSCOPE)
+            p_scope_declare(pn, PSCOPE)
             PTYPE.set(pn, p_ann_code(pt))
             out = out + " (" + pn + " " + pt + " " + df + ")"
             if p_accept(57) == 0 {
@@ -3891,26 +4116,30 @@ fn p_fn_kw() -> str {
             return ""
         }
         PSCOPE = PSCOPE + 1
-        _saved = PSCOPE
+        p_scope_push(PSCOPE)
         params = p_params()
         if p_accept(51) == 0 {
             p_note_err()
+            p_scope_pop()
             return ""
         }
         mut ret: str = "-"
         if p_accept(64) == 1 {
             ret = p_type_token()
         }
+        mut result: str = ""
         if p_kind() == 52 {
             body = p_block_str()
             if p_is_err(body) == 1 {
-                ""
+                result = ""
             } else {
-                "(fn " + name + " " + tp + " (" + params + ") " + ret + " " + body + ")"
+                result = "(fn " + name + " " + tp + " (" + params + ") " + ret + " " + body + ")"
             }
         } else {
-            "(fn-decl " + name + " " + tp + " (" + params + ") " + ret + ")"
+            result = "(fn-decl " + name + " " + tp + " (" + params + ") " + ret + ")"
         }
+        p_scope_pop()
+        result
     } else {
         p_note_err()
         ""
@@ -3921,10 +4150,11 @@ fn p_fn_nokey(name: str) -> str {
     PFNNAMES.set(name, 1)
     p_next()
     PSCOPE = PSCOPE + 1
-    _saved = PSCOPE
+    p_scope_push(PSCOPE)
     params = p_params()
     if p_accept(51) == 0 {
         p_note_err()
+        p_scope_pop()
         return ""
     }
     mut ret: str = "-"
@@ -3932,17 +4162,20 @@ fn p_fn_nokey(name: str) -> str {
         ret = p_type_token()
     }
     body = p_block_str()
+    mut result: str = ""
     if p_is_err(body) == 1 {
-        ""
+        result = ""
     } else {
-        "(fn " + name + " (tparams) (" + params + ") " + ret + " " + body + ")"
+        result = "(fn " + name + " (tparams) (" + params + ") " + ret + " " + body + ")"
     }
+    p_scope_pop()
+    result
 }
 # Bare name p1 p2 ... [-> T] { body } (caller saw IDENT IDENT).
 fn p_fn_bare(name: str) -> str {
     PFNNAMES.set(name, 1)
     PSCOPE = PSCOPE + 1
-    _saved = PSCOPE
+    p_scope_push(PSCOPE)
     mut params: str = ""
     mut go: i64 = 1
     while go == 1 {
@@ -3954,7 +4187,7 @@ fn p_fn_bare(name: str) -> str {
                 pt = p_type_token()
             }
             params = params + " (" + pn + " " + pt + " -)"
-            PDECL.set(pn, PSCOPE)
+            p_scope_declare(pn, PSCOPE)
         } else {
             go = 0
         }
@@ -3964,11 +4197,14 @@ fn p_fn_bare(name: str) -> str {
         ret = p_type_token()
     }
     body = p_block_str()
+    mut result: str = ""
     if p_is_err(body) == 1 {
-        ""
+        result = ""
     } else {
-        "(fn " + name + " (tparams) (" + params + ") " + ret + " " + body + ")"
+        result = "(fn " + name + " (tparams) (" + params + ") " + ret + " " + body + ")"
     }
+    p_scope_pop()
+    result
 }
 # Paren-depth scan from the `(` at cursor: is the token after the matching
 # `)` a `{` or `->`? (Ports the C++ keywordless-fn lookahead, incl. depth.)
@@ -7017,6 +7253,15 @@ fn pp_tagged5(src: str, tag: str) -> str {
                     PPPREC = 100
                     b + "[" + i + "] = " + v
                 } else {
+                    if tag == "idx-compound" {
+                        pp_skip(src)
+                        op = pp_word(src)
+                        b = pp_node(src)
+                        i = pp_node(src)
+                        v = pp_node(src)
+                        PPPREC = 100
+                        b + "[" + i + "] " + op + "= " + v
+                    } else {
                     if tag == "destruct" {
                         pp_skip(src)
                         m = pp_word(src)
@@ -7042,7 +7287,23 @@ fn pp_tagged5(src: str, tag: str) -> str {
                             lk + " [" + names + "] = " + init
                         }
                     } else {
-                        pp_tagged6(src, tag)
+                        if tag == "field-set" {
+                            pp_skip(src)
+                            op = pp_word(src)
+                            b = pp_node(src)
+                            pp_skip(src)
+                            fn2 = pp_word(src)
+                            v = pp_node(src)
+                            PPPREC = 100
+                            if op == "=" {
+                                b + "." + fn2 + " = " + v
+                            } else {
+                                b + "." + fn2 + " " + op + "= " + v
+                            }
+                        } else {
+                            pp_tagged6(src, tag)
+                        }
+                    }
                     }
                 }
             }
@@ -7714,6 +7975,16 @@ fn parse_program(out) -> i64 {
     PERR = 0
     PSTEPS = 0
     PSCOPE = 1
+    PDECL = map_new()
+    PTOP = map_new()
+    PTYPE = map_new()
+    PFNNAMES = map_new()
+    PSCSTK = vec_new()
+    PSC_MARKS = vec_new()
+    PSC_LOGN = vecp_new()
+    PSC_LOGD = vec_new()
+    PSC_LOGT = vec_new()
+    p_scope_push(1)
     p_emit(out, "(prog ")
     while p_at_end() == 0 {
         if PERR > 25 {

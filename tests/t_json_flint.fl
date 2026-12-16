@@ -1,0 +1,16 @@
+# Parity fixture for std/json.fl: reads a JSON document from the file in
+# argv[1], parses it with json_parse, prints the pretty (indent 2) encode.
+# Malformed docs panic loudly with a "json:" diagnostic. Driven by
+# tests/test_json_flint.sh, which compares against the C serial parser.
+import "std.json"
+
+fn main() -> i64 {
+    text = read_file(get_arg(1))
+    v = json_parse(text)
+    str_free(text)
+    s = value_encode(v, 2)
+    print(s)
+    value_free_string(s)
+    value_free(v)
+    0
+}

@@ -1,0 +1,26 @@
+enum E { A(i64), B }
+fn main() {
+    if 1 == 1 { mut v = 1
+ print(v) } else { mut v = 2
+ print(v) }
+    mut x = 1
+    if 1 == 1 { x = 5 }
+    print(x)
+    if 1 == 1 { mut y = 1
+ print(y) }
+    y = 2
+    print(y)
+    mut i = 99
+    for i in 0..2 { print(i) }
+    print(i)
+    mut s = 0
+    mut j = 0
+    while j < 2 { mut t = j * 10
+ s = s + t
+ j = j + 1 }
+    print(s)
+    mut v2 = 99
+    mut e = E.A(41)
+    match e { E.A(v2) => { print(v2) }, E.B => { print(0) }, }
+    print(v2)
+}

@@ -1,0 +1,6 @@
+struct B { x: i64 }
+fn main() {
+    mut b = B { x: 5 }
+    b.x = 37
+    print(b.x)
+}

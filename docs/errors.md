@@ -24,7 +24,6 @@ are prefixed `parse error` with line/col and are not catalogued here.
 - `emit error[E0259]: too many args calling lambda`
 - `emit error[E0221]: missing arg, no default calling lambda`
 - `emit error[E0207]: lambdas cannot be passed as values`
-- `emit error[E0206]: lambda must be bound`
 - `emit error[E0205]: lambda cannot leave its function`
 - `emit error[E0204]: lambda cannot capture unknown`
 - `emit error[E0203]: lambda cannot assign to captured`
@@ -32,6 +31,7 @@ are prefixed `parse error` with line/col and are not catalogued here.
 - `emit error[E0177]: default type mismatch calling lambda`
 - `emit error[E0174]: cannot reassign lambda`
 - `emit error[E0157]: bad lambda param type`
+- `emit error[E0061]: byte predicate needs an i64 byte value`
 - `emit error[E0061]: byte predicate needs an i64 byte value`
 - `emit error[E0074]: thread_spawn first arg must be a string literal (function name)`
 - `emit error[E0078]: thread_spawn unknown function`
@@ -95,7 +95,6 @@ are prefixed `parse error` with line/col and are not catalogued here.
 - `emit error[E0203]: lambda cannot assign to captured`
 - `emit error[E0204]: lambda cannot capture unknown`
 - `emit error[E0205]: lambda cannot leave its function`
-- `emit error[E0206]: lambda must be bound`
 - `emit error[E0207]: lambdas cannot be passed as values`
 - `emit error[E0208]: len needs array, str or map`
 - `emit error[E0209]: main must return i64 in G2`
@@ -199,5 +198,10 @@ are prefixed `parse error` with line/col and are not catalogued here.
 - `emit error[E0326]: aggregates support only ==/!=`
 - `emit error[E0327]: bitwise op needs i64 operands`
 - `emit error[E0328]: ~ needs an i64 operand`
+- `emit error[E0329]: field assignment is not supported (assign the whole struct)`
+- `emit error[E0330]: variadic function cannot be used as a value`
+- `emit error[E0331]: idx-compound needs i64 index`
+- `emit error[E0332]: idx-compound needs array (strings are immutable)`
+- `emit error[E0333]: idx-compound needs a str key (map keys are strings)`
 
-Total: 167 messages.
+Total: 171 messages.
