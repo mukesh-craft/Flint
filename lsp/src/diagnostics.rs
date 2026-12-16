@@ -39,7 +39,7 @@ pub fn scratch_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
-fn unique_scratch_path() -> PathBuf {
+pub fn unique_scratch_path() -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -221,6 +221,39 @@ pub fn check(flintc: &Path, text: &str) -> Vec<Diag> {
     }
 }
 
+
+/// Formats `text` with the repo's flint-fmt when one is found next to the
+/// compiler (or via $FLINT_FMT). flint-fmt formats in place and prints a
+/// status line, so: write scratch, run it, read the scratch back. None
+/// when no formatter is available or it fails — callers leave the buffer
+/// alone rather than ever replacing it with garbage.
+pub fn format_with_flint_fmt(flintc: &Path, text: &str) -> Option<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(p) = std::env::var("FLINT_FMT") {
+        if !p.is_empty() {
+            candidates.push(PathBuf::from(p));
+        }
+    }
+    if let Some(dir) = flintc.parent() {
+        candidates.push(dir.join("flint-fmt"));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("flint-fmt"));
+    }
+    let fmt = candidates.into_iter().find(|p| p.is_file())?;
+    let path = unique_scratch_path();
+    {
+        let mut f = std::fs::File::create(&path).ok()?;
+        f.write_all(text.as_bytes()).ok()?;
+    }
+    let result = Command::new("python3").arg(&fmt).arg(&path).output();
+    let formatted = match result {
+        Ok(out) if out.status.success() => std::fs::read_to_string(&path).ok(),
+        _ => None,
+    };
+    let _ = std::fs::remove_file(&path);
+    formatted
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +304,16 @@ mod tests {
         // grepping for the literal /tmp across the whole server source.
         let hardcoded = PathBuf::from("/").join("tmp");
         assert_ne!(dir, hardcoded, "must not hardcode /tmp");
+    }
+
+    #[test]
+    fn missing_formatter_is_none_not_empty() {
+        // No flint-fmt next to a nonexistent compiler, none in the crate
+        // dir: formatting must degrade to None (leave buffer alone).
+        let out = format_with_flint_fmt(
+            Path::new("/nonexistent-flint-dir/flintc"),
+            "fn main() -> i64 {\nprint(1)\n0\n}\n",
+        );
+        assert!(out.is_none(), "no formatter found must yield None, got {out:?}");
     }
 }

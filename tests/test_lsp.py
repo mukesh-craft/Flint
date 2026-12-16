@@ -118,18 +118,28 @@ class Client:
 
 def main():
     c = Client()
-    init = c.request("initialize", {"processId": None, "rootUri": None, "capabilities": {}})
+    from urllib.parse import quote as _quote
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    root_uri = "file://" + _quote(_root)
+    init = c.request("initialize", {"processId": None, "rootUri": root_uri,
+                                    "capabilities": {},
+                                    "workspaceFolders": [{"uri": root_uri, "name": "Flint"}]})
     check("initialize responds", init is not None and "result" in (init or {}))
     caps = (init or {}).get("result", {}).get("capabilities", {})
-    for cap in ("hoverProvider", "definitionProvider", "referencesProvider", "documentSymbolProvider"):
+    for cap in ("hoverProvider", "definitionProvider", "referencesProvider", "documentSymbolProvider",
+                "documentHighlightProvider", "workspaceSymbolProvider",
+                "documentFormattingProvider", "codeActionProvider", "foldingRangeProvider",
+                "renameProvider", "inlayHintProvider"):
         check("capability %s advertised" % cap, caps.get(cap) is True, str(caps.get(cap)))
     check("completionProvider advertised", isinstance(caps.get("completionProvider"), dict))
+    check("signatureHelpProvider advertised", isinstance(caps.get("signatureHelpProvider"), dict))
+    check("codeLensProvider advertised", isinstance(caps.get("codeLensProvider"), dict))
     check("textDocumentSync full sync", (caps.get("textDocumentSync") or {}).get("change") == 1)
     check("serverInfo names the server",
           (init or {}).get("result", {}).get("serverInfo", {}).get("name") == "flint-lsp-rs")
 
     # Unknown method must produce a JSON-RPC error, not silence.
-    unknown = c.request("textDocument/rename", {
+    unknown = c.request("textDocument/typeDefinition", {
         "textDocument": {"uri": URI}, "position": {"line": 0, "character": 0},
         "newName": "x"})
     check("unknown method -> -32601",
@@ -239,6 +249,92 @@ def main():
     check("documentSymbol kinds are LSP constants",
           all(s.get("kind") in (10, 12, 13, 23) for s in sarr), str([s.get("kind") for s in sarr]))
 
+    # Signature help inside add(...) on line 6, past the first comma.
+    sig = c.request("textDocument/signatureHelp", {
+        "textDocument": {"uri": clean_uri}, "position": {"line": 6, "character": 16}})
+    sres = (sig or {}).get("result") or {}
+    ssigs = sres.get("signatures") or []
+    check("signatureHelp shows fn signature",
+          bool(ssigs) and "fn add(a: i64, b: i64)" in ssigs[0].get("label", ""),
+          json.dumps(sres)[:200])
+    check("signatureHelp active parameter tracks commas",
+          sres.get("activeParameter") == 1, json.dumps(sres)[:200])
+
+    hl = c.request("textDocument/documentHighlight", {
+        "textDocument": {"uri": clean_uri}, "position": {"line": 6, "character": 11}})
+    check("documentHighlight marks decl + uses",
+          len((hl or {}).get("result") or []) == 3, json.dumps(hl)[:200])
+
+    folds = c.request("textDocument/foldingRange", {"textDocument": {"uri": clean_uri}})
+    franges = (folds or {}).get("result") or []
+    check("foldingRange covers fn bodies",
+          any(r.get("startLine") == 1 for r in franges), json.dumps(franges)[:200])
+
+    lens = c.request("textDocument/codeLens", {"textDocument": {"uri": clean_uri}})
+    larr = (lens or {}).get("result") or []
+    check("codeLens offers Run on fn main",
+          len(larr) == 1 and larr[0].get("command", {}).get("command") == "flint.runCurrentFile",
+          json.dumps(larr)[:200])
+
+    # Formatting via flint-fmt (found next to flintc): indentation fix as one edit.
+    fmt_uri = "file:///gate/fmt.fl"
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": fmt_uri, "text": "fn main() -> i64 {\nprint(1)\n0\n}\n", "version": 1}})
+    fmt = c.request("textDocument/formatting", {
+        "textDocument": {"uri": fmt_uri}, "options": {"tabSize": 4, "insertSpaces": True}})
+    edits = (fmt or {}).get("result") or []
+    check("formatting returns indent fix",
+          bool(edits) and "\n    print(1)\n" in edits[0].get("newText", ""),
+          json.dumps(edits)[:200])
+
+    # Code action: unused-variable warning (W0001) -> underscore quick fix.
+    unused_uri = "file:///gate/unused.fl"
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": unused_uri,
+        "text": "fn main() -> i64 {\n    unused_x = 1\n    0\n}\n", "version": 1}})
+    udiags = c.wait_diagnostics(unused_uri)
+    wdiags = [d for d in (udiags or []) if str(d.get("code")) == "W0001"]
+    check("unused variable publishes W0001", bool(wdiags), repr(udiags)[:200])
+    if wdiags:
+        act = c.request("textDocument/codeAction", {
+            "textDocument": {"uri": unused_uri}, "range": wdiags[0]["range"],
+            "context": {"diagnostics": wdiags}})
+        aarr = (act or {}).get("result") or []
+        new_text = ""
+        try:
+            new_text = aarr[0]["edit"]["changes"][unused_uri][0]["newText"]
+        except Exception:
+            pass
+        check("codeAction offers _-prefix quick fix", new_text == "_unused_x",
+              json.dumps(aarr)[:200])
+
+    # Workspace symbols over the repo tree (rootUri set at initialize).
+    ws = c.request("workspace/symbol", {"query": "add"})
+    warr = (ws or {}).get("result") or []
+    check("workspaceSymbol finds symbols by substring",
+          bool(warr) and all("add" in s.get("name", "").lower() for s in warr),
+          json.dumps(warr)[:200])
+    ws2 = c.request("workspace/symbol", {"query": "zzz_no_such_symbol_zzz"})
+    check("workspaceSymbol empty for no match",
+          (ws2 or {}).get("result") == [], json.dumps(ws2)[:160])
+    # Rename: cursor on a use of add -> edits at decl + both uses in buffer.
+    ren = c.request("textDocument/rename", {
+        "textDocument": {"uri": clean_uri}, "position": {"line": 6, "character": 11},
+        "newName": "addTwo"})
+    rchanges = ((ren or {}).get("result") or {}).get("changes", {})
+    redits = rchanges.get(clean_uri) or []
+    check("rename edits decl + uses in buffer",
+          len(redits) == 3 and all(e.get("newText") == "addTwo" for e in redits),
+          json.dumps(ren)[:200])
+
+    inh = c.request("textDocument/inlayHint", {
+        "textDocument": {"uri": clean_uri},
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 99, "character": 0}}})
+    hints = (inh or {}).get("result") or []
+    hlabels = [str(h.get("label", "")) for h in hints]
+    check("inlayHints show parameter names",
+          any("a:" in x for x in hlabels) and any("b:" in x for x in hlabels),
+          json.dumps(hints)[:200])
     # didChange must refresh diagnostics (full sync).
     c.notify("textDocument/didChange", {
         "textDocument": {"uri": clean_uri, "version": 2},

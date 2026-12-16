@@ -1,0 +1,44 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Flint: run current file",
+            "type": "shell",
+            "command": "${workspaceFolder}/flintc",
+            "args": [
+                "${file}",
+                "-o",
+                "${workspaceFolder}/.flint/bin/${fileBasenameNoExtension}"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": [],
+            "group": "build"
+        },
+        {
+            "label": "Flint: build current file",
+            "type": "shell",
+            "command": "${workspaceFolder}/flintc",
+            "args": [
+                "${file}",
+                "-o",
+                "${workspaceFolder}/.flint/bin/${fileBasenameNoExtension}",
+                "--no-run"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "shared"
+            },
+            "problemMatcher": [],
+            "group": "build"
+        }
+    ]
+}

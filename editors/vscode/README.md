@@ -1,7 +1,8 @@
 # Flint for VS Code
 
 Syntax highlighting plus the Rust language server for Flint: diagnostics,
-completion, hover, go-to-definition, find-references, and a document outline.
+completion, hover, signature help, go-to-definition, find-references,
+rename, formatting, workspace symbols, inlay hints, and a Run button.
 
 ## What you get
 
@@ -10,9 +11,16 @@ completion, hover, go-to-definition, find-references, and a document outline.
 | Syntax highlighting (26 TextMate patterns, keywords generated from the compiler lexer) | `syntaxes/flint.tmLanguage.json` |
 | Bracket matching, auto-closing pairs, `#`/`//` comment continuations, region folding | `language-configuration.json` |
 | Red squiggles with real compiler messages | `flint-lsp` (runs `flintc`) |
-| Keyword / type / declaration / 603-builtin completion | `flint-lsp` |
+| Keyword / type / declaration / 638-builtin completion | `flint-lsp` |
 | Hover with the declaration signature and its doc comment | `flint-lsp` |
 | Go to definition, find all references, document outline | `flint-lsp` |
+| Signature help with active-parameter tracking | `flint-lsp` |
+| Document formatting (via `flint-fmt` next to `flintc`) | `flint-lsp` |
+| Workspace symbol search (`Cmd+T`), document highlight, folding ranges | `flint-lsp` |
+| Rename for top-level `fn`/`struct`/`enum` (locals refused — see below) | `flint-lsp` |
+| Parameter-name inlay hints at call sites | `flint-lsp` |
+| Quick fix: `_`-prefix an unused variable (W0001/W0002) | `flint-lsp` |
+| **Run current file** — editor play button, Code Lens on `fn main`, or Command Palette | Extension command → `flint run` (workspace driver builds+runs) |
 
 The language server is Rust, not Python: one static binary, no interpreter on
 the target device, and no `/tmp` assumption (the previous server wrote scratch
@@ -73,11 +81,16 @@ configured for a phone-friendly profile: `opt-level = "z"`, LTO, stripped.
 
 ## What is intentionally absent
 
-- Semantic tokens (highlighting is syntactic; the server reports no semantic
-  scopes yet).
-- Formatting and code actions: run `flint-fmt --check` in a task or a CI gate
-  instead of pretending the editor owns formatting.
-- Rename: refused by the server with JSON-RPC `-32601` rather than half-done.
+- Semantic tokens (highlighting is syntactic TextMate; the server reports
+  no semantic scopes yet).
+- Type inlay hints, call hierarchy, and inline-completion ghost text
+  (LSP 3.18): not provided — the analyzer is deliberately lightweight;
+  parameter-name hints only.
+- Rename of locals: refused (a same-named local elsewhere is a different
+  binding; whole-word rename would corrupt it). Top-level rename is
+  workspace-wide.
+- Debugging: no debug adapter yet — Run compiles and executes the file
+  (`flintc --debug` DWARF is there for lldb/gdb users).
 
 ## License
 

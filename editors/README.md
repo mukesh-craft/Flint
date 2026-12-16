@@ -107,5 +107,7 @@ provide semantic tokens, formatting, or rename.
 
 ## VS Code
 
-See `vscode/README.md`. The extension bundles the same TextMate vocabulary and
-starts `flint-lsp` over stdio.
+See `vscode/README.md`. The extension bundles the same TextMate vocabulary,
+starts `flint-lsp` over stdio (diagnostics, completion, hover, signature
+help, formatting, rename, workspace symbols, inlay hints), and adds a Run
+button/command that executes the current file in the integrated terminal.

@@ -22,7 +22,8 @@
   ],
   "activationEvents": [
     "onLanguage:flint",
-    "onCommand:flint.restartLanguageServer"
+    "onCommand:flint.restartLanguageServer",
+    "onCommand:flint.runCurrentFile"
   ],
   "main": "./client.js",
   "contributes": {
@@ -77,6 +78,11 @@
             "flintc"
           ],
           "markdownDescription": "Arguments passed to `flint-lsp`. `--flintc <path>` points the server at your compiler binary, which it invokes for diagnostics."
+        },
+        "flint.run.flintcPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Compiler used by **Flint: Run Current File**. Empty (default) uses the workspace `./flintc` when present, else `flintc` on your `PATH`. Supports `${workspaceFolder}`."
         }
       }
     },
@@ -84,6 +90,11 @@
       {
         "command": "flint.restartLanguageServer",
         "title": "Flint: Restart Language Server"
+      },
+      {
+        "command": "flint.runCurrentFile",
+        "title": "Flint: Run Current File",
+        "icon": "$(play)"
       }
     ],
     "menus": {
@@ -91,6 +102,17 @@
         {
           "command": "flint.restartLanguageServer",
           "when": "editorLangId == flint"
+        },
+        {
+          "command": "flint.runCurrentFile",
+          "when": "editorLangId == flint"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "flint.runCurrentFile",
+          "when": "editorLangId == flint",
+          "group": "navigation"
         }
       ]
     }

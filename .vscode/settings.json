@@ -1,4 +1,5 @@
 {
     "flint.lsp.serverPath": "${workspaceFolder}/editors/vscode/bin/flint-lsp",
-    "flint.lsp.arguments": ["--flintc", "${workspaceFolder}/flintc"]
+    "flint.lsp.arguments": ["--flintc", "${workspaceFolder}/flintc"],
+    "flint.run.flintcPath": "${workspaceFolder}/flintc"
 }

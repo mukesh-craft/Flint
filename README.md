@@ -789,7 +789,10 @@ python3 flint-fmt main.fl [--check]  # format (--check fails if unformatted)
 python3 flint-doc main.fl            # docs to stdout
 lsp/target/release/flint-lsp         # Rust language server (stdio):
                                      # diagnostics, completion, hover,
-                                     # definition, references, outline
+                                     # definition, references, outline,
+                                     # signature help, formatting, rename,
+                                     # workspace symbols, inlay hints,
+                                     # document highlight, folding, run lens
 ./flintc_prof main.fl -o app         # profiled build, writes profile_report.json
 python3 tools/flamegraph.py profile_report.json flame.svg  # tree SVG view
 python3 tools/flamegraph.py profile_report.json --folded   # folded stacks
@@ -804,9 +807,12 @@ Known tooling gaps (do not rely on these):
   tools are the whole surface (package fetch is built into `flintc`).
 - `--cgu`, `--no-strip`, `--emit-obj`, `--emit-header`, `--emit-llvm` are not
   flags: the **output extension** picks the artifact (`.ll`, `.o`, executable).
-- `flint-lsp` has diagnostics, completion, hover, definition, references and
-  outline — no semantic tokens, no formatting, and `rename` is refused with
-  `-32601` rather than half-done. Editors: `editors/vscode/`, `editors/vim/`,
+- `flint-lsp` covers diagnostics, completion, hover, definition, references,
+  outline, signature help, formatting (via `flint-fmt`), workspace symbols,
+  document highlight, folding, parameter inlay hints, and top-level rename
+  (locals are refused). Still absent: semantic tokens, type inlay hints,
+  call hierarchy, and a debug adapter — Run is compile+execute, not debug.
+  Editors: `editors/vscode/`, `editors/vim/`,
   `editors/neovim/`, Termux nano via `bash tools/install_termux_syntax.sh`
   (see `editors/README.md`).
 
@@ -1019,7 +1025,7 @@ counts — the full per-gate table — are in [`STATE.md`](STATE.md) §2.2.
 | Diagnostics | C++ catalog 167 fixed-pattern over 175 codes (incl. `W0001`/`W0002`) + emitter catalog 171 messages | `bash tests/test_errors_cpp.sh` · `bash tests/test_errors.sh` |
 | Language features | Strings (11 string-method checks), bytes (18), bounded input (8/8), unused warnings (20), AI stack (17/17), HTTPS, Rust stdlib + FFI both directions | `bash tests/test_bytes.sh ./flintc` et al. |
 | Self-host pipeline | Stage-1 lexer differential · stage-2 parse/fixpoint · stage-3 emitter goldens · C++↔pipeline differential · driver gate | `bash tests/test_differential.sh ./flintc` et al. |
-| Tooling | LSP (21 unit tests + 34 protocol checks) · VS Code extension check · formatter gate · highlight gates | `bash tests/test_lsp.sh ./flintc` |
+| Tooling | LSP (30 unit tests + 55 protocol checks) · VS Code extension check · formatter gate · highlight gates | `bash tests/test_lsp.sh ./flintc` |
 | Agent tasks | 13 `agent-bench` tasks · 524 lines total | `bash agent-bench/check.sh ./flintc` |
 
 Sweep every example (exit code is `main`'s return value, so nonzero is

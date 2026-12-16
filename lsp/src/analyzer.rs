@@ -502,3 +502,455 @@ fn enclosing_function(text: &str, line: usize) -> Option<String> {
     }
     None
 }
+
+/// Blanks comment/string contents in `text[..byte_end]`, preserving byte
+/// offsets and newlines. Whole-text version of
+/// [blank_comments_and_strings], for scanners that work across lines.
+fn mask_prefix(text: &str, byte_end: usize) -> Vec<char> {
+    let mut out: Vec<char> = Vec::with_capacity(byte_end);
+    let mut chars = text[..byte_end].chars().peekable();
+    let mut in_string = false;
+    let mut in_block = false;
+    let mut in_line = false;
+    while let Some(c) = chars.next() {
+        if in_line {
+            out.push(if c == '\n' { '\n' } else { ' ' });
+            if c == '\n' {
+                in_line = false;
+            }
+            continue;
+        }
+        if in_block {
+            if c == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                out.push(' ');
+                out.push(' ');
+                in_block = false;
+                continue;
+            }
+            out.push(if c == '\n' { '\n' } else { ' ' });
+            continue;
+        }
+        if in_string {
+            if c == '\\' {
+                out.push(' ');
+                if let Some(n) = chars.next() {
+                    out.push(if n == '\n' { '\n' } else { ' ' });
+                }
+                continue;
+            }
+            if c == '"' {
+                out.push('"');
+                in_string = false;
+                continue;
+            }
+            out.push(if c == '\n' { '\n' } else { ' ' });
+            continue;
+        }
+        if c == '#' || (c == '/' && chars.peek() == Some(&'/')) {
+            in_line = true;
+            out.push(' ');
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'*') {
+            in_block = true;
+            out.push(' ');
+            continue;
+        }
+        out.push(c);
+        if c == '"' {
+            in_string = true;
+        }
+    }
+    out
+}
+
+/// String-method spellings that lower to a `str_*` builtin (README:
+/// `s.upper()` is exactly `str_to_upper(s)`).
+const METHOD_ALIASES: &[(&str, &str)] = &[
+    ("upper", "str_to_upper"),
+    ("lower", "str_to_lower"),
+    ("len", "str_length"),
+    ("reverse", "str_reverse"),
+    ("trim", "str_trim"),
+    ("strip", "str_trim"),
+    ("ltrim", "str_lstrip"),
+    ("lstrip", "str_lstrip"),
+    ("rtrim", "str_rstrip"),
+    ("rstrip", "str_rstrip"),
+    ("capitalize", "str_capitalize"),
+    ("title", "str_title"),
+    ("startswith", "str_starts_with"),
+    ("starts_with", "str_starts_with"),
+    ("endswith", "str_ends_with"),
+    ("ends_with", "str_ends_with"),
+    ("indexof", "str_index_of"),
+    ("index_of", "str_index_of"),
+    ("find", "str_index_of"),
+    ("rfind", "str_last_index_of"),
+    ("last_index_of", "str_last_index_of"),
+    ("contains", "str_contains"),
+    ("count", "str_count"),
+    ("replace", "str_replace"),
+    ("repeat", "str_repeat"),
+    ("substring", "str_substring"),
+    ("slice", "str_substring"),
+    ("get", "str_char_at"),
+    ("charat", "str_char_at"),
+    ("char_at", "str_char_at"),
+    ("is_empty", "str_is_empty"),
+    ("isempty", "str_is_empty"),
+    ("is_ascii", "str_is_ascii"),
+    ("isascii", "str_is_ascii"),
+    ("to_i64", "str_to_i64"),
+    ("toi64", "str_to_i64"),
+    ("to_f64", "str_to_f64"),
+    ("tof64", "str_to_f64"),
+    ("to_bool", "str_to_bool"),
+    ("tobool", "str_to_bool"),
+];
+
+fn split_params(signature: &str) -> Vec<String> {
+    let Some(open) = signature.find('(') else {
+        return Vec::new();
+    };
+    let mut depth = 0i32;
+    let mut close = None;
+    for (i, c) in signature[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(close) = close else {
+        return Vec::new();
+    };
+    let inner = &signature[open + 1..close];
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut d = 0i32;
+    for c in inner.chars() {
+        match c {
+            '(' | '[' | '{' => {
+                d += 1;
+                cur.push(c);
+            }
+            ')' | ']' | '}' => {
+                d -= 1;
+                cur.push(c);
+            }
+            ',' if d == 0 => {
+                parts.push(cur.trim().to_string());
+                cur = String::new();
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        parts.push(cur.trim().to_string());
+    }
+    parts.into_iter().filter(|p| !p.is_empty()).collect()
+}
+
+/// Signature help at the cursor: the innermost unclosed call's signature
+/// with the active parameter from comma counting. User functions get real
+/// parameters from their declaration; builtins (names-only table) get a
+/// generic label.
+pub fn signature_help(text: &str, line: usize, character: usize) -> Option<Value> {
+    let (byte_col, _) = split_position(text, line, character)?;
+    let mut offset = 0usize;
+    for l in text.lines().take(line) {
+        offset += l.len() + 1;
+    }
+    offset = offset.saturating_add(byte_col).min(text.len());
+    let masked = mask_prefix(text, offset);
+    let mut depth = 0i32;
+    let mut open: Option<usize> = None;
+    for i in (0..masked.len()).rev() {
+        match masked[i] {
+            ')' => depth += 1,
+            '(' => {
+                if depth == 0 {
+                    open = Some(i);
+                    break;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    let open = open?;
+    let mut end = open;
+    while end > 0 && (masked[end - 1] == ' ' || masked[end - 1] == '\t') {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && (is_ident_char(masked[start - 1]) || masked[start - 1] == '.') {
+        start -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    let callee: String = masked[start..end].iter().collect();
+    let method = callee.rsplit('.').next().unwrap_or(&callee);
+    let mut active = 0usize;
+    let mut d = 0i32;
+    for &c in &masked[open + 1..] {
+        match c {
+            '(' | '[' | '{' => d += 1,
+            ')' | ']' | '}' => d -= 1,
+            ',' if d == 0 => active += 1,
+            _ => {}
+        }
+    }
+    let decls = declarations(text);
+    if !callee.contains('.') {
+        if let Some(decl) = decls
+            .iter()
+            .find(|x| x.kind == DeclKind::Function && x.name == method)
+        {
+            let label = decl
+                .signature
+                .trim()
+                .trim_end_matches('{')
+                .trim()
+                .to_string();
+            let parameters: Vec<Value> = split_params(&decl.signature)
+                .iter()
+                .map(|p| json!({"label": p}))
+                .collect();
+            let mut sig = json!({"label": label, "parameters": parameters});
+            if !decl.doc.is_empty() {
+                sig["documentation"] =
+                    json!({"kind": "markdown", "value": decl.doc.join("\n")});
+            }
+            return Some(
+                json!({"signatures": [sig], "activeSignature": 0, "activeParameter": active}),
+            );
+        }
+    }
+    let is_builtin = crate::builtins::BUILTINS.contains(&method)
+        || crate::builtins::RAW_EXTERNALS.contains(&method)
+        || METHOD_ALIASES
+            .iter()
+            .any(|(m, b)| *m == method && crate::builtins::BUILTINS.contains(b));
+    if is_builtin {
+        return Some(json!({
+            "signatures": [{"label": format!("{}(…)", callee), "parameters": []}],
+            "activeSignature": 0,
+            "activeParameter": 0
+        }));
+    }
+    None
+}
+
+/// Every occurrence of the word under the cursor, for editor highlighting.
+pub fn document_highlight(text: &str, line: usize, character: usize) -> Vec<Value> {
+    let Some((name, _, _)) = word_at(text, line, character) else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    references(text, &name)
+        .into_iter()
+        .map(|(l, start, end)| {
+            let lt = lines.get(l).copied().unwrap_or("");
+            json!({
+                "range": {
+                    "start": {"line": l, "character": utf16_col(lt, start)},
+                    "end": {"line": l, "character": utf16_col(lt, end)}
+                },
+                "kind": 1
+            })
+        })
+        .collect()
+}
+
+/// Brace/paren/bracket folding ranges (multi-line spans only). Tolerant of
+/// imbalance mid-typing: unmatched closers are ignored.
+pub fn folding_ranges(text: &str) -> Vec<Value> {
+    let mut stack: Vec<(usize, char)> = Vec::new();
+    let mut out: Vec<Value> = Vec::new();
+    for (ln, raw) in text.lines().enumerate() {
+        let code = blank_comments_and_strings(raw);
+        for c in code.chars() {
+            match c {
+                '{' | '(' | '[' => stack.push((ln, c)),
+                '}' | ')' | ']' => {
+                    let want = match c {
+                        '}' => '{',
+                        ')' => '(',
+                        _ => '[',
+                    };
+                    if let Some(pos) = stack.iter().rposition(|&(_, k)| k == want) {
+                        let (start, _) = stack.remove(pos);
+                        if ln > start {
+                            out.push(json!({"startLine": start, "endLine": ln - 1}));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort_by_key(|r| r["startLine"].as_u64().unwrap_or(0));
+    out
+}
+/// The renameable symbol under the cursor: a top-level `fn`/`struct`/`enum`
+/// name. Locals are refused on purpose — another same-named local in a
+/// different scope is a different binding, and whole-word renaming it would
+/// silently corrupt the other scope. (Rust-analyzer/gopls refuse or scope
+/// renames the same way; a wrong rename is worse than no rename.)
+pub fn rename_target(text: &str, line: usize, character: usize) -> Option<String> {
+    let (name, _, _) = word_at(text, line, character)?;
+    let decl = declarations(text).into_iter().find(|d| d.name == name)?;
+    if decl.kind == DeclKind::Local {
+        return None;
+    }
+    Some(name)
+}
+
+/// Whole-word edits renaming `name` to `new_name` in one document,
+/// outside comments and strings (via [references]).
+pub fn rename_edits(text: &str, uri: &str, name: &str, new_name: &str) -> Vec<Value> {
+    let lines: Vec<&str> = text.lines().collect();
+    references(text, name)
+        .into_iter()
+        .map(|(l, start, end)| {
+            let lt = lines.get(l).copied().unwrap_or("");
+            json!({
+                "range": location(uri, l, lt, start, end)["range"],
+                "newText": new_name
+            })
+        })
+        .collect()
+}
+
+/// Parameter-name inlay hints at user-function call sites
+/// (`add(a: 1, b: 2)`), in the style of rust-analyzer/TypeScript.
+/// Only arguments of functions declared in this document are hinted;
+/// arguments already starting with `name:` and empty slots are skipped.
+pub fn inlay_hints(text: &str) -> Vec<Value> {
+    use std::collections::HashMap;
+    let masked = mask_prefix(text, text.len());
+    let lines: Vec<&str> = text.lines().collect();
+    let mut line_starts: Vec<usize> = vec![0];
+    for (i, c) in masked.iter().enumerate() {
+        if *c == '\n' {
+            line_starts.push(i + 1);
+        }
+    }
+    let pos_of = |char_idx: usize| -> (usize, usize) {
+        let line = match line_starts.binary_search(&char_idx) {
+            Ok(l) => l,
+            Err(l) => l.saturating_sub(1),
+        };
+        let lt = lines.get(line).copied().unwrap_or("");
+        let col_chars = char_idx - line_starts.get(line).copied().unwrap_or(0);
+        let byte_col = lt
+            .char_indices()
+            .nth(col_chars)
+            .map(|(b, _)| b)
+            .unwrap_or(lt.len());
+        (line, utf16_col(lt, byte_col))
+    };
+    let fn_params: HashMap<String, Vec<String>> = declarations(text)
+        .into_iter()
+        .filter(|d| d.kind == DeclKind::Function)
+        .map(|d| (d.name.clone(), split_params(&d.signature)))
+        .collect();
+    let mut hints: Vec<Value> = Vec::new();
+    let mut i = 0usize;
+    'outer: while i < masked.len() {
+        if !is_ident_start(masked[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < masked.len() && is_ident_char(masked[i]) {
+            i += 1;
+        }
+        let name: String = masked[start..i].iter().collect();
+        let prev_ok = start == 0 || !(is_ident_char(masked[start - 1]) || masked[start - 1] == '.');
+        let mut j = i;
+        while j < masked.len() && (masked[j] == ' ' || masked[j] == '\t') {
+            j += 1;
+        }
+        if !prev_ok || j >= masked.len() || masked[j] != '(' {
+            continue;
+        }
+        let Some(params) = fn_params.get(&name) else {
+            continue;
+        };
+        let mut depth = 0i32;
+        let mut arg_start = j + 1;
+        let mut arg_idx = 0usize;
+        let mut k = j + 1;
+        while k < masked.len() {
+            match masked[k] {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    if depth == 0 {
+                        break;
+                    }
+                    depth -= 1;
+                }
+                ',' if depth == 0 => {
+                    if hints.len() >= 200 {
+                        break 'outer;
+                    }
+                    push_arg_hint(&masked, &mut hints, params, arg_start, k, arg_idx, &pos_of);
+                    arg_idx += 1;
+                    arg_start = k + 1;
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        if k < masked.len() && hints.len() < 200 {
+            push_arg_hint(&masked, &mut hints, params, arg_start, k, arg_idx, &pos_of);
+        }
+    }
+    hints
+}
+
+fn push_arg_hint<F: Fn(usize) -> (usize, usize)>(
+    masked: &[char],
+    hints: &mut Vec<Value>,
+    params: &[String],
+    span_start: usize,
+    span_end: usize,
+    arg_idx: usize,
+    pos_of: &F,
+) {
+    let Some(param) = params.get(arg_idx) else {
+        return;
+    };
+    let param_name = param.split(':').next().unwrap_or("").trim();
+    if param_name.is_empty() {
+        return;
+    }
+    let mut p = span_start;
+    while p < span_end && (masked[p] == ' ' || masked[p] == '\t' || masked[p] == '\n' || masked[p] == '\r') {
+        p += 1;
+    }
+    if p >= span_end {
+        return;
+    }
+    let arg_text: String = masked[p..span_end].iter().collect();
+    if arg_text.trim_start().starts_with(&format!("{param_name}:")) {
+        return;
+    }
+    let (line, character) = pos_of(p);
+    hints.push(json!({
+        "position": {"line": line, "character": character},
+        "label": format!("{param_name}: "),
+        "kind": 1
+    }));
+}
