@@ -53,7 +53,11 @@ This repository ships `.vscode/settings.json` pointing
 at the workspace `./flintc`, so opening the Flint folder itself works
 with zero configuration once those binaries are built. Outside this
 repo, set `flint.lsp.serverPath` / `flint.lsp.arguments` only if your
-binaries live elsewhere. Diagnostics come from the real compiler
+binaries live elsewhere. If the server still reports "compiler
+unavailable", note it does not trust `PATH` alone (GUI-launched servers
+inherit a minimal one): it also searches the workspace root and its
+subfolders, `~/.local/bin`, and Homebrew prefixes for `flintc`.
+Diagnostics come from the real compiler
 (compile-only mode — your program is never executed by the editor).
 
 ## Configuration

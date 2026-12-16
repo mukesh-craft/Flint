@@ -38,7 +38,7 @@ struct Doc {
 #[derive(Clone)]
 struct ServerState {
     docs: Arc<Mutex<HashMap<String, Doc>>>,
-    flintc: PathBuf,
+    flintc: Arc<Mutex<PathBuf>>,
     next_generation: Arc<Mutex<u64>>,
     root_path: Arc<Mutex<Option<PathBuf>>>,
     diag_tx: Sender<CompileJob>,
@@ -59,7 +59,7 @@ fn main() {
     let (diag_tx, diag_rx) = mpsc::channel::<CompileJob>();
     let state = ServerState {
         docs: Arc::new(Mutex::new(HashMap::new())),
-        flintc,
+        flintc: Arc::new(Mutex::new(flintc)),
         next_generation: Arc::new(Mutex::new(0)),
         root_path: Arc::new(Mutex::new(None)),
         diag_tx,
@@ -124,11 +124,66 @@ fn resolve_flintc(args: &[String]) -> PathBuf {
             }
         }
     }
+    // Ancestor walk: a server built inside a checkout (editors/vscode/bin/)
+    // finds the checkout's ./flintc a few levels up.
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(|p| p.to_path_buf());
+        for _ in 0..4 {
+            match dir {
+                Some(d) => {
+                    let cand = d.join("flintc");
+                    if cand.exists() {
+                        return cand;
+                    }
+                    dir = d.parent().map(|p| p.to_path_buf());
+                }
+                None => break,
+            }
+        }
+    }
     PathBuf::from("flintc")
 }
 
 /// Routes one message. Returns a reply for requests, `None` for
 /// notifications and for methods that reply some other way.
+/// Locates a `flintc` binary without relying on the server process's PATH
+/// (GUI-launched editors inherit a minimal PATH that rarely includes
+/// ~/.local/bin or Homebrew). Order: <root>/flintc, then any immediate
+/// subdirectory's flintc (workspace opened on a parent folder), then the
+/// well-known install spots.
+fn find_flintc_near(root: &std::path::Path) -> Option<PathBuf> {
+    let direct = root.join("flintc");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut subdirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
+        for dir in subdirs {
+            let cand = dir.join("flintc");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let cand = PathBuf::from(home).join(".local/bin/flintc");
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    for cand in ["/opt/homebrew/bin/flintc", "/usr/local/bin/flintc"] {
+        let p = PathBuf::from(cand);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
 fn handle(state: &ServerState, msg: &Value) -> Option<Value> {
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let id = msg.get("id").cloned();
@@ -140,6 +195,23 @@ fn handle(state: &ServerState, msg: &Value) -> Option<Value> {
         "initialize" => {
             if let Some(root) = root_from_params(&params) {
                 *state.root_path.lock().unwrap() = Some(root);
+            }
+            {
+                // Re-resolve a bare/unfound compiler against the workspace
+                // root: GUI-launched servers rarely inherit a useful PATH.
+                let mut cur = state.flintc.lock().unwrap();
+                let bare = cur.parent().map(|p| p.as_os_str().is_empty()).unwrap_or(true);
+                if bare || !cur.exists() {
+                    let found = state
+                        .root_path
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .and_then(|r| find_flintc_near(r));
+                    if let Some(found) = found {
+                        *cur = found;
+                    }
+                }
             }
             Some(response(
                 id.as_ref().unwrap(),
@@ -264,7 +336,8 @@ fn handle(state: &ServerState, msg: &Value) -> Option<Value> {
         }
         "textDocument/formatting" => {
             let (_, text) = doc_of(state, &params);
-            let result = match diagnostics::format_with_flint_fmt(&state.flintc, &text) {
+            let flintc = state.flintc.lock().unwrap().clone();
+            let result = match diagnostics::format_with_flint_fmt(&flintc, &text) {
                 Some(out) if out != text => {
                     let (end_line, end_ch) = position_end_of_text(&text);
                     json!([{
@@ -677,7 +750,8 @@ fn diagnostics_worker(state: ServerState, rx: Receiver<CompileJob>) {
             continue;
         }
 
-        let diags = diagnostics::check(&state.flintc, &job.text);
+        let flintc = state.flintc.lock().unwrap().clone();
+        let diags = diagnostics::check(&flintc, &job.text);
         let payload: Vec<Value> = diags.iter().map(|d| d.to_json()).collect();
         let msg = notification(
             "textDocument/publishDiagnostics",
@@ -772,7 +846,7 @@ mod tests {
         std::mem::forget(rx);
         ServerState {
             docs: Arc::new(Mutex::new(HashMap::new())),
-            flintc: PathBuf::from("flintc"),
+            flintc: Arc::new(Mutex::new(PathBuf::from("flintc"))),
             next_generation: Arc::new(Mutex::new(0)),
             root_path: Arc::new(Mutex::new(None)),
             diag_tx: tx,
@@ -917,7 +991,7 @@ mod tests {
         let state = ServerState {
             docs: Arc::new(Mutex::new(HashMap::new())),
             // No flint-fmt next to this compiler and none in the crate dir.
-            flintc: PathBuf::from("/nonexistent-flint-dir-xyz/flintc"),
+            flintc: Arc::new(Mutex::new(PathBuf::from("/nonexistent-flint-dir-xyz/flintc"))),
             next_generation: Arc::new(Mutex::new(0)),
             root_path: Arc::new(Mutex::new(None)),
             diag_tx: tx,
@@ -1020,6 +1094,18 @@ mod tests {
         let labels: Vec<&str> = hints.iter().filter_map(|h| h["label"].as_str()).collect();
         assert!(labels.contains(&"a: "), "first-arg hint: {labels:?}");
         assert!(labels.contains(&"b: "), "second-arg hint: {labels:?}");
+    }
+
+    #[test]
+    fn find_flintc_near_checks_root_then_subdirs() {
+        let base = std::env::temp_dir().join(format!("flint-lsp-find-test-{}", std::process::id()));
+        let sub = base.join("Flint");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("flintc"), "").unwrap();
+        assert_eq!(find_flintc_near(&base), Some(sub.join("flintc")));
+        std::fs::write(base.join("flintc"), "").unwrap();
+        assert_eq!(find_flintc_near(&base), Some(base.join("flintc")));
+        let _ = std::fs::remove_dir_all(&base);
     }
     #[test]
     fn unknown_method_returns_method_not_found() {

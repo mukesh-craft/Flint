@@ -195,7 +195,7 @@ pub extern "C" fn flint_system_cpu_count() -> i64 {
     {
         let mut count: i32 = 0;
         let mut size = core::mem::size_of::<i32>();
-        let rc = unsafe { sysctlbyname(c"hw.ncpu".as_ptr(), &mut count as *mut _ as *mut core::ffi::c_void, &mut size, core::ptr::null_mut(), 0) };
+        let rc = unsafe { platform::sysctlbyname(c"hw.ncpu".as_ptr(), &mut count as *mut _ as *mut core::ffi::c_void, &mut size, core::ptr::null_mut(), 0) };
         return if rc == 0 && count > 0 { count as i64 } else { -1 };
     }
     #[cfg(target_os = "windows")]
@@ -253,7 +253,7 @@ pub extern "C" fn flint_system_memory_total() -> i64 {
     {
         let mut total: u64 = 0;
         let mut size = core::mem::size_of::<u64>();
-        let rc = unsafe { sysctlbyname(c"hw.memsize".as_ptr(), &mut total as *mut _ as *mut core::ffi::c_void, &mut size, core::ptr::null_mut(), 0) };
+        let rc = unsafe { platform::sysctlbyname(c"hw.memsize".as_ptr(), &mut total as *mut _ as *mut core::ffi::c_void, &mut size, core::ptr::null_mut(), 0) };
         return if rc == 0 && total > 0 { total as i64 } else { -1 };
     }
     #[cfg(target_os = "windows")]
@@ -429,7 +429,7 @@ pub extern "C" fn flint_system_os_version() -> i64 {
     {
         let mut version: [u8; 64] = [0; 64];
         let mut size = version.len();
-        let rc = unsafe { sysctlbyname(c"kern.osrelease".as_ptr(), version.as_mut_ptr() as *mut core::ffi::c_void, &mut size, core::ptr::null_mut(), 0) };
+        let rc = unsafe { platform::sysctlbyname(c"kern.osrelease".as_ptr(), version.as_mut_ptr() as *mut core::ffi::c_void, &mut size, core::ptr::null_mut(), 0) };
         if rc != 0 {
             set_error("system: kern.osrelease unavailable");
             return -1;

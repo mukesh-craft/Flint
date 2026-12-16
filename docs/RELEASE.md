@@ -32,3 +32,57 @@
    modules/binaries can never be reused.
 5. Bump `VERSION`, regenerate `sbom.json`, attach both to the tag.
 6. `git tag -s vA.B.C`, `git push --tags`.
+
+## macOS release build (arm64, this machine's recipe)
+
+Built 2026-12-16 for v0.0.23 (LLVM 20.1.8; `driver/VERSIONS` pins
+21.1.8 validated on Termux — see the release notes caveat):
+
+```bash
+brew install llvm@20 python@3.11   # versioned kegs; no bare `python3` symlink
+mkdir -p /tmp/flintshim2
+ln -sf /opt/homebrew/bin/python3.11 /tmp/flintshim2/python3
+ln -sf /opt/homebrew/bin/python3.11-config /tmp/flintshim2/python3-config
+export PATH="/tmp/flintshim2:/opt/homebrew/opt/llvm@20/bin:$PATH"
+rm -f *.o flintc flint flintc_prof   # no stale objects in a release build
+CXX="clang++ -Wno-unused-command-line-argument" bash build.sh
+# (wrapper: Homebrew clang errors on the unused -pie flag under -Werror;
+#  shim: macOS system python3 has no python3-config)
+```
+
+Stage a flat tree (runtime objects live next to `flintc` — see `rtObj`
+in `src/main.cpp`; `import "std.json"` resolves via `<compilerDir>/std`,
+so the modules ship nested at `std/std/`):
+
+```bash
+STAGE=/tmp/flint-release/flint-0.0.23-macos-arm64
+mkdir -p "$STAGE/lib" "$STAGE/std/std"
+cp flintc flint *.o "$STAGE/"
+cp std/*.fl "$STAGE/std/std/"
+cp LICENSE "$STAGE/"
+cp /opt/homebrew/opt/llvm@20/lib/libLLVM.dylib "$STAGE/lib/"
+cp /opt/homebrew/opt/zstd/lib/libzstd.1.dylib "$STAGE/lib/"
+strip -x "$STAGE/lib/libLLVM.dylib" "$STAGE/lib/libzstd.1.dylib"
+install_name_tool -id @rpath/libLLVM.dylib "$STAGE/lib/libLLVM.dylib"
+install_name_tool -change /opt/homebrew/opt/zstd/lib/libzstd.1.dylib @rpath/libzstd.1.dylib "$STAGE/lib/libLLVM.dylib"
+install_name_tool -id @rpath/libzstd.1.dylib "$STAGE/lib/libzstd.1.dylib"
+install_name_tool -change /opt/homebrew/opt/llvm@20/lib/libLLVM.dylib @rpath/libLLVM.dylib "$STAGE/flintc"
+install_name_tool -add_rpath @loader_path/lib "$STAGE/flintc"   # if no LC_RPATH yet
+codesign --force --sign - "$STAGE/lib/libLLVM.dylib" "$STAGE/lib/libzstd.1.dylib" "$STAGE/flintc" "$STAGE/flint"
+```
+
+Verify in a bare environment (no Homebrew on PATH), then tar + checksum:
+
+```bash
+env -i HOME=/tmp/reltest/home PATH=/usr/bin:/bin TMPDIR=/tmp/reltest/tmp \
+  "$STAGE/flint" run hello.fl    # plus an arrays program and a std.json import
+tar -czf flint-0.0.23-macos-arm64.tar.gz -C /tmp/flint-release flint-0.0.23-macos-arm64
+shasum -a 256 flint-0.0.23-macos-arm64.tar.gz > SHA256SUMS
+python3 tools/sbom.py > sbom.json
+gh release create v0.0.23 --title "Flint 0.0.23" --notes-file NOTES.md \
+  flint-0.0.23-macos-arm64.tar.gz SHA256SUMS sbom.json
+```
+
+Unsigned fallback: without a GPG key on the build machine the tag is
+created unsigned by `gh release create` and binaries are ad-hoc signed;
+say so in the release notes (as v0.0.23 does).

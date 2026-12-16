@@ -13,6 +13,7 @@
 #ifndef FLINT_AEGIS_H
 #define FLINT_AEGIS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus

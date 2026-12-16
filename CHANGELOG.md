@@ -7,6 +7,14 @@ All notable changes to Flint are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Fixed
+
+## [0.0.23] — 2026-12-16
+
+### Added
 - **SAFE-8 / D5 closure: the self-host pipeline now has aggregate equality
   and named function values.** Stage2 parses `fn(T,...) -> R` into the
   space-free atom `F@N@T0;...;R`; stage3 lowers recursive struct equality,

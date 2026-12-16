@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <inttypes.h>
 #include <stdbool.h>
+#include <limits.h>
 // v0.0.20 PORT: POSIX sockets vs Winsock2. MinGW provides the BSD headers, so
 // this branch only triggers for MSVC-style toolchains (_WIN32 without the
 // POSIX socket headers). Link Windows programs with -lws2_32.
