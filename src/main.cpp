@@ -22023,6 +22023,10 @@ int main(int argc, char* argv[]) {
         // so flintc works from a project directory as well as from the
         // compiler's own tree.
         gRuntimeDir = compilerDir;
+        // Dotted imports ("std.json" -> std/json.fl) search these in order.
+        // The compiler's own directory must be among them or stdlib imports
+        // only resolve when the caller runs from the compiler's tree root.
+        libPaths.push_back(compilerDir);
         libPaths.push_back(compilerDir + "/std");
         libPaths.push_back("./std");
     }

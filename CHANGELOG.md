@@ -11,6 +11,12 @@ All notable changes to Flint are documented here. Format follows
 ### Changed
 
 ### Fixed
+- **Stdlib imports resolve from any working directory.** The compiler's
+  own directory is now in the module search path (before
+  `<compilerDir>/std`), so `import "std.json"` and friends work from any
+  folder — previously they only resolved when run from the compiler
+  tree root (or via the cwd fallback). Found while cutting the macOS
+  release; the staged tarball's nested `std/std/` layout keeps working.
 
 ## [0.0.23] — 2026-12-16
 
