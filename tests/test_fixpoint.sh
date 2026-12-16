@@ -22,7 +22,7 @@ else
   if [ $? -ne 0 ]; then echo "fixpoint: AOT build failed"; exit 1; fi
 fi
 pass=0; fail=""
-for f in $(find tests tutorial benchmarks examples stage1 stage2 agent-bench -name "*.fl" | grep -v "stage1/lex_edge.fl\|stage1/lex_err.fl" | sort); do
+for f in $(find tests tutorial benchmarks examples stage1 stage2 agent-bench -name "*.fl" | grep -v "stage1/lex_edge.fl\|stage1/lex_err.fl\|tests/differential/t_scopebad.fl" | sort); do
   if [ -n "$SELF_DIR" ] && [ -x "$SELF_DIR/parse.0" ]; then
     timeout -s KILL 120 "$SELF_DIR/parse.0" --fixpoint "$f" > /dev/null 2>&1
   else

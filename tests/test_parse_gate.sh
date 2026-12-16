@@ -3,6 +3,8 @@
 # Exclusions (both fail in C++ too — verified):
 #   stage1/lex_edge.fl — token-valid but syntax-invalid (`=>` in expr)
 #   stage1/lex_err.fl  — lexer errors (parse driver rejects before parsing)
+#   tests/differential/t_scopebad.fl — shadow redeclaration: C++ E0135,
+#     stage2 parse error (both reject; differential both-reject fixture)
 # Usage: bash tests/test_parse_gate.sh [path/to/flintc]   (default: ./flintc)
 set -u
 FLINTC="${1:-./flintc}"
@@ -11,7 +13,7 @@ if [ -n "$SELF_DIR" ] && [ -x "$SELF_DIR/parse.0" ] && [ -x "$SELF_DIR/lex.0" ];
   echo "using SELF_DIR $SELF_DIR for parse/lex" >&2
 fi
 pass=0; fail=""
-for f in $(find tests tutorial benchmarks examples stage1 stage2 agent-bench -name "*.fl" | grep -v "stage1/lex_edge.fl\|stage1/lex_err.fl" | sort); do
+for f in $(find tests tutorial benchmarks examples stage1 stage2 agent-bench -name "*.fl" | grep -v "stage1/lex_edge.fl\|stage1/lex_err.fl\|tests/differential/t_scopebad.fl" | sort); do
   if [ -n "$SELF_DIR" ] && [ -x "$SELF_DIR/parse.0" ]; then
     timeout -s KILL 60 "$SELF_DIR/parse.0" "$f" > /dev/null 2>&1
   else

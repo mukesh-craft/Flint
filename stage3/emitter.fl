@@ -47,9 +47,17 @@ ETYPEMAP = map {
 mut ESCOPE: i64 = 1
 # Local versions: name -> decl count (shadowing/redeclaration emits a fresh
 # alloca; version 0 keeps the legacy `%nm.addr` name for stable goldens).
-EVERSION = map {
+mut EVERSION = map {
     "": 0
 }
+# Emit-time version cursor (name -> current version), reset per fn so it
+# walks in lockstep with the pre-pass bump order (see e_declare_var).
+mut ECURVER = map {
+    "": 0
+}
+# Block-scope frames: rows [name, prevCurVer, prevEType] recorded on
+# first declare inside the block; popped (restored) at block exit.
+mut EFRAMES = vecp_new()
 # ---- G2: function signature registry (pre-scan pass) ----
 # Flint vecs hold i64 only, so default-arg S-expr texts live concatenated
 # in ESIGTEXT; EFPOFF/EFPLEN locate each param's default (off -1 = none).
@@ -156,6 +164,9 @@ ELAMFN = map {
     "": 0
 }
 ELAMNCAP = vec_new()
+ELAMCAPB = vec_new()
+ELAMSYM = vec_new()
+ELAMWRAPV = vecp_new()
 ELAMOFF = vec_new()
 ELAMLEN = vec_new()
 mut ELAMTEXT: str = ""
@@ -167,6 +178,8 @@ mut EFNID: i64 = 0
 mut ELAMFREE: str = ""
 mut ELAMBOUND: str = ""
 mut ELAMASSIGN: str = ""
+mut ELAMENVVAL: str = ""
+mut ELAMNOCLOSE: i64 = 0
 # Cap name/code scratch (offsets into ESIGTEXT + parallel code vec).
 ELAMCAPO = vec_new()
 ELAMCAPL = vec_new()
@@ -469,6 +482,16 @@ fn e_decl_lambda(nm: str) -> i64 {
     vec_push(EFNPB, vec_len(EFPTYPE))
     vec_push(EFNEXT, 0)
     EFNMAP.set(gen, fnidx)
+    # Hidden env parameter first: the outlined fn reads captures from the
+    # heap env struct (see e_var_rd cap hook), so the lambda value can
+    # escape its defining frame like C++ env boxes.
+    enoff9 = str_length(ESIGTEXT)
+    ESIGTEXT = ESIGTEXT + "lam.env"
+    vec_push(EFPNOff, enoff9)
+    vec_push(EFPNLen, 7)
+    vec_push(EFPTYPE, 8)
+    vec_push(EFPOFF, -1)
+    vec_push(EFPLEN, 0)
     mut n: i64 = 0
     mut go: i64 = 1
     mut ok: i64 = 1
@@ -554,12 +577,14 @@ fn e_decl_lambda(nm: str) -> i64 {
     bstart = e_pos()
     e_skip_value()
     bend = e_pos()
-    e_skip()
-    if e_peek() == 41 {
-        e_adv()
-    } else {
-        EERR = EERR + 1
-        return 0
+    if ELAMNOCLOSE == 0 {
+        e_skip()
+        if e_peek() == 41 {
+            e_adv()
+        } else {
+            EERR = EERR + 1
+            return 0
+        }
     }
     ELAMFREE = "\n"
     ELAMBOUND = "\n"
@@ -619,37 +644,56 @@ fn e_decl_lambda(nm: str) -> i64 {
         }
         ci = ci + 1
     }
-    mut cj: i64 = 0
-    while cj < ncap {
-        foff = vec_get(ELAMCAPO, capbase + cj)
-        fln = vec_get(ELAMCAPL, capbase + cj)
-        fcode = vec_get(ELAMCAPC, capbase + cj)
-        fval = e_var_rd(str_substring(ESIGTEXT, foff, foff + fln))
-        slot = "%lamcap." + i64_to_string(lidx) + "." + i64_to_string(cj)
-        e_emit("  " + slot + " = alloca " + e_llvm_typecode(fcode) + "\n")
-        e_emit("  store " + e_llvm_typecode(fcode) + " " + fval + ", ptr " + slot + "\n")
-        vec_push(EFPTYPE, fcode)
-        vec_push(EFPOFF, -1)
-        vec_push(EFPLEN, 0)
-        fnoff = str_length(ESIGTEXT)
-        ESIGTEXT = ESIGTEXT + str_substring(ESIGTEXT, foff, foff + fln)
-        vec_push(EFPNOff, fnoff)
-        vec_push(EFPNLen, fln)
-        cj = cj + 1
+    if ncap == 0 {
+        ELAMENVVAL = "null"
+    } else {
+        tysb9 = sb_new()
+        sb_append(tysb9, "%lamenv." + i64_to_string(lidx) + " = type {")
+        mut cj9: i64 = 0
+        while cj9 < ncap {
+            if cj9 > 0 {
+                sb_append(tysb9, ", ")
+            }
+            sb_append(tysb9, e_llvm_typecode(vec_get(ELAMCAPC, capbase + cj9)))
+            cj9 = cj9 + 1
+        }
+        sb_append(tysb9, "}\n")
+        tyt9 = sb_build(tysb9)
+        sb_free(tysb9)
+        sb_append(EGLOB, tyt9)
+        str_free(tyt9)
+        szp9 = e_fresh()
+        e_emit("  " + szp9 + " = getelementptr %lamenv." + i64_to_string(lidx) + ", ptr null, i64 1\n")
+        sz9 = e_fresh()
+        e_emit("  " + sz9 + " = ptrtoint ptr " + szp9 + " to i64\n")
+        e_rt_declare("malloc", "3:1")
+        envv9 = e_fresh()
+        e_emit("  " + envv9 + " = call ptr @malloc(i64 " + sz9 + ")\n")
+        mut ck9: i64 = 0
+        while ck9 < ncap {
+            foff = vec_get(ELAMCAPO, capbase + ck9)
+            fln = vec_get(ELAMCAPL, capbase + ck9)
+            fcode = vec_get(ELAMCAPC, capbase + ck9)
+            fval = e_var_rd(str_substring(ESIGTEXT, foff, foff + fln))
+            ep9 = e_fresh()
+            e_emit("  " + ep9 + " = getelementptr %lamenv." + i64_to_string(lidx) + ", ptr " + envv9 + ", i32 0, i32 " + i64_to_string(ck9) + "\n")
+            e_emit("  store " + e_llvm_typecode(fcode) + " " + fval + ", ptr " + ep9 + "\n")
+            ck9 = ck9 + 1
+        }
+        ELAMENVVAL = envv9
     }
-    vec_set(EFNN, fnidx, n + ncap)
-    csb = sb_new()
-    mut qk: i64 = 0
-    while qk < ncap {
-        qoff = vec_get(ELAMCAPO, capbase + qk)
-        qln = vec_get(ELAMCAPL, capbase + qk)
-        qcode = vec_get(ELAMCAPC, capbase + qk)
-        qnm = str_substring(ESIGTEXT, qoff, qoff + qln)
-        sb_append(csb, "(" + qnm + " " + e_lam_typetext(qcode) + " -) ")
-        qk = qk + 1
+    vec_set(EFNN, fnidx, n + 1)
+    sidx9 = vec_len(EFSN)
+    vec_push(EFSN, n)
+    vec_push(EFSRET, 1)
+    sbase9 = vec_len(EFSTYPE)
+    vec_push(EFSPB, sbase9)
+    mut ui9: i64 = 0
+    while ui9 < n {
+        vec_push(EFSTYPE, vec_get(EFPTYPE, vec_get(EFNPB, fnidx) + 1 + ui9))
+        ui9 = ui9 + 1
     }
-    captext = sb_build(csb)
-    sb_free(csb)
+    vec_push(ELAMSYM, sidx9)
     btxt = str_substring(ESRC, bstart, bend)
     mut bwrap: str = "(block (expr " + btxt + "))"
     bhead = str_substring(btxt, 0, 6)
@@ -657,7 +701,7 @@ fn e_decl_lambda(nm: str) -> i64 {
         bwrap = btxt
     }
     sbs = sb_new()
-    sb_append(sbs, "(fn " + gen + " (tparams) (" + pstext + captext + ") i64 ")
+    sb_append(sbs, "(fn " + gen + " (tparams) ((lam.env ptr -) " + pstext + ") i64 ")
     sb_append(sbs, bwrap)
     sb_append(sbs, ")")
     ftxt = sb_build(sbs)
@@ -666,15 +710,126 @@ fn e_decl_lambda(nm: str) -> i64 {
     ELAMTEXT = ELAMTEXT + ftxt
     vec_push(ELAMOFF, foff)
     vec_push(ELAMLEN, str_length(ftxt))
+    vec_push(ELAMCAPB, capbase)
     vec_push(ELAMNCAP, ncap)
     ELAMMAP.set(nm, lidx)
     ELAMFN.set(nm, EFNCUR)
     ELAMN = ELAMN + 1
     1
 }
-# Call a lambda-bound name (same function only; caps reload from slots).
+# Heap fn-value box for an outlined lambda: {fnptr, envptr} at offsets
+# 0/8. Indirect calls (e_fnval_call) load both and pass env first.
+fn e_lam_box(lidx: i64, envv: str) -> str {
+    e_rt_declare("malloc", "3:1")
+    boxv = e_fresh()
+    e_emit("  " + boxv + " = call ptr @malloc(i64 16)\n")
+    fp0 = e_fresh()
+    e_emit("  " + fp0 + " = getelementptr i8, ptr " + boxv + ", i64 0\n")
+    e_emit("  store ptr @lam." + i64_to_string(lidx) + ", ptr " + fp0 + "\n")
+    ep0 = e_fresh()
+    e_emit("  " + ep0 + " = getelementptr i8, ptr " + boxv + ", i64 8\n")
+    e_emit("  store ptr " + envv + ", ptr " + ep0 + "\n")
+    boxv
+}
+# Indirect call through a captured lambda value (cap read via env hook).
+fn e_call_cap_value(name: str) -> str {
+    src9 = ELAMMAP.get(name)
+    syn9 = vec_get(ELAMSYM, src9)
+    n9 = vec_get(EFSN, syn9)
+    base9 = vec_get(EFSPB, syn9)
+    ret9 = vec_get(EFSRET, syn9)
+    box9 = e_var_rd(name)
+    sb = sb_new()
+    mut i9: i64 = 0
+    mut ok9: i64 = 1
+    mut go9: i64 = 1
+    while go9 == 1 {
+        e_skip()
+        if e_peek() == 41 {
+            go9 = 0
+        } else {
+            if i9 > 0 {
+                sb_append(sb, ", ")
+            }
+            a9 = e_expr()
+            ac9 = ETYPE
+            if i9 < n9 {
+                want9 = vec_get(EFSTYPE, base9 + i9)
+                esv9 = EERR
+                cv9 = e_conv(a9, ac9, want9)
+                if EERR == esv9 {
+                    sb_append(sb, e_llvm_typecode(want9) + " " + cv9)
+                } else {
+                    EERR = EERR + 1
+                    print("emit error[E0145]: arg type mismatch calling")
+                    print(name)
+                    ok9 = 0
+                }
+            } else {
+                EERR = EERR + 1
+                print("emit error[E0258]: too many args calling")
+                print(name)
+                ok9 = 0
+            }
+            i9 = i9 + 1
+        }
+    }
+    if i9 < n9 {
+        EERR = EERR + 1
+        print("emit error[E0320]: missing arg calling function value")
+        print(name)
+        ok9 = 0
+    }
+    argstr9 = sb_build(sb)
+    sb_free(sb)
+    if ok9 == 0 {
+        ETYPE = 0
+        ""
+    } else {
+        fnp9 = e_fresh()
+        e_emit("  " + fnp9 + " = load ptr, ptr " + box9 + "\n")
+        gep9 = e_fresh()
+        e_emit("  " + gep9 + " = getelementptr i8, ptr " + box9 + ", i64 8\n")
+        env9 = e_fresh()
+        e_emit("  " + env9 + " = load ptr, ptr " + gep9 + "\n")
+        mut argstr2: str = "ptr " + env9
+        if argstr9 != "" {
+            argstr2 = "ptr " + env9 + ", " + argstr9
+        }
+        if ret9 == 0 {
+            e_emit("  call void " + fnp9 + "(" + argstr2 + ")\n")
+            ETYPE = 0
+            ""
+        } else {
+            t9 = e_fresh()
+            e_emit("  " + t9 + " = call " + e_llvm_typecode(ret9) + " " + fnp9 + "(" + argstr2 + ")\n")
+            ETYPE = ret9
+            t9
+        }
+    }
+}
+# Call a lambda-bound name (caps reload from the heap env; see e_decl_lambda).
 # Parses args up to `)`; the closing paren belongs to the caller.
 fn e_lambda_call(name: str) -> str {
+    # Captured-lambda call inside an outlined lambda: the name is a cap
+    # of the lambda being emitted, so call through its boxed value.
+    if ELAMCUR >= 0 {
+        cb9 = vec_get(ELAMCAPB, ELAMCUR)
+        cn9 = vec_get(ELAMNCAP, ELAMCUR)
+        mut cj9: i64 = 0
+        mut iscap9: i64 = 0
+        while cj9 < cn9 {
+            coff9 = vec_get(ELAMCAPO, cb9 + cj9)
+            cln9 = vec_get(ELAMCAPL, cb9 + cj9)
+            if str_compare(str_substring(ESIGTEXT, coff9, coff9 + cln9), name) == 0 {
+                iscap9 = 1
+            }
+            cj9 = cj9 + 1
+        }
+        if iscap9 == 1 {
+            return e_call_cap_value(name)
+        }
+    }
     lidx = ELAMMAP.get(name)
     dfn = ELAMFN.get(name)
     cur = EFNCUR
@@ -685,6 +840,10 @@ fn e_lambda_call(name: str) -> str {
     } else {
         if lidx == alm {
             samefn = 1
+        } else {
+            if EGNAME.has(name) == 1 {
+                samefn = 1
+            }
         }
     }
     if samefn == 0 {
@@ -697,10 +856,12 @@ fn e_lambda_call(name: str) -> str {
     fidx = e_sig_lookup(gen)
     n = vec_get(EFNN, fidx)
     base = vec_get(EFNPB, fidx)
-    ncap = vec_get(ELAMNCAP, lidx)
-    nuser = n - ncap
+    nuser = n - 1
+    envv = e_fresh()
+    e_emit("  " + envv + " = load ptr, ptr " + e_var_addr(name) + "\n")
     sb = sb_new()
-    mut ne: i64 = 0
+    sb_append(sb, "ptr " + envv)
+    mut ne: i64 = 1
     mut ok: i64 = 1
     mut ui: i64 = 0
     mut go: i64 = 1
@@ -715,7 +876,7 @@ fn e_lambda_call(name: str) -> str {
                 }
                 a = e_expr()
                 ac = ETYPE
-                want = vec_get(EFPTYPE, base + ui)
+                want = vec_get(EFPTYPE, base + 1 + ui)
                 esv = EERR
                 cv = e_conv(a, ac, want)
                 er2 = EERR
@@ -741,8 +902,8 @@ fn e_lambda_call(name: str) -> str {
         if ne > 0 {
             sb_append(sb, ", ")
         }
-        want2 = vec_get(EFPTYPE, base + ui)
-        off = vec_get(EFPOFF, base + ui)
+        want2 = vec_get(EFPTYPE, base + 1 + ui)
+        off = vec_get(EFPOFF, base + 1 + ui)
         if off == -1 {
             EERR = EERR + 1
             print("emit error[E0221]: missing arg, no default calling lambda")
@@ -766,19 +927,6 @@ fn e_lambda_call(name: str) -> str {
             }
             ui = ui + 1
         }
-    }
-    mut ci: i64 = 0
-    while ci < ncap {
-        if ne > 0 {
-            sb_append(sb, ", ")
-        }
-        wtc = vec_get(EFPTYPE, base + nuser + ci)
-        slot = "%lamcap." + i64_to_string(lidx) + "." + i64_to_string(ci)
-        lv = e_fresh()
-        e_emit("  " + lv + " = load " + e_llvm_typecode(wtc) + ", ptr " + slot + "\n")
-        sb_append(sb, e_llvm_typecode(wtc) + " " + lv)
-        ne = ne + 1
-        ci = ci + 1
     }
     argstr = sb_build(sb)
     sb_free(sb)
@@ -813,6 +961,84 @@ fn e_drain_lambdas() -> i64 {
         EFNCUR = oldcur
         ELAMCUR = oldlam
         li = li + 1
+    }
+    # Synthesize env-first thunks for named functions taken as values:
+    # lamwrap.<idx>(lam.env, user...) -> call @name(user...). Boxes point
+    # at thunks so e_fnval_call is uniform for named + lambda values.
+    mut wi: i64 = 0
+    while wi < vecp_len(ELAMWRAPV) {
+        wnm = vecp_get(ELAMWRAPV, wi)
+        widx = e_sig_lookup(wnm)
+        if widx != -1 {
+            wn = vec_get(EFNN, widx)
+            wbase = vec_get(EFNPB, widx)
+            wret = vec_get(EFNRET, widx)
+            psb = sb_new()
+            sb_append(psb, "(lam.env ptr -) ")
+            argb = sb_new()
+            mut wpi: i64 = 0
+            while wpi < wn {
+                wpn = str_substring(ESIGTEXT, vec_get(EFPNOff, wbase + wpi), vec_get(EFPNOff, wbase + wpi) + vec_get(EFPNLen, wbase + wpi))
+                wpc = vec_get(EFPTYPE, wbase + wpi)
+                mut wpt: str = e_lam_typetext(wpc)
+                if wpc >= 100000 {
+                    wpt = "ptr"
+                }
+                woff = vec_get(EFPOFF, wbase + wpi)
+                mut wdf: str = "-"
+                if woff >= 0 {
+                    wdf = str_substring(ESIGTEXT, woff, woff + vec_get(EFPLEN, wbase + wpi))
+                }
+                sb_append(psb, "(" + wpn + " " + wpt + " " + wdf + ") ")
+                sb_append(argb, "(var " + wpn + ") ")
+                wpi = wpi + 1
+            }
+            ptxt = sb_build(psb)
+            sb_free(psb)
+            atxt = sb_build(argb)
+            sb_free(argb)
+            wtxt = "(fn lamwrap." + i64_to_string(widx) + " (tparams) (" + ptxt + ") " + e_lam_typetext(wret) + " (block (expr (call " + wnm + " " + atxt + "))))"
+            wgen = "lamwrap." + i64_to_string(widx)
+            wfnidx = vec_len(EFNN)
+            vec_push(EFNN, wn + 1)
+            vec_push(EFNRET, wret)
+            vec_push(EFNVAR, 0)
+            vec_push(EFNPB, vec_len(EFPTYPE))
+            vec_push(EFNEXT, 0)
+            EFNMAP.set(wgen, wfnidx)
+            enoff8 = str_length(ESIGTEXT)
+            ESIGTEXT = ESIGTEXT + "lam.env"
+            vec_push(EFPNOff, enoff8)
+            vec_push(EFPNLen, 7)
+            vec_push(EFPTYPE, 8)
+            vec_push(EFPOFF, -1)
+            vec_push(EFPLEN, 0)
+            mut wpi2: i64 = 0
+            while wpi2 < wn {
+                vec_push(EFPTYPE, vec_get(EFPTYPE, wbase + wpi2))
+                vec_push(EFPOFF, vec_get(EFPOFF, wbase + wpi2))
+                vec_push(EFPLEN, vec_get(EFPLEN, wbase + wpi2))
+                vec_push(EFPNOff, vec_get(EFPNOff, wbase + wpi2))
+                vec_push(EFPNLen, vec_get(EFPNLen, wbase + wpi2))
+                wpi2 = wpi2 + 1
+            }
+            saved = ESRC
+            savedp = e_pos()
+            oldcur = EFNCUR
+            oldlam = ELAMCUR
+            ELAMCUR = 0 - 1
+            ESRC = wtxt
+            vec_set(EC, 0, 0)
+            e_form()
+            ESRC = saved
+            vec_set(EC, 0, savedp)
+            EFNCUR = oldcur
+            ELAMCUR = oldlam
+            str_free(ptxt)
+            str_free(atxt)
+            str_free(wtxt)
+        }
+        wi = wi + 1
     }
     1
 }
@@ -2354,11 +2580,247 @@ fn e_idx_set() -> str {
     ETYPE = 0
     ""
 }
+# (idx-compound OP A I RHS): load element, apply op, store back.
+# Single evaluation of base+index (SSA values reused for load+store).
+fn e_idx_compound() -> str {
+    e_skip()
+    op = e_word()
+    a = e_expr()
+    ac = ETYPE
+    i = e_expr()
+    ic = ETYPE
+    if ic != 1 {
+        EERR = EERR + 1
+        print("emit error[E0331]: idx-compound needs i64 index")
+        return ""
+    }
+    mut cur9: str = ""
+    mut cc9: i64 = 0
+    if ac == 11 {
+        EERR = EERR + 1
+        print("emit error[E0151]: bad compound operand")
+        return ""
+    }
+    if ac == 10 {
+        e_rt_declare("flint_vecf_get", e_rt_sig("flint_vecf_get"))
+        t19 = e_fresh()
+        e_emit("  " + t19 + " = call double @flint_vecf_get(ptr " + a + ", i64 " + i + ")\n")
+        cur9 = t19
+        cc9 = 2
+    } else {
+        if ac == 4 || ac == 12 || ac == 13 || ac == 14 {
+            dp9 = e_fresh()
+            e_emit("  " + dp9 + " = extractvalue {{ptr, i64}} " + a + ", 0\n")
+            ln9 = e_fresh()
+            e_emit("  " + ln9 + " = extractvalue {{ptr, i64}} " + a + ", 1\n")
+            e_bounds_inline(i, ln9)
+            ep9 = e_fresh()
+            e_emit("  " + ep9 + " = getelementptr i64, ptr " + dp9 + ", i64 " + i + "\n")
+            t9 = e_fresh()
+            if ac == 12 {
+                e_emit("  " + t9 + " = load double, ptr " + ep9 + "\n")
+                cc9 = 2
+            } else {
+                if ac == 13 {
+                    e_emit("  " + t9 + " = load ptr, ptr " + ep9 + "\n")
+                    cc9 = 3
+                } else {
+                    e_emit("  " + t9 + " = load i64, ptr " + ep9 + "\n")
+                    cc9 = 1
+                }
+            }
+            cur9 = t9
+        } else {
+            if ac == 9 {
+                dp9b = e_fresh()
+                e_emit("  " + dp9b + " = extractvalue {{ptr, i64}} " + a + ", 0\n")
+                ln9b = e_fresh()
+                e_emit("  " + ln9b + " = extractvalue {{ptr, i64}} " + a + ", 1\n")
+                e_bounds_inline(i, ln9b)
+                ep9b = e_fresh()
+                e_emit("  " + ep9b + " = getelementptr i8, ptr " + dp9b + ", i64 " + i + "\n")
+                b9b = e_fresh()
+                e_emit("  " + b9b + " = load i8, ptr " + ep9b + "\n")
+                t9b = e_fresh()
+                e_emit("  " + t9b + " = zext i8 " + b9b + " to i64\n")
+                cur9 = t9b
+                cc9 = 1
+            } else {
+            if ac == 3 {
+                EERR = EERR + 1
+                print("emit error[E0332]: idx-compound needs array (strings are immutable)")
+                return ""
+            }
+            if ac == 6 {
+                EERR = EERR + 1
+                print("emit error[E0333]: idx-compound needs a str key (map keys are strings)")
+                return ""
+            }
+            EERR = EERR + 1
+            print("emit error[E0200]: index needs array or str")
+            return ""
+            }
+        }
+    }
+    r9 = e_expr()
+    rc9 = ETYPE
+    mut rr9: str = str_concat(r9, "")
+    mut rc2: i64 = rc9
+    if ac == 12 {
+        if rc9 == 1 {
+            rr9 = e_fresh()
+            e_emit("  " + rr9 + " = sitofp i64 " + r9 + " to double\n")
+            rc2 = 2
+        }
+    }
+    if cc9 != rc2 {
+        EERR = EERR + 1
+        print("emit error[E0222]: mixed-type binop needs conversion")
+        return ""
+    }
+    mut v9: str = ""
+    if cc9 == 3 {
+        v9 = e_bin_concat(op, cur9, rr9, cc9)
+    } else {
+        if cc9 == 1 {
+            v9 = e_bin_dispatch(op, cur9, rr9, 0)
+        } else {
+            if cc9 == 2 {
+                v9 = e_bin_dispatch(op, cur9, rr9, 1)
+            } else {
+                EERR = EERR + 1
+                print("emit error[E0151]: bad compound operand")
+                return ""
+            }
+        }
+    }
+    vc9 = ETYPE
+    if ac == 10 {
+        mut vv9: str = str_concat(v9, "")
+        if vc9 == 1 {
+            vv9 = e_fresh()
+            e_emit("  " + vv9 + " = sitofp i64 " + v9 + " to double\n")
+        }
+        e_rt_declare("flint_vecf_set", e_rt_sig("flint_vecf_set"))
+        e_emit("  call void @flint_vecf_set(ptr " + a + ", i64 " + i + ", double " + vv9 + ")\n")
+        ETYPE = vc9
+        return v9
+    }
+    if ac == 9 {
+        dp8 = e_fresh()
+        e_emit("  " + dp8 + " = extractvalue {{ptr, i64}} " + a + ", 0\n")
+        ln8 = e_fresh()
+        e_emit("  " + ln8 + " = extractvalue {{ptr, i64}} " + a + ", 1\n")
+        e_bounds_inline(i, ln8)
+        ep8 = e_fresh()
+        e_emit("  " + ep8 + " = getelementptr i8, ptr " + dp8 + ", i64 " + i + "\n")
+        nb8 = e_fresh()
+        e_emit("  " + nb8 + " = trunc i64 " + v9 + " to i8\n")
+        e_emit("  store i8 " + nb8 + ", ptr " + ep8 + "\n")
+        ETYPE = vc9
+        return v9
+    }
+    mut vv29: str = str_concat(v9, "")
+    if ac == 13 {
+        if vc9 != 3 {
+            esv9 = EERR
+            cv9 = e_conv(v9, vc9, 3)
+            if EERR != esv9 {
+                return ""
+            }
+            vv29 = cv9
+        }
+    }
+    if ac == 12 {
+        if vc9 == 1 {
+            vv29 = e_fresh()
+            e_emit("  " + vv29 + " = sitofp i64 " + v9 + " to double\n")
+        }
+    }
+    dp8 = e_fresh()
+    e_emit("  " + dp8 + " = extractvalue {{ptr, i64}} " + a + ", 0\n")
+    ln8 = e_fresh()
+    e_emit("  " + ln8 + " = extractvalue {{ptr, i64}} " + a + ", 1\n")
+    e_bounds_inline(i, ln8)
+    ep8 = e_fresh()
+    e_emit("  " + ep8 + " = getelementptr i64, ptr " + dp8 + ", i64 " + i + "\n")
+    if ac == 12 {
+        e_emit("  store double " + vv29 + ", ptr " + ep8 + "\n")
+    } else {
+        if ac == 13 {
+            e_emit("  store ptr " + vv29 + ", ptr " + ep8 + "\n")
+        } else {
+            e_emit("  store i64 " + vv29 + ", ptr " + ep8 + "\n")
+        }
+    }
+    ETYPE = vc9
+    v9
+}
+# Block-scope frames for emit-time versions.
+fn e_frame_push() -> void {
+    vecp_push(EFRAMES, vecp_new())
+    return
+}
+fn e_frame_record(nm: str) -> void {
+    if vecp_len(EFRAMES) > 0 {
+        fr = vecp_get(EFRAMES, vecp_len(EFRAMES) - 1)
+        mut found: i64 = 0
+        mut i: i64 = 0
+        while i < vecp_len(fr) {
+            row = vecp_get(fr, i)
+            if str_compare(vecp_get(row, 0), nm) == 0 {
+                found = 1
+            }
+            i = i + 1
+        }
+        if found == 0 {
+            mut pv: i64 = -1
+            if ECURVER.has(nm) == 1 {
+                pv = ECURVER.get(nm)
+            }
+            mut pt: i64 = -1
+            if ETYPEMAP.has(nm) == 1 {
+                pt = ETYPEMAP.get(nm)
+            }
+            row2 = vecp_new()
+            vecp_push(row2, nm)
+            vecp_push(row2, int_to_ptr(pv))
+            vecp_push(row2, int_to_ptr(pt))
+            vecp_push(fr, row2)
+        }
+    }
+    return
+}
+fn e_frame_pop() -> void {
+    if vecp_len(EFRAMES) > 0 {
+        fr = vecp_pop(EFRAMES)
+        mut i: i64 = vecp_len(fr) - 1
+        while i >= 0 {
+            row = vecp_get(fr, i)
+            nm0 = vecp_get(row, 0)
+            ECURVER.set(nm0, ptr_to_int(vecp_get(row, 1)))
+            pt2 = ptr_to_int(vecp_get(row, 2))
+            if pt2 < 0 {
+                ETYPEMAP.set(nm0, 0)
+            } else {
+                ETYPEMAP.set(nm0, pt2)
+            }
+            i = i - 1
+        }
+    }
+    return
+}
 # Current alloca name for a local (versioned).
 fn e_var_addr(nm: str) -> str {
-    mut ver: i64 = 0
-    if EVERSION.has(nm) == 1 {
-        ver = EVERSION.get(nm)
+    mut ver: i64 = -1
+    if ECURVER.has(nm) == 1 {
+        ver = ECURVER.get(nm)
+    }
+    if ver < 0 {
+        ver = 0
+        if EVERSION.has(nm) == 1 {
+            ver = EVERSION.get(nm)
+        }
     }
     if ver == 0 {
         "%" + nm + ".addr"
@@ -2369,8 +2831,18 @@ fn e_var_addr(nm: str) -> str {
 # Declare (or redeclare) a local: fresh versioned alloca + store, maps set.
 # Returns the alloca name. Callers pass the already-checked typecode.
 fn e_declare_var(nm: str, code: i64, val: str) -> str {
-    # Store only: the pre-pass bumped versions and emitted every alloca
-    # at function entry (dominance for self-hosting).
+    # Emit-time versioning: bump the per-name emit counter (recorded in
+    # the current block frame for restore at block exit). Versions walk
+    # in the same textual order the pre-pass bumped them, so the slot
+    # names match the allocas the pre-pass emitted at fn entry.
+    e_frame_record(nm)
+    mut nv: i64 = 0
+    if ECURVER.has(nm) == 1 {
+        if ECURVER.get(nm) >= 0 {
+            nv = ECURVER.get(nm) + 1
+        }
+    }
+    ECURVER.set(nm, nv)
     an = e_var_addr(nm)
     e_emit("  store " + e_llvm_typecode(code) + " " + val + ", ptr " + an + "\n")
     EMAP.set(nm, ESCOPE)
@@ -3158,6 +3630,7 @@ fn e_match() -> str {
                     pending = fol
                     e_emit(ab + ":\n")
                     ECUR = ab
+                    e_frame_push()
                     if pbd != "-" {
                         if kk == 2 {
                             if e_match_bind(sc, vx, pvn, pbd, sa) == 0 {
@@ -3221,6 +3694,7 @@ fn e_match() -> str {
                         EERR = EERR + 1
                         ok = 0
                     }
+                    e_frame_pop()
                     ai = ai + 1
                 } else {
                     EERR = EERR + 1
@@ -3530,6 +4004,9 @@ fn e_rt_sig(name: str) -> str {
     }
     if name == "flint_vecp_push" {
         return "0:3,3"
+    }
+    if name == "flint_vecp_pop" {
+        return "3:3"
     }
     # AEGIS leases (codes: 0 void, 1 i64). Lease ids are i64 handles.
     if name == "flint_aegis_alloc" {
@@ -4364,6 +4841,119 @@ fn e_infer_block_tail() -> i64 {
 }
 # Value typecode of `(if C T [E])` with block arms (0 when no mergeable
 # value, mirroring emit's arm-phi rule).
+# Does [bstart, bend) contain a (call ...)/(call-t ...) node? (strings
+# skipped). Used to gate scan-time return inference: inference must not
+# resolve callees that the scan pass has not registered yet.
+fn e_tail_has_call(bstart: i64, bend: i64) -> i64 {
+    saved = e_pos()
+    vec_set(EC, 0, bstart)
+    mut found: i64 = 0
+    mut go: i64 = 1
+    while go == 1 {
+        e_skip()
+        if e_pos() >= bend {
+            go = 0
+        } else {
+            if e_peek() == 40 {
+                if e_at_str() == 1 {
+                    e_skip_str()
+                } else {
+                    e_adv()
+                    e_skip()
+                    w = e_word()
+                    if w == "call" || w == "call-t" {
+                        found = 1
+                    }
+                    str_free(w)
+                }
+            } else {
+                e_adv()
+            }
+        }
+    }
+    vec_set(EC, 0, saved)
+    found
+}
+# Infer an unannotated fn's return code from its body tail (cursor at the
+# body node, restored on return). -1 = cannot infer (caller errors E0241
+# as before). Only call-free tails are inferred; statement tails are void.
+fn e_scan_infer_ret() -> i64 {
+    save = e_pos()
+    mut r: i64 = 0 - 1
+    e_skip()
+    if e_peek() == 40 {
+        e_adv()
+        e_skip()
+        e_word()
+        mut laststart: i64 = -1
+        mut go: i64 = 1
+        while go == 1 {
+            e_skip()
+            if e_peek() == 41 {
+                go = 0
+            } else {
+                if e_peek() == -1 {
+                    go = 0
+                } else {
+                    laststart = e_pos()
+                    e_skip_value()
+                }
+            }
+        }
+        if laststart >= 0 {
+            vec_set(EC, 0, laststart)
+            t9 = e_peek_word()
+            if t9 == "expr" || t9 == "return" {
+                e_adv()
+                e_skip()
+                e_word()
+                e_skip()
+                if e_peek() == 41 {
+                    r = 0
+                } else {
+                    estart = e_pos()
+                    e_skip_value()
+                    eend = e_pos()
+                    if e_tail_has_call(estart, eend) == 0 {
+                        vec_set(EC, 0, estart)
+                        savederr = EERR
+                        code9 = e_infer_init()
+                        if EERR == savederr {
+                            r = code9
+                        }
+                        EERR = savederr
+                    }
+                }
+            } else {
+                if t9 == "if" {
+                    estart2 = laststart
+                    vec_set(EC, 0, estart2)
+                    e_skip_value()
+                    eend2 = e_pos()
+                    if e_tail_has_call(estart2, eend2) == 0 {
+                        vec_set(EC, 0, estart2)
+                        e_adv()
+                        e_skip()
+                        e_word()
+                        savederr2 = EERR
+                        code9b = e_infer_if()
+                        if EERR == savederr2 {
+                            r = code9b
+                        }
+                        EERR = savederr2
+                    }
+                } else {
+                    r = 0
+                }
+            }
+            str_free(t9)
+        } else {
+            r = 0
+        }
+    }
+    vec_set(EC, 0, save)
+    r
+}
 fn e_infer_if() -> i64 {
     e_skip_value()
     mut t1: i64 = 0
@@ -4504,6 +5094,18 @@ fn e_infer_init() -> i64 {
         e_adv()
         e_skip()
         tag = e_word()
+        if tag == "field-set" {
+            e_skip()
+            e_word()
+            e_infer_init()
+            e_skip()
+            e_word()
+            e_infer_init()
+            e_skip_rest()
+            EERR = EERR + 1
+            print("emit error[E0329]: field assignment is not supported (assign the whole struct)")
+            return 0
+        }
         if tag == "bnot" {
             e_skip()
             e_infer_init()
@@ -4620,7 +5222,11 @@ fn e_infer_init() -> i64 {
                                                             }
                                                         }
                                                     } else {
-                                                        if tag == "index" || tag == "index-u" {
+                                                        if tag == "index" || tag == "index-u" || tag == "idx-compound" {
+                                                            if tag == "idx-compound" {
+                                                                e_skip()
+                                                                e_word()
+                                                            }
                                                             bc9 = e_infer_init()
                                                             e_skip_rest()
                                                             if bc9 == 12 {
@@ -5021,20 +5627,74 @@ fn e_slice() -> str {
     s1b
 }
 fn e_var_rd(name: str) -> str {
-    if ELAMMAP.has(name) == 1 {
-        EERR = EERR + 1
-        print("emit error[E0207]: lambdas cannot be passed as values")
-        print(name)
-        return ""
+    # Capture read inside an outlined lambda: load from the heap env
+    # struct field instead of a frozen slot (see e_decl_lambda).
+    if ELAMCUR >= 0 {
+        cb0 = vec_get(ELAMCAPB, ELAMCUR)
+        cn0 = vec_get(ELAMNCAP, ELAMCUR)
+        mut cj0: i64 = 0
+        while cj0 < cn0 {
+            coff0 = vec_get(ELAMCAPO, cb0 + cj0)
+            cln0 = vec_get(ELAMCAPL, cb0 + cj0)
+            if str_compare(str_substring(ESIGTEXT, coff0, coff0 + cln0), name) == 0 {
+                ccode0 = vec_get(ELAMCAPC, cb0 + cj0)
+                envslot0 = e_var_addr("lam.env")
+                envv0 = e_fresh()
+                e_emit("  " + envv0 + " = load ptr, ptr " + envslot0 + "\n")
+                ep0 = e_fresh()
+                e_emit("  " + ep0 + " = getelementptr %lamenv." + i64_to_string(ELAMCUR) + ", ptr " + envv0 + ", i32 0, i32 " + i64_to_string(cj0) + "\n")
+                lv0 = e_fresh()
+                e_emit("  " + lv0 + " = load " + e_llvm_typecode(ccode0) + ", ptr " + ep0 + "\n")
+                ETYPE = ccode0
+                return lv0
+            }
+            cj0 = cj0 + 1
+        }
     }
-    # A named top-level function used as a value. The value is an opaque
-    # function pointer; the fnidx typecode carries its signature so an
-    # indirect call can type and convert its arguments.
+    # A lambda-bound name used as a value: heap box {fn, env} with the
+    # synthetic user-signature code (env is supplied by e_fnval_call).
+    if ELAMMAP.has(name) == 1 {
+        lh9 = ELAMMAP.get(name)
+        envv9 = e_fresh()
+        e_emit("  " + envv9 + " = load ptr, ptr " + e_var_addr(name) + "\n")
+        box9 = e_lam_box(lh9, envv9)
+        ETYPE = EFSCODE + vec_get(ELAMSYM, lh9)
+        return box9
+    }
+    # A named top-level function used as a value: heap box pointing at a
+    # synthesized env-first thunk (drained in e_drain_lambdas), so every
+    # fn value calls through the uniform (env, args...) protocol.
     if ETYPEMAP.has(name) == 0 {
         if EFNMAP.has(name) == 1 {
             idx = EFNMAP.get(name)
+            if vec_get(EFNVAR, idx) == 1 {
+                EERR = EERR + 1
+                print("emit error[E0330]: variadic function cannot be used as a value")
+                print(name)
+                return ""
+            }
+            mut wfound9: i64 = 0
+            mut wi9: i64 = 0
+            while wi9 < vecp_len(ELAMWRAPV) {
+                if str_compare(vecp_get(ELAMWRAPV, wi9), name) == 0 {
+                    wfound9 = 1
+                }
+                wi9 = wi9 + 1
+            }
+            if wfound9 == 0 {
+                vecp_push(ELAMWRAPV, str_concat(name, ""))
+            }
+            e_rt_declare("malloc", "3:1")
+            boxv9 = e_fresh()
+            e_emit("  " + boxv9 + " = call ptr @malloc(i64 16)\n")
+            fp9 = e_fresh()
+            e_emit("  " + fp9 + " = getelementptr i8, ptr " + boxv9 + ", i64 0\n")
+            e_emit("  store ptr @lamwrap." + i64_to_string(idx) + ", ptr " + fp9 + "\n")
+            ep9 = e_fresh()
+            e_emit("  " + ep9 + " = getelementptr i8, ptr " + boxv9 + ", i64 8\n")
+            e_emit("  store ptr null, ptr " + ep9 + "\n")
             ETYPE = EFNCODE + idx
-            return "@" + name
+            return boxv9
         }
     }
     t = e_fresh()
@@ -5052,6 +5712,20 @@ fn e_var_rd(name: str) -> str {
         ETYPE = code
         t
     } else {
+        if ECURVER.has(name) == 1 {
+            if ECURVER.get(name) < 0 {
+                EERR = EERR + 1
+                print("emit error[E0264]: undefined variable")
+                print(name)
+                return ""
+            }
+        }
+        if code == 0 {
+            EERR = EERR + 1
+            print("emit error[E0264]: undefined variable")
+            print(name)
+            return ""
+        }
         if code == 2 {
             e_emit("  " + t + " = load double, ptr " + e_var_addr(name) + "\n")
         } else {
@@ -5511,13 +6185,25 @@ fn e_fnval_call(name: str) -> str {
         ETYPE = 0
         ""
     } else {
+        # Fn values are heap boxes {fnptr, envptr}: load both, call the
+        # fnptr with env first (thunks ignore it for named functions).
+        fnp9 = e_fresh()
+        e_emit("  " + fnp9 + " = load ptr, ptr " + fval + "\n")
+        gep9 = e_fresh()
+        e_emit("  " + gep9 + " = getelementptr i8, ptr " + fval + ", i64 8\n")
+        env9 = e_fresh()
+        e_emit("  " + env9 + " = load ptr, ptr " + gep9 + "\n")
+        mut argstr2: str = "ptr " + env9
+        if argstr != "" {
+            argstr2 = "ptr " + env9 + ", " + argstr
+        }
         if ret == 0 {
-            e_emit("  call void " + fval + "(" + argstr + ")\n")
+            e_emit("  call void " + fnp9 + "(" + argstr2 + ")\n")
             ETYPE = 0
             ""
         } else {
             t = e_fresh()
-            e_emit("  " + t + " = call " + e_llvm_typecode(ret) + " " + fval + "(" + argstr + ")\n")
+            e_emit("  " + t + " = call " + e_llvm_typecode(ret) + " " + fnp9 + "(" + argstr2 + ")\n")
             ETYPE = ret
             t
         }
@@ -5953,6 +6639,20 @@ fn e_expr_tagged(tag: str) -> str {
         ETYPE = 1
         return t
     }
+    if tag == "idx-compound" {
+        return e_idx_compound()
+    }
+    if tag == "field-set" {
+        e_skip()
+        e_word()
+        e_expr()
+        e_skip()
+        e_word()
+        e_expr()
+        EERR = EERR + 1
+        print("emit error[E0329]: field assignment is not supported (assign the whole struct)")
+        return ""
+    }
     if tag == "num" {
         e_num()
     } else {
@@ -6061,9 +6761,14 @@ fn e_expr_tagged(tag: str) -> str {
                                                                                                                 e_unwrap()
                                                                                                             } else {
                                                                                                                 if tag == "lambda" {
-                                                                                                                    EERR = EERR + 1
-                                                                                                                    print("emit error[E0206]: lambda must be bound")
-                                                                                                                    ""
+                                                                                                                    nm9 = "lam." + i64_to_string(ELAMN)
+                                                                                                                    ELAMNOCLOSE = 1
+                                                                                                                    e_decl_lambda(nm9)
+                                                                                                                    ELAMNOCLOSE = 0
+                                                                                                                    lh9 = ELAMMAP.get(nm9)
+                                                                                                                    box9 = e_lam_box(lh9, ELAMENVVAL)
+                                                                                                                    ETYPE = EFSCODE + vec_get(ELAMSYM, lh9)
+                                                                                                                    box9
                                                                                                                 } else {
                                                                                                                     EERR = EERR + 1
                                                                                                                     print("emit error[E0224]: node needs a later group")
@@ -6164,8 +6869,7 @@ fn e_decl() -> i64 {
             e_word()
             e_decl_lambda(nm)
             if ELAMMAP.has(nm) == 1 {
-                lh = ELAMMAP.get(nm)
-                e_declare_var(nm, 8, "@lam." + i64_to_string(lh))
+                e_declare_var(nm, 8, ELAMENVVAL)
                 1
             } else {
                 1
@@ -8110,6 +8814,7 @@ fn e_block() -> i64 {
         }
         # Fresh block: prior termination does not leak in.
         ETERM = 0
+        e_frame_push()
         mut go: i64 = 1
         while go == 1 {
             e_skip()
@@ -8130,18 +8835,21 @@ fn e_block() -> i64 {
             }
         }
         e_skip()
+        mut br: i64 = 0
         if e_peek() == 41 {
             e_adv()
             # 0 error, 1 open, 2 terminated.
             if ETERM == 1 {
-                2
+                br = 2
             } else {
-                1
+                br = 1
             }
         } else {
             EERR = EERR + 1
-            0
+            br = 0
         }
+        e_frame_pop()
+        br
     } else {
         EERR = EERR + 1
         0
@@ -8396,6 +9104,12 @@ fn e_block_single_expr() -> str {
 # or an array/str value. The loop variable is a fresh versioned i64 local;
 # break/continue work via EBREAK/ECONT exactly like while.
 fn e_for() -> i64 {
+    e_frame_push()
+    r9 = e_for_inner()
+    e_frame_pop()
+    r9
+}
+fn e_for_inner() -> i64 {
     e_skip()
     v = e_word()
     e_skip()
@@ -9293,7 +10007,12 @@ fn e_pre_stmt() -> i64 {
                             }
                             e_pre_close()
                         } else {
-                            e_skip_rest()
+                            if tag == "expr" && e_peek_word() == "match" {
+                                e_pre_stmt()
+                                e_pre_close()
+                            } else {
+                                e_skip_rest()
+                            }
                         }
                     }
                 }
@@ -9877,6 +10596,9 @@ fn e_fn_body() -> i64 {
     EFNMAIN = ismain
     EBLOCKEXPR = 0
     EBLOCKCODE = 0
+    EVERSION = map_new()
+    ECURVER = map_new()
+    EFRAMES = vecp_new()
     ECUR = "entry"
     # Entry-hoist pre-pass: params + body decls allocate here (dominance).
     EPHASE = 1
@@ -10908,10 +11630,15 @@ fn e_scan_fn(isdecl: i64, ext: i64) -> i64 {
         if nm == "main" {
             vec_set(EFNRET, fnidx, 1)
         } else {
-            EERR = EERR + 1
-            print("emit error[E0241]: return annotation needed in G2")
-            print(nm)
-            return 0
+            inf9 = e_scan_infer_ret()
+            if inf9 >= 0 {
+                vec_set(EFNRET, fnidx, inf9)
+            } else {
+                EERR = EERR + 1
+                print("emit error[E0241]: return annotation needed in G2")
+                print(nm)
+                return 0
+            }
         }
     } else {
         if ret == "void" {

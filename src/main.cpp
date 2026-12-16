@@ -6947,6 +6947,7 @@ private:
             assign->loc = nameTok.loc;
             return assign;
         }
+        size_t savedPos = getPos();
         auto lhs = parsePostfix(parsePrimary());
         if (!lhs) return nullptr;
         // Index-assign: `a[i] = v` desugars to checked `flint_array_set(a,i,v)`
@@ -6988,6 +6989,92 @@ private:
                 isBytes ? "flint_bytes_set" : setFn, std::move(sargs));
             setCall->loc = aloc;
             return setCall;
+        }
+        // Compound index-assign: `a[i] += e` desugars to
+        // `set(a, i, a[i] + e)` (likewise the other ops). The get side is
+        // re-parsed from the saved token position because AST nodes are
+        // uniquely owned; the index expression is therefore evaluated
+        // twice in this AST path, exactly as if written expanded (the
+        // emit-mode parser below evaluates it once). Without this the
+        // *_EQ token fell through to parseBinaryOpRHS and became a
+        // discarded Compare("+=") — a silent no-op store.
+        if (lhs->kind == NodeKind::Index &&
+            (peek().type == TokenType::PLUS_EQ || peek().type == TokenType::MINUS_EQ ||
+             peek().type == TokenType::STAR_EQ || peek().type == TokenType::SLASH_EQ ||
+             peek().type == TokenType::MODULO_EQ || peek().type == TokenType::AMP_EQ ||
+             peek().type == TokenType::PIPE_EQ || peek().type == TokenType::CARET_EQ ||
+             peek().type == TokenType::SHL_EQ || peek().type == TokenType::SHR_EQ)) {
+            auto* ix = static_cast<IndexExprAST*>(lhs.get());
+            bool isArray = false;
+            bool isBytes = false;
+            std::string setFn = "flint_array_set";
+            if (ix->base && ix->base->kind == NodeKind::Variable) {
+                auto* bv = static_cast<VariableExprAST*>(ix->base.get());
+                auto it = varTypeMap.find(bv->name);
+                if (it != varTypeMap.end()) {
+                    if (it->second.kind == TypeKind::Array) isArray = true;
+                    else if (it->second.kind == TypeKind::Bytes) isBytes = true;
+                    else if (it->second.kind == TypeKind::VecF) { isArray = true; setFn = "flint_vecf_set"; }
+                    else if (it->second.kind == TypeKind::VecP) { isArray = true; setFn = "flint_vecp_set"; }
+                }
+            }
+            if (!isArray && !isBytes) {
+                parseError("E0309", "index assignment requires an array, bytes or vec variable");
+                advance(); // compound op — guarantee progress, never spin
+                auto sink = parseExpression();
+                (void)sink;
+                return nullptr;
+            }
+            SourceLocation aloc = peek().loc;
+            setPos(savedPos);
+            auto lhs2 = parsePostfix(parsePrimary());
+            Token opTok = advance(); // '+=' etc. (re-parsed)
+            auto rhs = parseExpression();
+            if (!lhs2 || !rhs) return nullptr;
+            std::unique_ptr<ExprAST> bin;
+            if (opTok.type == TokenType::AMP_EQ || opTok.type == TokenType::PIPE_EQ ||
+                opTok.type == TokenType::CARET_EQ || opTok.type == TokenType::SHL_EQ ||
+                opTok.type == TokenType::SHR_EQ) {
+                const char* bop = opTok.type == TokenType::AMP_EQ ? "&" :
+                    opTok.type == TokenType::PIPE_EQ ? "|" :
+                    opTok.type == TokenType::CARET_EQ ? "^" :
+                    opTok.type == TokenType::SHL_EQ ? "<<" : ">>";
+                bin = std::make_unique<CompareExprAST>(bop, std::move(lhs2), std::move(rhs));
+            } else {
+                char op = '+';
+                if (opTok.type == TokenType::MINUS_EQ) op = '-';
+                else if (opTok.type == TokenType::STAR_EQ) op = '*';
+                else if (opTok.type == TokenType::SLASH_EQ) op = '/';
+                else if (opTok.type == TokenType::MODULO_EQ) op = '%';
+                bin = std::make_unique<BinaryExprAST>(op, std::move(lhs2), std::move(rhs));
+            }
+            bin->loc = aloc;
+            std::vector<std::unique_ptr<ExprAST>> sargs;
+            sargs.push_back(std::move(ix->base));
+            sargs.push_back(std::move(ix->index));
+            sargs.push_back(std::move(bin));
+            auto setCall = std::make_unique<CallExprAST>(
+                isBytes ? "flint_bytes_set" : setFn, std::move(sargs));
+            setCall->loc = aloc;
+            return setCall;
+        }
+        // Field assignment (`b.x = v`, `b.x += v`): structs are LLVM values
+        // and no field-store lowering exists yet, so reject loudly (the
+        // *_EQ/ASSIGN token used to fall through to parseBinaryOpRHS and
+        // become a discarded Compare — a silent no-op store). Assign the
+        // whole struct instead.
+        if (lhs->kind == NodeKind::FieldAccess &&
+            (check(TokenType::ASSIGN) ||
+             peek().type == TokenType::PLUS_EQ || peek().type == TokenType::MINUS_EQ ||
+             peek().type == TokenType::STAR_EQ || peek().type == TokenType::SLASH_EQ ||
+             peek().type == TokenType::MODULO_EQ || peek().type == TokenType::AMP_EQ ||
+             peek().type == TokenType::PIPE_EQ || peek().type == TokenType::CARET_EQ ||
+             peek().type == TokenType::SHL_EQ || peek().type == TokenType::SHR_EQ)) {
+            parseError("E0329", "field assignment is not supported (assign the whole struct)");
+            advance(); // '=' or compound op — guarantee progress
+            auto sink = parseExpression();
+            (void)sink;
+            return nullptr;
         }
         return parseBinaryOpRHS(0, std::move(lhs));
     }
@@ -15032,6 +15119,33 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
                 auto* rhs = parseExpressionEmit();
                 if (!rhs) return nullptr;
                 left = emitIndexStoreEmit(left, idx, rhs);
+            } else if (minPrec == PREC_NONE &&
+                       (peek().type == TokenType::PLUS_EQ || peek().type == TokenType::MINUS_EQ ||
+                        peek().type == TokenType::STAR_EQ || peek().type == TokenType::SLASH_EQ ||
+                        peek().type == TokenType::MODULO_EQ || peek().type == TokenType::AMP_EQ ||
+                        peek().type == TokenType::PIPE_EQ || peek().type == TokenType::CARET_EQ ||
+                        peek().type == TokenType::SHL_EQ || peek().type == TokenType::SHR_EQ)) {
+                // Compound index-assign, emit path: single evaluation of
+                // base+index (SSA values are reused for get and set).
+                Token opTok = advance(); // '+=' etc.
+                TokenType binTy = TokenType::PLUS;
+                std::string binLex = "+";
+                if (opTok.type == TokenType::MINUS_EQ) { binTy = TokenType::MINUS; binLex = "-"; }
+                else if (opTok.type == TokenType::STAR_EQ) { binTy = TokenType::STAR; binLex = "*"; }
+                else if (opTok.type == TokenType::SLASH_EQ) { binTy = TokenType::SLASH; binLex = "/"; }
+                else if (opTok.type == TokenType::MODULO_EQ) { binTy = TokenType::MODULO; binLex = "%"; }
+                else if (opTok.type == TokenType::AMP_EQ) { binTy = TokenType::AMPERSAND; binLex = "&"; }
+                else if (opTok.type == TokenType::PIPE_EQ) { binTy = TokenType::PIPE; binLex = "|"; }
+                else if (opTok.type == TokenType::CARET_EQ) { binTy = TokenType::CARET; binLex = "^"; }
+                else if (opTok.type == TokenType::SHL_EQ) { binTy = TokenType::SHL; binLex = "<<"; }
+                else if (opTok.type == TokenType::SHR_EQ) { binTy = TokenType::SHR; binLex = ">>"; }
+                auto* cur = emitIndexEmit(left, idx, unchIdx);
+                if (!cur) return nullptr;
+                auto* rhs = parseExpressionEmit();
+                if (!rhs) return nullptr;
+                auto* val = emitBinaryOpEmit(Token{binTy, binLex, {}}, cur, rhs);
+                if (!val) return nullptr;
+                left = emitIndexStoreEmit(left, idx, val);
             } else {
                 left = emitIndexEmit(left, idx, unchIdx);
             }
@@ -15049,6 +15163,21 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
                 left = emitDirectCall("fa_" + fName.lexeme, args);
             } else {
                 left = emitFieldAccessEmit(left, fName.lexeme);
+                if (minPrec == PREC_NONE &&
+                    (check(TokenType::ASSIGN) ||
+                     peek().type == TokenType::PLUS_EQ || peek().type == TokenType::MINUS_EQ ||
+                     peek().type == TokenType::STAR_EQ || peek().type == TokenType::SLASH_EQ ||
+                     peek().type == TokenType::MODULO_EQ || peek().type == TokenType::AMP_EQ ||
+                     peek().type == TokenType::PIPE_EQ || peek().type == TokenType::CARET_EQ ||
+                     peek().type == TokenType::SHL_EQ || peek().type == TokenType::SHR_EQ)) {
+                    // Field assignment: no field-store lowering exists yet;
+                    // reject loudly instead of discarding the store.
+                    parseError("E0329", "field assignment is not supported (assign the whole struct)");
+                    advance();
+                    auto* sink = parseExpressionEmit();
+                    (void)sink;
+                    return nullptr;
+                }
             }
         } else if (tt == TokenType::PIPE && peek().lexeme == "|>") {
             advance(); // consume '|>'

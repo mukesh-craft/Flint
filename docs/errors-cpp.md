@@ -228,7 +228,8 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0317  unknown struct type`
 - `E0318  expected field name after '.'`
 - `E0319  cannot take the address of a non-array element`
+- `E0329  field assignment is not supported (assign the whole struct)`
 - `W0001  unused variable ' <...> '`
 - `W0002  variable ' <...> ' is assigned but never read`
 
-Total: 170 fixed-pattern diagnostics (169 stable codes; the other -1 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).
+Total: 171 fixed-pattern diagnostics (170 stable codes; the other -1 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).
