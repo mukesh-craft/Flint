@@ -31,8 +31,7 @@ are prefixed `parse error` with line/col and are not catalogued here.
 - `emit error[E0177]: default type mismatch calling lambda`
 - `emit error[E0174]: cannot reassign lambda`
 - `emit error[E0157]: bad lambda param type`
-- `emit error[E0061]: byte predicate needs an i64 byte value`
-- `emit error[E0061]: byte predicate needs an i64 byte value`
+- `emit error[E0331]: byte predicate needs an i64 byte value`
 - `emit error[E0074]: thread_spawn first arg must be a string literal (function name)`
 - `emit error[E0078]: thread_spawn unknown function`
 - `emit error[E0145]: arg type mismatch calling`
@@ -200,8 +199,9 @@ are prefixed `parse error` with line/col and are not catalogued here.
 - `emit error[E0328]: ~ needs an i64 operand`
 - `emit error[E0329]: field assignment is not supported (assign the whole struct)`
 - `emit error[E0330]: variadic function cannot be used as a value`
-- `emit error[E0331]: idx-compound needs i64 index`
+- `emit error[E0331]: byte predicate needs an i64 byte value`
 - `emit error[E0332]: idx-compound needs array (strings are immutable)`
 - `emit error[E0333]: idx-compound needs a str key (map keys are strings)`
+- `emit error[E0336]: idx-compound needs i64 index`
 
 Total: 171 messages.

@@ -172,6 +172,7 @@ the 2D/2E landing and the CLI/bytes/string/warning landing:
 | aegis (2026-10-31) | 63/63 — branch/nested/loop flow, interprocedural summaries, projections, TOCTOU |
 | aegis-runtime (2026-10-31) | 11/11 — ring/quarantine invariants, concurrency, strict mode, 50k-op fuzz oracle |
 | aegis-flint (2026-12-15) | 53/53 — pure-Flint static checker (`tools/aegis_check.fl`) verdict+message parity with flintc over the live test_aegis corpus; self-checks parser/emitter/dataframe sexps in <1s |
+| scope+vecf (2026-12-16) | differential 32/32 — block scoping/E0135 parity (stage2 stack + stage3 slot frames), vecf/vecp pipeline typecodes 10/11 (multi-digit sigs); diagnostic-codes 16/16 (E0010/E0061/E0062/E0067 dups split/unified), security umbrella fully green |
 | borrowck (2026-10-31) | 37/37 — moves, reborrows, place-level field loans, nested fields |
 | thread-spawn (2026-10-31) | 4/4 — target signature, unknown target, i64 argument |
 | data-races (2026-10-31) | 9/9 — mutable-global direct/transitive, create/parallel, heap argument |

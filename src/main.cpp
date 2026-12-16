@@ -12380,8 +12380,9 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         // literal that is returned or stored must outlive this frame.
         // (Stack storage dangled on return -- [i64] literals included.)
         // Release with flint_array_free, like any other array allocation.
-        auto* allocFn = functionMap["flint_array_alloc"];
-        if (!allocFn) return codegenError("E0067", "flint_array_alloc not linked");
+        std::string fnName = "flint_array_alloc";
+        auto* allocFn = functionMap[fnName];
+        if (!allocFn) return codegenError("E0067", fnName + " not linked");
         llvm::Value* slice = builder->CreateCall(allocFn, {llvm::ConstantInt::get(i64Ty, (uint64_t)count)}, "arr_alloc");
         llvm::Value* dataPtr = builder->CreateExtractValue(slice, {0}, "arr_data");
         for (size_t i = 0; i < count; i++) {
@@ -12647,8 +12648,9 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         llvm::Value* len = builder->CreateExtractValue(arr, {1}, "arr_len");
 
         // Call flint_array_slice(data, len, start, end) -> FlintVec*
-        auto* sliceFn = functionMap["flint_array_slice"];
-        if (!sliceFn) { return codegenError("E0067", "flint_array_slice not linked"); }
+        std::string fnName = "flint_array_slice";
+        auto* sliceFn = functionMap[fnName];
+        if (!sliceFn) { return codegenError("E0067", fnName + " not linked"); }
         return builder->CreateCall(sliceFn, {dataPtr, len, start, end}, "slice_vec");
     }
 
@@ -13210,7 +13212,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             } else if (storeTy == i64Ty && val->getType()->isDoubleTy()) {
                 stored = builder->CreateFPToSI(val, storeTy, "elem_trunc");
             } else {
-                return codegenError("E0010", "array elements must all have the same type (value is " +
+                return codegenError("E0330", "array elements must all have the same type (value is " +
                                     llvmTypeToString(val->getType()) + ", expected " +
                                     llvmTypeToString(storeTy) + ")");
             }
@@ -13233,7 +13235,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     llvm::Value* emitVecGetCore(llvm::Value* v, llvm::Value* idx, llvm::Type* elemTy, const char* callee) {
         if (!v || !idx) return nullptr;
         if (!v->getType()->isPointerTy()) {
-            return codegenError("E0062", std::string(callee) + " needs a vec handle");
+            return codegenError("E0333", std::string(callee) + " needs a vec handle");
         }
         auto* curF = builder->GetInsertBlock()->getParent();
         auto* okBB = llvm::BasicBlock::Create(*ctx, "vec_ok", curF);
@@ -13263,7 +13265,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     llvm::Value* emitArrayReadCore(llvm::Value* ptr, llvm::Value* idx, llvm::Type* elemTy, const char* callee) {
         if (!ptr || !idx) return nullptr;
         if (!ptr->getType()->isPointerTy()) {
-            return codegenError("E0062", std::string(callee) + " needs a raw data pointer");
+            return codegenError("E0334", std::string(callee) + " needs a raw data pointer");
         }
         auto* curF = builder->GetInsertBlock()->getParent();
         auto* okBB = llvm::BasicBlock::Create(*ctx, "arrd_ok", curF);
@@ -14384,7 +14386,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         }
 
         if (call->callee == "flint_str_classify_range" || call->callee == "flint_str_parse_i64_range" || call->callee == "flint_str_parse_f64_range") {
-            if (call->args.size() != 3) { return codegenError("E0061", call->callee + " needs 3 args"); }
+            if (call->args.size() != 3) { return codegenError("E0061", call->callee + " needs " + std::to_string(3) + " args"); }
             auto* sv = emitExpr(call->args[0].get());
             auto* lov = emitExpr(call->args[1].get());
             auto* hiv = emitExpr(call->args[2].get());
@@ -14397,17 +14399,17 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         }
 
         if (call->callee.rfind("flint_byte_is_", 0) == 0) {
-            if (call->args.size() != 1) { return codegenError("E0061", call->callee + " needs 1 arg"); }
+            if (call->args.size() != 1) { return codegenError("E0061", call->callee + " needs " + std::to_string(1) + " args"); }
             {
                 std::string pred = call->callee.substr(14);
                 if (pred != "digit" && pred != "alpha" && pred != "alnum" && pred != "space" &&
                     pred != "upper" && pred != "lower" && pred != "hex")
-                    return codegenError("E0061", call->callee + " is not a known byte predicate");
+                    return codegenError("E0332", call->callee + " is not a known byte predicate");
             }
             auto* av = emitExpr(call->args[0].get());
             if (!av) return nullptr;
             if (!av->getType()->isIntegerTy())
-                return codegenError("E0061", call->callee + " needs an i64 byte value");
+                return codegenError("E0331", call->callee + " needs an i64 byte value");
             auto* widened = av->getType()->getIntegerBitWidth() == 64
                 ? av : builder->CreateSExtOrTrunc(av, i64Ty, "byte_w");
             return emitBytePredCore(call->callee.substr(14), widened);
@@ -14416,7 +14418,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         if (call->callee == "flint_vec_get" || call->callee == "flint_vecf_get" ||
             call->callee == "flint_vecp_get" || call->callee == "flint_array_read_i64" ||
             call->callee == "flint_array_read_f64" || call->callee == "flint_array_read_ptr") {
-            if (call->args.size() != 2) { return codegenError("E0061", call->callee + " needs 2 args"); }
+            if (call->args.size() != 2) { return codegenError("E0061", call->callee + " needs " + std::to_string(2) + " args"); }
             auto* baseVal = emitExpr(call->args[0].get());
             auto* idxVal = emitExpr(call->args[1].get());
             if (!baseVal || !idxVal) return nullptr;
@@ -14434,7 +14436,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         }
 
         if (call->callee == "flint_array_get") {
-            if (call->args.size() != 2) { return codegenError("E0061", "flint_array_get needs 2 args"); }
+            if (call->args.size() != 2) { return codegenError("E0061", call->callee + " needs " + std::to_string(2) + " args"); }
             auto* arrVal = emitExpr(call->args[0].get());
             auto* idxVal = emitExpr(call->args[1].get());
             // Phase 2 / 2C: the loop-range fact for this access.
@@ -16024,8 +16026,9 @@ llvm::Value* Parser::emitArrayLiteralEmit(const std::vector<llvm::Value*>& elems
     // Heap-owned storage (mirror of Codegen::emitArrayValues): literal
     // data must outlive the frame (flint_array_alloc stays valid on
     // return; a stack alloca would dangle).
-    auto* allocFn = cg->functionMap["flint_array_alloc"];
-    if (!allocFn) { parseError("E0067", "flint_array_alloc not linked"); return nullptr; }
+    std::string fnName = "flint_array_alloc";
+    auto* allocFn = cg->functionMap[fnName];
+    if (!allocFn) { parseError("E0067", fnName + " not linked"); return nullptr; }
     llvm::Value* slice = cg->builder->CreateCall(allocFn, {llvm::ConstantInt::get(cg->i64Ty, (uint64_t)count)}, "arr_alloc");
     llvm::Value* dataPtr = cg->builder->CreateExtractValue(slice, {0}, "arr_data");
     for (size_t i = 0; i < count; i++) {
@@ -16148,7 +16151,7 @@ llvm::Value* Parser::emitDirectCall(const std::string& callee, std::vector<llvm:
     }
 
     if (callee == "flint_str_classify_range" || callee == "flint_str_parse_i64_range" || callee == "flint_str_parse_f64_range") {
-        if (args.size() != 3) { parseError("E0061", callee + " needs 3 args"); return nullptr; }
+        if (args.size() != 3) { parseError("E0061", callee + " needs " + std::to_string(3) + " args"); return nullptr; }
         if (callee == "flint_str_classify_range")
             return cg->emitStrClassifyRangeCore(args[0], args[1], args[2]);
         if (callee == "flint_str_parse_i64_range")
@@ -16157,13 +16160,13 @@ llvm::Value* Parser::emitDirectCall(const std::string& callee, std::vector<llvm:
     }
 
     if (callee.rfind("flint_byte_is_", 0) == 0) {
-        if (args.size() != 1) { parseError("E0061", callee + " needs 1 arg"); return nullptr; }
+        if (args.size() != 1) { parseError("E0061", callee + " needs " + std::to_string(1) + " args"); return nullptr; }
         {
             std::string pred = callee.substr(14);
             if (pred != "digit" && pred != "alpha" && pred != "alnum" && pred != "space" &&
-                pred != "upper" && pred != "lower" && pred != "hex") { parseError("E0061", callee + " is not a known byte predicate"); return nullptr; }
+                pred != "upper" && pred != "lower" && pred != "hex") { parseError("E0332", callee + " is not a known byte predicate"); return nullptr; }
         }
-        if (!args[0] || !args[0]->getType()->isIntegerTy()) { parseError("E0061", callee + " needs an i64 byte value"); return nullptr; }
+        if (!args[0] || !args[0]->getType()->isIntegerTy()) { parseError("E0331", callee + " needs an i64 byte value"); return nullptr; }
         auto* widened = args[0]->getType()->getIntegerBitWidth() == 64
             ? args[0] : cg->builder->CreateSExtOrTrunc(args[0], cg->i64Ty, "byte_w");
         return cg->emitBytePredCore(callee.substr(14), widened);
@@ -16171,7 +16174,7 @@ llvm::Value* Parser::emitDirectCall(const std::string& callee, std::vector<llvm:
 
     if (callee == "flint_vec_get" || callee == "flint_vecf_get" || callee == "flint_vecp_get" ||
         callee == "flint_array_read_i64" || callee == "flint_array_read_f64" || callee == "flint_array_read_ptr") {
-        if (args.size() != 2) { parseError("E0061", callee + " needs 2 args"); return nullptr; }
+        if (args.size() != 2) { parseError("E0061", callee + " needs " + std::to_string(2) + " args"); return nullptr; }
         if (callee == "flint_vec_get")
             return cg->emitVecGetCore(args[0], args[1], cg->i64Ty, "flint_vec_get");
         if (callee == "flint_vecf_get")
@@ -16186,7 +16189,7 @@ llvm::Value* Parser::emitDirectCall(const std::string& callee, std::vector<llvm:
     }
 
     if (callee == "flint_array_get") {
-        if (args.size() != 2) { parseError("E0061", "flint_array_get needs 2 args"); return nullptr; }
+        if (args.size() != 2) { parseError("E0061", callee + " needs " + std::to_string(2) + " args"); return nullptr; }
         // P0-NEW-1: shared core — the struct guard now applies here too.
         // M7 emit-mode mirror: element width from the side channel.
         llvm::Type* elemTy = nullptr;

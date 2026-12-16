@@ -70,7 +70,6 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0008  argument <...> of ' <...> ' has type <...> <...> <...>`
 - `E0009  array index needs i64 (got str; map keys are strings)`
 - `E0010  array elements must all have the same type (element <...> is <...> , expected <...> )`
-- `E0010  array elements must all have the same type (value is <...> , expected <...> )`
 - `E0011  as f64 needs an i64 or f64 value`
 - `E0012  as i64 needs an i64 or f64 value`
 - `E0013  as-cast target must be 'i64' or 'f64'`
@@ -117,21 +116,13 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0058  failed to specialize ' <...> '`
 - `E0059  fao_matmul not linked`
 - `E0060  flint_array_data needs 1 arg`
-- `E0061  <...> is not a known byte predicate`
-- `E0061  <...> needs 1 arg`
-- `E0061  <...> needs 2 args`
-- `E0061  <...> needs 3 args`
-- `E0061  <...> needs an i64 byte value`
-- `E0061  flint_array_get needs 2 args`
-- `E0062  <...> needs a raw data pointer`
-- `E0062  <...> needs a vec handle`
+- `E0061  <...> needs <...> args`
 - `E0062  flint_array_get needs an array`
 - `E0063  flint_array_get_ptr needs 2 args`
 - `E0064  flint_array_set needs 3 args`
 - `E0065  flint_array_set needs an array`
 - `E0066  flint_array_set_ptr needs 3 args`
-- `E0067  flint_array_alloc not linked`
-- `E0067  flint_array_slice not linked`
+- `E0067  <...> not linked`
 - `E0068  flint_map_len not linked`
 - `E0069  flint_str_concat not linked`
 - `E0070  flint_str_concat/flint_f64_to_string not linked`
@@ -229,7 +220,12 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0318  expected field name after '.'`
 - `E0319  cannot take the address of a non-array element`
 - `E0329  field assignment is not supported (assign the whole struct)`
+- `E0330  array elements must all have the same type (value is <...> , expected <...> )`
+- `E0331  <...> needs an i64 byte value`
+- `E0332  <...> is not a known byte predicate`
+- `E0333  <...> needs a vec handle`
+- `E0334  <...> needs a raw data pointer`
 - `W0001  unused variable ' <...> '`
 - `W0002  variable ' <...> ' is assigned but never read`
 
-Total: 171 fixed-pattern diagnostics (170 stable codes; the other -1 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).
+Total: 167 fixed-pattern diagnostics (175 stable codes; the other 8 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).

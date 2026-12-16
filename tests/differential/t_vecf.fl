@@ -1,0 +1,23 @@
+fn sumf(v: vecf) -> f64 {
+    vecf_get(v, 0) + vecf_get(v, 1)
+}
+fn main() {
+    vf = vecf_new()
+    vecf_push(vf, 1.5)
+    vecf_push(vf, 2.0)
+    print(vecf_len(vf))
+    print(sumf(vf))
+    vf[1] = 20.0
+    print(vf[1])
+    vf[0] += 0.5
+    print(vf[0])
+    print(vecf_pop(vf))
+    print(vecf_len(vf))
+    vp = vecp_new()
+    vecp_push(vp, "ab")
+    print(vecp_len(vp))
+    print(vecp_get(vp, 0))
+    vp[0] = "cd"
+    print(vp[0])
+    print(vecp_pop(vp))
+}

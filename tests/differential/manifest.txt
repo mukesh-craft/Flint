@@ -66,3 +66,8 @@ t_lambda.fl 0 t_lambda.txt same
 # is excluded from the parse/fixpoint corpus gates like lex_edge/lex_err.
 t_scope.fl 0 t_scope.txt same
 t_scopebad.fl 0 - same
+# vecf/vecp handles on the pipeline (FF-6 tail): multi-digit sig typecodes
+# 10/11 in stage3 e_rt_sig/e_rt_declare/e_rt_call/e_infer_init + vecf/vecp
+# annotation codes. Implicit and annotated declarations, idx-set/compound,
+# pop/push/len, vecf param.
+t_vecf.fl 0 t_vecf.txt same
