@@ -21,3 +21,48 @@ t_trait.fl 0 t_trait.txt same
 # 2E: explicit type arguments `f::<T>(...)` -- the last 2E gap. Same calls,
 # same mangled instance names, same output as the C++ compiler.
 t_explicit_targs.fl 0 t_explicit_targs.txt same
+# D5 / SAFE-8: enum + recursive struct equality, and a named function used
+# as a value (including across a parameter and a return boundary).
+t_agg_eq.fl 0 t_agg_eq.txt same
+t_named_fn_value.fl 0 t_named_fn_value.txt same
+# Short-circuit &&/|| (stage3 e_logic_sc mirrors the C++ lowering; the
+# pipeline used to evaluate both operands eagerly).
+t_shortcircuit.fl 0 t_shortcircuit.txt same
+# `-> void` returns (stage3 EFNRET 0 + e_return void handling).
+t_voidret.fl 0 t_voidret.txt same
+# Value return from a void fn: both reject (E0291 / E0242).
+t_voidbad.fl 0 - same
+# Bitwise operators & | ^ << >> ~ (stage1 kinds 89-92, stage2 (bin OP)/(bnot),
+# stage3 e_bin_bw mirrors the C++ emitCompareValues lowering).
+t_bitwise.fl 0 t_bitwise.txt same
+# FF-1: CSV range classify/parse builtins (stage3 e_rg_* lowering mirrors
+# the C++ inline-IR cores; unlocks std/dataframe.fl's CSV path on the
+# self-hosted pipeline).
+t_csv_range.fl 0 t_csv_range.txt same
+t_df_csv.fl 0 t_df_csv.txt same
+t_typed_arrays.fl 0 t_typed_arrays.txt same
+# Byte predicates (byte_is_*: inline icmp range chains in both backends,
+# no runtime call) and unchecked index `s[i]!` (BCE opt-out).
+t_bytepred.fl 0 t_bytepred.txt same
+# A str argument to a byte predicate: both reject (E0061 on both sides).
+t_bytepred_bad.fl 0 - same
+# Compound index-assign a[i] <op>= v (all ten ops, i64/[f64]/[str] elems;
+# C++ AST desugar via reparse, emit-mode single-eval, stage2 (idx-compound),
+# stage3 e_idx_compound). Field assignment rejects on both sides (E0329 in
+# C++; stage2 parse error) instead of the old silent no-op store.
+t_idxcompound.fl 0 t_idxcompound.txt same
+t_fieldbad.fl 0 - same
+# Standalone std/json.fl: json_parse over the value model (doc built with
+# sb_append_char because Flint strings interpolate braces).
+t_json.fl 0 t_json.txt same
+# Lambda-as-value (FF-5): bound/copied/captured lambdas, direct-literal and
+# named-fn arguments, escaping returns via heap env boxes + named-fn thunks
+# (stage3 e_decl_lambda/e_lam_box/e_fnval_call), global typed lambda.
+t_lambda.fl 0 t_lambda.txt same
+# Block scoping (FF-6): sibling redecls, outer assign, decl-then-assign
+# after a block, for-var shadowing its outer namesake, loop-body decls,
+# match-bind shadowing. Redeclaring a visible name rejects on both sides
+# (C++ E0135; stage2 parse error) — t_scopebad is parse-rejected, so it
+# is excluded from the parse/fixpoint corpus gates like lex_edge/lex_err.
+t_scope.fl 0 t_scope.txt same
+t_scopebad.fl 0 - same

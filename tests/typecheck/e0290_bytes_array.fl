@@ -2,6 +2,6 @@
 # element widths. Initialising a byte buffer from an i64 array must be
 # rejected by the checker, not silently reinterpreted.
 fn main() -> i64 {
-    b: bytes = flint_array_alloc(4)
+    b: bytes = array_alloc(4)
     return 0
 }

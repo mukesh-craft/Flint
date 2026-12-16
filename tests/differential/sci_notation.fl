@@ -5,6 +5,6 @@ fn main() -> i64 {
     print(1e2 as i64)
     print(1E+4 as i64)
     print(2.5e-3 as i64)
-    print(flint_f64_to_string(1e2 as f64))
+    print(f64_to_string(1e2 as f64))
     0
 }

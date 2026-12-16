@@ -1,0 +1,28 @@
+fn inc(x: i64) -> i64 { return x + 1 }
+fn apply(f: fn(i64) -> i64, v: i64) -> i64 { return f(v) }
+fn make_adder(k: i64) -> fn(i64) -> i64 {
+    cb = |x: i64| x + k
+    return cb
+}
+mut g: fn(i64) -> i64 = |x: i64| x
+fn store_it(f: fn(i64) -> i64) {
+    g = f
+}
+fn main() {
+    l = |x: i64| x * 2
+    print(l(21))
+    m = l
+    print(m(21))
+    k = 10
+    c = |x: i64| x + k
+    print(c(5))
+    print(apply(|x: i64| x + 1, 41))
+    print(apply(inc, 41))
+    a = make_adder(35)
+    print(a(7))
+    store_it(c)
+    print(g(7))
+    h = inc
+    print(h(41))
+    print(apply(h, 41))
+}

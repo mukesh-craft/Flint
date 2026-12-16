@@ -28,7 +28,7 @@ extern "C" {
     fn farena_init(arena: ptr, size: i64)
     fn farena_destroy(arena: ptr)
     fn farena_reset(arena: ptr)
-    fn flint_time_ns() -> i64
+    fn time_ns() -> i64
 
     fn flt_create(ndim: i64, shape: ptr) -> ptr
     fn flt_destroy(t: ptr)
@@ -42,25 +42,25 @@ extern "C" {
 # A shape is two i64s handed to the tensor API, which wants a raw pointer.
 #
 # This used to allocate a FlintArray, return only its data pointer, and then
-# main called `flint_array_free(s)` on that pointer. That is a type error --
+# main called `array_free(s)` on that pointer. That is a type error --
 # flint_array_free takes the array handle, not a pointer -- and the handle was
 # lost inside make_shape, so nothing could be freed correctly.
 #
 # A plain malloc keeps the pointer type the tensor API wants and pairs with
 # flint_free, so the cleanup below is actually well-typed.
 fn make_shape(d0: i64, d1: i64) -> ptr {
-    sd = flint_malloc(16)
-    flint_array_write_i64(sd, 0, d0)
-    flint_array_write_i64(sd, 1, d1)
+    sd = malloc(16)
+    array_write_i64(sd, 0, d0)
+    array_write_i64(sd, 1, d1)
     return sd
 }
 
 fn main() -> i64 {
-    flint_print("=== Flint AI Engine Architecture Demo ===\n\n")
+    print("=== Flint AI Engine Architecture Demo ===\n\n")
 
     # Demo 1: Fused kernel vs separate ops
-    flint_print("1. Fused Matmul+Bias+ReLU (100x100)\n")
-    arena = flint_malloc(512)
+    print("1. Fused Matmul+Bias+ReLU (100x100)\n")
+    arena = malloc(512)
     farena_init(arena, 268435456) # 256 MB
 
     s = make_shape(100, 100)
@@ -71,34 +71,34 @@ fn main() -> i64 {
     fa_randn(x); fa_randn(w); fa_fill(b, 0.1)
 
     # v2: fused
-    t0 = flint_time_ns()
+    t0 = time_ns()
     mut i: i64 = 0
     while i < 50 {
         o = fa_matmul_bias_relu(arena, x, w, b)
         i = i + 1
     }
-    t1 = flint_time_ns()
+    t1 = time_ns()
     v2_ms = (t1 - t0) / 1000000.0 / 50.0
-    flint_print("  v2 fused kernel:  ")
-    flint_println_f64(v2_ms)
+    print("  v2 fused kernel:  ")
+    println_f64(v2_ms)
 
     fa_destroy(x); fa_destroy(w); fa_destroy(b)
 
     # Demo 2: Zero-copy transpose
-    flint_print("\n2. Zero-Copy Transpose (not benchmarked in Flint)\n")
+    print("\n2. Zero-Copy Transpose (not benchmarked in Flint)\n")
     s2 = make_shape(100, 100)
     t = fa_create(arena, 2, s2)
     fa_randn(t)
     # Transpose is a view — no data copy
     tv = fa_transpose(t, 0, 1)  # but this needs to be declared...
-    flint_print("  transpose done (view, zero-copy)\n")
+    print("  transpose done (view, zero-copy)\n")
 
     # Demo 3: Cleanup
     farena_destroy(arena)
-    flint_free(s)
-    flint_free(sb)
-    flint_free(s2)
+    free(s)
+    free(sb)
+    free(s2)
 
-    flint_print("\nDone.\n")
+    print("\nDone.\n")
     return 0
 }

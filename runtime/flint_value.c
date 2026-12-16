@@ -75,14 +75,105 @@ void flint_value_arr_add(FlintValue* arr, FlintValue* item) {
     else flint_value_free(item);          // allocation failed; do not leak
 }
 
+void flint_value_arr_set(FlintValue* arr, int64_t i, FlintValue* v) {
+    if (!v) return;
+    if (!arr || arr->type != FLT_ARR || i < 0 || i >= arr->arr.len) {
+        flint_value_free(v);              // ownership taken either way
+        return;
+    }
+    flint_value_free(arr->arr.items[i]);
+    arr->arr.items[i] = v;
+}
+
+int64_t flint_value_type(const FlintValue* v) {
+    return v ? (int64_t)v->type : -1;
+}
+
+// Hash side-index for object keys: insertion order stays in the
+// parallel arrays; the table only accelerates lookup. Built lazily
+// once an object grows past 16 entries (below that the linear scan
+// wins). Seeded per-process like flint_map's hash (hash-flooding
+// resistance for documents parsed from untrusted input).
+static uint64_t _obj_seed(void) {
+    static uint64_t seed = 0;
+    static int seeded = 0;
+    if (!seeded) {
+        seeded = 1;
+        FILE* f = fopen("/dev/urandom", "rb");
+        if (f) {
+            if (fread(&seed, sizeof seed, 1, f) != 1) seed = 0;
+            fclose(f);
+        }
+        if (!seed) seed = 0x9E3779B97F4A7C15ULL;
+    }
+    return seed;
+}
+static uint64_t _obj_hash(const char* key) {
+    uint64_t h = 1469598103934665603ULL ^ _obj_seed();
+    const unsigned char* p = (const unsigned char*)key;
+    while (*p) { h ^= (uint64_t)*p++; h *= 1099511628211ULL; }
+    h ^= h >> 29;
+    h *= 0x880355F21E6D1965ULL;
+    h ^= h >> 32;
+    return h;
+}
+static void _obj_hash_build(FlintValue* obj, int64_t need) {
+    int64_t cap = 32;
+    while (cap < need * 2) cap *= 2;
+    int64_t* nt = (int64_t*)calloc((size_t)cap, sizeof(int64_t));
+    if (!nt) {
+        free(obj->obj.htab);
+        obj->obj.htab = NULL;
+        obj->obj.hcap = 0;
+        return;
+    }
+    free(obj->obj.htab);
+    obj->obj.htab = nt;
+    obj->obj.hcap = cap;
+    uint64_t mask = (uint64_t)(cap - 1);
+    for (int64_t i = 0; i < obj->obj.len; i++) {
+        uint64_t h = _obj_hash(obj->obj.keys[i]) & mask;
+        while (nt[h]) h = (h + 1) & mask;
+        nt[h] = i + 1;
+    }
+}
+static int64_t _obj_hash_find(const FlintValue* obj, const char* key) {
+    if (!obj->obj.htab) return -2;
+    uint64_t mask = (uint64_t)(obj->obj.hcap - 1);
+    uint64_t h = _obj_hash(key) & mask;
+    while (obj->obj.htab[h]) {
+        int64_t idx = obj->obj.htab[h] - 1;
+        if (strcmp(obj->obj.keys[idx], key) == 0) return idx;
+        h = (h + 1) & mask;
+    }
+    return -1;
+}
+static void _obj_hash_maybe_build(FlintValue* obj, int64_t need) {
+    if (!obj->obj.htab) {
+        if (need >= 16) _obj_hash_build(obj, need);
+    } else if (need * 10 > obj->obj.hcap * 7) {
+        _obj_hash_build(obj, need);
+    }
+}
+
 void flint_value_obj_set(FlintValue* obj, const char* key, FlintValue* val) {
     if (!obj || obj->type != FLT_OBJ || !key || !val) { flint_value_free(val); return; }
+    _obj_hash_maybe_build(obj, obj->obj.len + 1);
     // First match wins, so a later duplicate cannot silently shadow.
-    for (int64_t i = 0; i < obj->obj.len; i++) {
-        if (strcmp(obj->obj.keys[i], key) == 0) {
-            flint_value_free(obj->obj.values[i]);
-            obj->obj.values[i] = val;
+    if (obj->obj.htab) {
+        int64_t fidx = _obj_hash_find(obj, key);
+        if (fidx >= 0) {
+            flint_value_free(obj->obj.values[fidx]);
+            obj->obj.values[fidx] = val;
             return;
+        }
+    } else {
+        for (int64_t i = 0; i < obj->obj.len; i++) {
+            if (strcmp(obj->obj.keys[i], key) == 0) {
+                flint_value_free(obj->obj.values[i]);
+                obj->obj.values[i] = val;
+                return;
+            }
         }
     }
     // keys and values are parallel arrays sharing ONE capacity counter, so each
@@ -98,11 +189,23 @@ void flint_value_obj_set(FlintValue* obj, const char* key, FlintValue* val) {
     obj->obj.keys[obj->obj.len] = strdup(key);
     if (!obj->obj.keys[obj->obj.len]) { flint_value_free(val); return; }
     obj->obj.values[obj->obj.len] = val;
+    if (obj->obj.htab) {
+        uint64_t hmask = (uint64_t)(obj->obj.hcap - 1);
+        uint64_t hh = _obj_hash(key) & hmask;
+        while (obj->obj.htab[hh]) hh = (hh + 1) & hmask;
+        obj->obj.htab[hh] = obj->obj.len + 1;
+    }
     obj->obj.len++;
 }
 
 FlintValue* flint_value_obj_get(const FlintValue* obj, const char* key) {
     if (!obj || obj->type != FLT_OBJ || !key) return NULL;
+    if (!obj->obj.htab && obj->obj.len >= 16)
+        _obj_hash_build((FlintValue*)obj, obj->obj.len);
+    if (obj->obj.htab) {
+        int64_t fidx = _obj_hash_find(obj, key);
+        return fidx >= 0 ? obj->obj.values[fidx] : NULL;
+    }
     for (int64_t i = 0; i < obj->obj.len; i++)
         if (strcmp(obj->obj.keys[i], key) == 0) return obj->obj.values[i];
     return NULL;
@@ -337,6 +440,7 @@ void flint_value_free(FlintValue* v) {
             }
             free(cur->obj.keys);
             free(cur->obj.values);
+            free(cur->obj.htab);
         } else if (cur->type == FLT_STR) {
             free(cur->str_val);
         }

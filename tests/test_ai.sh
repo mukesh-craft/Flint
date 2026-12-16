@@ -99,7 +99,8 @@ run() {
 # 2x3 @ 3x2 = [[58,64],[139,154]], sum 415, blas available=1, then Phase-2
 # tensor literals: rank-1 (size/get), rank-2 (size/shape/sum), int
 # promotion, negation, and literal-vs-handbuilt agreement (sum 10).
-run tensor "4 58 64 139 154 58 64 139 154 415 1 2 1 2 4 2 2 10 1 1 10" tests/t_ai_tensor.fl
+if [ -f "$PREFIX/lib/libopenblas.so" ]; then BLAS_AVAIL=1; else BLAS_AVAIL=0; fi
+run tensor "4 58 64 139 154 58 64 139 154 415 $BLAS_AVAIL 2 1 2 4 2 2 10 1 1 10" tests/t_ai_tensor.fl
 
 # y = x*x on [1,2,3] -> [1,4,9]; grad len 3, pass-through grad [2,2,2]
 run autograd "1 4 9 3 2 4 6" tests/t_ai_autograd.fl

@@ -12,6 +12,7 @@ the owning document; elsewhere, link.**
 | [`STATE.md`](../STATE.md) | the live queue (`§4`), the working recipes (`§2`), decisions/traps (`§6`/`§8`), the current position (`§1`) | history, designs, tutorials |
 | [`memory.md`](../memory.md) | the chronological ledger: every session's findings, the full text of the long plans (`§11`, `§12`), per-commit lessons | current state — never cite it as "now" |
 | [`README.md`](../README.md) | how to build, install and use Flint; the feature tour | status counts, roadmap phases |
+| [`AGENTS.md`](../AGENTS.md) | the agent quickstart: repository map, exact commands, working constraints | user documentation, status, design |
 | [`ROADMAP.md`](../ROADMAP.md) | the historical phase log (what shipped in which named phase) | the live queue; future design |
 | [`docs/LANGUAGE-ROADMAP.md`](LANGUAGE-ROADMAP.md) | the research assessment, the design rationale, the **score table (`§28`)**, the migration table (`§27`), the phase exit criteria (`§29`) | day-to-day status |
 | [`docs/IMPROVEMENT-PLAN.md`](IMPROVEMENT-PLAN.md) | the 2026-10-03 measurement report (archive) | current recommendations |
@@ -20,6 +21,8 @@ the owning document; elsewhere, link.**
 | [`docs/DESIGN-PHILOSOPHY.md`](DESIGN-PHILOSOPHY.md) | the why, the non-goals, the known trade-offs | status counts, measurements, the phase order |
 | [`benchmarks/README.md`](../benchmarks/README.md) | the benchmark device, method, and reproduction commands | the historical result tables (they live in `README.md`) |
 | [`CREDITS.md`](../CREDITS.md) | the maintainer, the AI-assistance disclosure, third-party components | design rationale, status |
+| [`docs/DATAFRAME.md`](DATAFRAME.md) | the pure-Flint DataFrame/Series library (`std/dataframe.fl`): data model, API, semantics, limits | compiler/runtime design, status counts |
+| [`docs/SAFETY-GUARANTEES.md`](SAFETY-GUARANTEES.md) | the per-guarantee safety contract, its unsafe boundary, and residual risks | live status, measurements, or the full audit ledger |
 | [`docs/errors-cpp.md`](errors-cpp.md) | the C++ compiler's diagnostic catalogue (patterns + codes) | the pipeline's messages |
 | [`docs/errors.md`](errors.md) | the self-hosted emitter's diagnostic catalogue | the C++ compiler's messages |
 | [`docs/error-codes.csv`](error-codes.csv), [`docs/error-codes-pipeline.csv`](error-codes-pipeline.csv) | the stable code → message tables, machine-readable | prose |

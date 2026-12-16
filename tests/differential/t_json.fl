@@ -1,0 +1,16 @@
+import "std.json"
+
+fn main() {
+    sb = sb_new()
+    sb_append_char(sb, 123)
+    sb_append(sb, "\"a\": [1, 2.5, true, null], \"b\": \"x")
+    sb_append_char(sb, 92)
+    sb_append(sb, "u0041\"")
+    sb_append_char(sb, 125)
+    doc = sb_build(sb)
+    sb_free(sb)
+    v = json_parse(doc)
+    str_free(doc)
+    print(value_encode(v, 0))
+    value_free(v)
+}

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # lsp gate: the Rust language server, tested as a real process over real
-# JSON-RPC framing, plus two drift gates that keep it honest.
+# JSON-RPC framing, plus unit tests and two drift gates that keep it honest.
 #
-#   1. protocol   — initialize/capabilities, diagnostics (broken + clean),
+#   1. unit       — the crate's own tests (framing, diagnostics parsing,
+#                   analyzer behavior).
+#   2. protocol   — initialize/capabilities, diagnostics (broken + clean),
 #                   completion, hover, definition, references, documentSymbol,
-#                   didChange, unknown-method error, shutdown/exit.
-#   2. keywords   — the server's keyword table must equal the compiler lexer's
+#                   didChange, LSP/CLI diagnostic parity, unknown-method error,
+#                   shutdown/exit.
+#   3. keywords   — the server's keyword table must equal the compiler lexer's
 #                   keyword table exactly (extracted from src/main.cpp). A
 #                   server that drifts here silently loses completions.
-#   3. builtins   — lsp/src/builtins.rs must equal the compiler's registered
+#   4. builtins   — lsp/src/builtins.rs must equal the compiler's registered
 #                   builtins. Regenerable with tools/gen_lsp_builtins.py.
 #
 # Usage: bash tests/test_lsp.sh [path/to/flintc]   (default: ./flintc)
@@ -43,6 +46,13 @@ if [ "$needs_build" = 1 ]; then
 fi
 [ -x "$SERVER" ] && ok "server binary exists ($SERVER)" || bad "server binary exists"
 
+if (cd lsp && cargo test --release) > "$WORK/lsp-unit.log" 2>&1; then
+    ok "cargo unit tests"
+else
+    bad "cargo unit tests"
+    tail -n 20 "$WORK/lsp-unit.log"
+fi
+
 if python3 tests/test_lsp.py "$SERVER" "$FLINTC"; then
     ok "protocol conformance"
 else
@@ -70,7 +80,8 @@ PYKW
 python3 - <<'PYBI' && ok "builtin table matches compiler registrations" || bad "builtin table matches compiler registrations"
 import re, sys
 src = open('src/main.cpp').read()
-registered = set(re.findall(r'add\("([A-Za-z_][A-Za-z0-9_]*)"', src))
+registered = {n[6:] if n.startswith("flint_") else n
+              for n in re.findall(r'add\("([A-Za-z_][A-Za-z0-9_]*)"', src)}
 builtins_rs = open('lsp/src/builtins.rs').read()
 bblock = builtins_rs.split('pub const BUILTINS', 1)[1].split('];', 1)[0]
 rblock = builtins_rs.split('pub const RAW_EXTERNALS', 1)[1].split('];', 1)[0]

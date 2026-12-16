@@ -1,0 +1,146 @@
+# Parity fixture for std/toml.fl: mirrors tests/toml_check.c assertion
+# for assertion, printing the same PASS/FAIL lines. Run via
+# tests/test_toml_flint.sh, which diffs this output against the C
+# checker's. With one argument (bad-doc index 1..5) it parses that
+# malformed document instead and is expected to panic (toml: ...).
+import "std.toml"
+
+mut _fails = 0
+
+fn ck(what: str, ok: i64) -> void {
+    if ok == 1 {
+        print("PASS " + what)
+    } else {
+        print("FAIL " + what)
+        _fails = _fails + 1
+    }
+    return
+}
+
+
+fn str_eq(a: str, b: str) -> i64 {
+    mut r: i64 = 0
+    if str_compare(a, b) == 0 {
+        r = 1
+    }
+    r
+}
+
+fn obj_get(o: ptr, k: str) -> ptr {
+    value_obj_get(o, k)
+}
+
+fn path2(o: ptr, a: str, b: str) -> ptr {
+    value_obj_get(value_obj_get(o, a), b)
+}
+
+fn path3(o: ptr, a: str, b: str, c: str) -> ptr {
+    value_obj_get(value_obj_get(value_obj_get(o, a), b), c)
+}
+
+fn close_to(x: f64, y: f64, eps: f64) -> i64 {
+    mut d = x - y
+    if d < 0.0 {
+        d = 0.0 - d
+    }
+    if d < eps {
+        1
+    } else {
+        0
+    }
+}
+
+fn main() -> i64 {
+    if arg_count() >= 2 {
+        idx = str_to_i64(get_arg(1))
+        mut bad = ""
+        if idx == 1 {
+            bad = "key = "
+        } elif idx == 2 {
+            bad = "key = \"unterminated"
+        } elif idx == 3 {
+            bad = "[unclosed\n"
+        } elif idx == 4 {
+            bad = "= 5"
+        } else {
+            bad = "key = [1, 2"
+        }
+        d0 = toml_parse(bad)
+        print("parsed (should have panicked)")
+        print(value_type(d0))
+        return 0
+    }
+    dsb = sb_new()
+    sb_append(dsb, "# a comment\ntitle = \"Flint config\"\nenabled = true\ndisabled = false\ncount = 42\nnegative = -7\nbig = 1_000_000\nhex = 0xFF\noctal = 0o755\nbinary = 0b1010\nratio = 3.14\nexponent = 1e3\nnegative_exp = 2.5e-2\ninfinite = inf\nnotnum = nan\n\n[server]\nhost = \"localhost\"\nport = 8080\n\n[server.tls]\nenabled = true\n\n[database]\nurl = \"postgres://localhost/db\"\npool = 10\n\n[[products]]\nname = \"hammer\"\nqty = 2\n\n[[products]]\nname = \"nail\"\nqty = 500\n\n[[products]]\nname = \"saw\"\nqty = 7\n\n[options]\nliteral = 'C:\\path\\no-escapes'\nmulti = \"\"\"\nline one\nline two\"\"\"\nfolded = \"\"\"\\\n   joined\"\"\"\ndotted.key = 5\ninline = ")
+    sb_append_char(dsb, 123)
+    sb_append(dsb, " a = 1, b = \"two\" ")
+    sb_append_char(dsb, 125)
+    sb_append(dsb, "\nmixed = [1, 2, 3]\nnested = [[1, 2], [3]]\nempties = ")
+    sb_append_char(dsb, 123)
+    sb_append_char(dsb, 125)
+    sb_append(dsb, "\nempty_list = []\nwhen = 1979-05-27T07:32:00Z\nstamp = 1979-05-27\nclock = 07:32:00\n")
+    doc = sb_build(dsb)
+    sb_free(dsb)
+    d = toml_parse(doc)
+    ck("parsed to an object", iff(value_type(d) == 6, 1, 0))
+    ck("string", iff(str_eq(value_as_str(obj_get(d, "title"), ""), "Flint config"), 1, 0))
+    ck("true", iff(value_as_bool(obj_get(d, "enabled"), -1) == 1, 1, 0))
+    ck("false", iff(value_as_bool(obj_get(d, "disabled"), -1) == 0, 1, 0))
+    ck("int", iff(value_as_i64(obj_get(d, "count"), -1) == 42, 1, 0))
+    ck("negative int", iff(value_as_i64(obj_get(d, "negative"), 0) == -7, 1, 0))
+    ck("underscores ignored", iff(value_as_i64(obj_get(d, "big"), 0) == 1000000, 1, 0))
+    ck("hex", iff(value_as_i64(obj_get(d, "hex"), 0) == 255, 1, 0))
+    ck("octal", iff(value_as_i64(obj_get(d, "octal"), 0) == 493, 1, 0))
+    ck("binary", iff(value_as_i64(obj_get(d, "binary"), 0) == 10, 1, 0))
+    ck("float", close_to(value_as_f64(obj_get(d, "ratio"), 0.0), 3.14, 0.000000001))
+    ck("exponent float", iff(value_as_f64(obj_get(d, "exponent"), 0.0) == 1000.0, 1, 0))
+    ck("negative exponent", close_to(value_as_f64(obj_get(d, "negative_exp"), 0.0), 0.025, 0.000000000001))
+    ck("inf", iff(value_as_f64(obj_get(d, "infinite"), 0.0) > 1e308, 1, 0))
+    ck("nan is nan", is_nan(value_as_f64(obj_get(d, "notnum"), 0.0)))
+    ck("[server] table", iff(value_as_i64(path2(d, "server", "port"), -1) == 8080, 1, 0))
+    ck("[server] host", iff(str_eq(value_as_str(path2(d, "server", "host"), ""), "localhost"), 1, 0))
+    ck("nested table", iff(value_as_i64(path3(d, "server", "tls", "enabled"), -1) == 1, 1, 0))
+    ck("[database] table", iff(value_as_i64(path2(d, "database", "pool"), -1) == 10, 1, 0))
+    prods = obj_get(d, "products")
+    ck("array-of-tables present", iff(ptr_to_int(prods) != 0, 1, 0))
+    ck("array-of-tables is an array", iff(value_type(prods) == 5, 1, 0))
+    ck("array-of-tables has 3 entries", iff(value_len(prods) == 3, 1, 0))
+    if value_len(prods) == 3 {
+        ck("  entry 0", iff(str_eq(value_as_str(obj_get(value_at(prods, 0), "name"), ""), "hammer"), 1, 0))
+        ck("  entry 1", iff(str_eq(value_as_str(obj_get(value_at(prods, 1), "name"), ""), "nail"), 1, 0))
+        ck("  entry 2 qty", iff(value_as_i64(obj_get(value_at(prods, 2), "qty"), 0) == 7, 1, 0))
+    }
+    opts = obj_get(d, "options")
+    ck("literal string keeps backslashes", iff(str_eq(value_as_str(obj_get(opts, "literal"), ""), "C:\\path\\no-escapes"), 1, 0))
+    m = value_as_str(obj_get(opts, "multi"), "")
+    ck("multi-line string keeps the newline", iff(str_contains(m, "\n"), 1, 0))
+    ck("multi-line content", iff(str_eq(m.substring(0, 17), "line one\nline two"), 1, 0))
+    ck("folded multi-line joins lines", iff(str_eq(value_as_str(obj_get(opts, "folded"), ""), "joined"), 1, 0))
+    ck("dotted key", iff(value_as_i64(path3(d, "options", "dotted", "key"), -1) == 5, 1, 0))
+    ck("inline table", iff(value_as_i64(path3(d, "options", "inline", "a"), -1) == 1, 1, 0) && iff(str_eq(value_as_str(path3(d, "options", "inline", "b"), ""), "two"), 1, 0))
+    ck("array of ints", iff(value_len(obj_get(opts, "mixed")) == 3, 1, 0) && iff(value_as_i64(value_at(obj_get(opts, "mixed"), 2), 0) == 3, 1, 0))
+    ck("nested arrays", iff(value_len(obj_get(opts, "nested")) == 2, 1, 0) && iff(value_len(value_at(obj_get(opts, "nested"), 0)) == 2, 1, 0))
+    ck("empty inline table", iff(value_len(obj_get(opts, "empties")) == 0, 1, 0))
+    ck("empty list", iff(value_len(obj_get(opts, "empty_list")) == 0, 1, 0))
+    ck("offset date-time", iff(str_eq(value_as_str(obj_get(opts, "when"), ""), "1979-05-27T07:32:00Z"), 1, 0))
+    ck("local date", iff(str_eq(value_as_str(obj_get(opts, "stamp"), ""), "1979-05-27"), 1, 0))
+    ck("local time", iff(str_eq(value_as_str(obj_get(opts, "clock"), ""), "07:32:00"), 1, 0))
+    enc = value_encode(d, 2)
+    ck("re-encodes", iff(str_contains(enc, "title"), 1, 0))
+    str_free(enc)
+    value_free(d)
+    if _fails == 0 {
+        print("toml-check: all passed")
+    } else {
+        print("toml-check: FAILED")
+    }
+    _fails
+}
+
+fn iff(c: i64, a: i64, b: i64) -> i64 {
+    if c == 1 {
+        a
+    } else {
+        b
+    }
+}

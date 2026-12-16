@@ -6,8 +6,8 @@ and the tools link to it), and the pattern is the literal text with
 `<...>` where a value is interpolated. A user searching for a message
 finds the pattern that starts like their message.
 
-This file lists the **149 diagnostics with a fixed pattern**. The compiler
-has **157 stable codes**: eight (E0137–E0144) build their message from a
+This file lists the **159 diagnostics with a fixed pattern**. The compiler
+has **167 stable codes**: eight (E0137–E0144) build their message from a
 variable and are listed in `docs/error-codes.csv` as `<variable message>`.
 Two warning codes (W0001, W0002) share the catalogue and the renderer but
 never fail a build. Four codes retired by Phase 2 / 2D (E0041–E0044, the
@@ -69,7 +69,8 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0007  a lambda has no '-> Ret' form: write an expression body (|x| x + 1); use a named fn when you need a return annotation`
 - `E0008  argument <...> of ' <...> ' has type <...> <...> <...>`
 - `E0009  array index needs i64 (got str; map keys are strings)`
-- `E0010  array literals must hold i64 values, but element <...> is <...> (arrays of other types are not supported yet)`
+- `E0010  array elements must all have the same type (element <...> is <...> , expected <...> )`
+- `E0010  array elements must all have the same type (value is <...> , expected <...> )`
 - `E0011  as f64 needs an i64 or f64 value`
 - `E0012  as i64 needs an i64 or f64 value`
 - `E0013  as-cast target must be 'i64' or 'f64'`
@@ -116,12 +117,20 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0058  failed to specialize ' <...> '`
 - `E0059  fao_matmul not linked`
 - `E0060  flint_array_data needs 1 arg`
+- `E0061  <...> is not a known byte predicate`
+- `E0061  <...> needs 1 arg`
+- `E0061  <...> needs 2 args`
+- `E0061  <...> needs 3 args`
+- `E0061  <...> needs an i64 byte value`
 - `E0061  flint_array_get needs 2 args`
+- `E0062  <...> needs a raw data pointer`
+- `E0062  <...> needs a vec handle`
 - `E0062  flint_array_get needs an array`
 - `E0063  flint_array_get_ptr needs 2 args`
 - `E0064  flint_array_set needs 3 args`
 - `E0065  flint_array_set needs an array`
 - `E0066  flint_array_set_ptr needs 3 args`
+- `E0067  flint_array_alloc not linked`
 - `E0067  flint_array_slice not linked`
 - `E0068  flint_map_len not linked`
 - `E0069  flint_str_concat not linked`
@@ -192,11 +201,13 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0134  use of moved variable ' <...> '`
 - `E0135  variable ' <...> ' already declared`
 - `E0136  variable ' <...> ' not declared`
+- `E0145  bitwise operator ' <...> ' needs integer operands`
 - `E0290  cannot initialise ' <...> ': the annotation is <...> , but the value is <...>`
 - `E0291  cannot return a value of type <...> from ' <...> ', which is declared to return <...>`
 - `E0292  cannot assign a value of type <...> to ' <...> ' of type <...>`
 - `E0293  call to ' <...> ': argument <...> is <...> , but parameter <...> is <...>`
 - `E0294  cannot compare <...> with <...> ; convert one side explicitly`
+- `E0295  bitwise operator ' <...> ' needs integer operands, got <...> and <...>`
 - `E0300  flint_bytes_get needs a bytes value`
 - `E0301  flint_bytes_set needs a bytes value`
 - `E0302  flint_bytes_set needs an integer value`
@@ -206,8 +217,19 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0306  flint_bytes_len needs a bytes value`
 - `E0307  flint_bytes_data needs 1 arg`
 - `E0308  flint_bytes_data needs a bytes value`
-- `E0309  index assignment requires an array or bytes variable`
+- `E0309  index assignment requires an array, bytes or vec variable`
+- `E0310  cannot use ' <...> ' while mutably borrowed`
+- `E0311  thread target ' <...> ' accesses mutable global ' <...> '; use a channel or synchronization`
+- `E0312  flint_thread_spawn argument must be i64 (thread arguments are copied by value)`
+- `E0313  cannot mutably borrow a function`
+- `E0314  cannot mutably borrow immutable ' <...> '`
+- `E0315  cannot mutably borrow ' <...> ' while it is borrowed`
+- `E0316  cannot take the address of a field on a non-struct value`
+- `E0317  unknown struct type`
+- `E0318  expected field name after '.'`
+- `E0319  cannot take the address of a non-array element`
+- `E0329  field assignment is not supported (assign the whole struct)`
 - `W0001  unused variable ' <...> '`
 - `W0002  variable ' <...> ' is assigned but never read`
 
-Total: 149 fixed-pattern diagnostics (157 stable codes; the other 8 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).
+Total: 171 fixed-pattern diagnostics (170 stable codes; the other -1 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).

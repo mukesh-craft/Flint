@@ -1,0 +1,15 @@
+fn main() {
+    print(str_classify_range(" 42 ", 0, 4))
+    print(str_parse_i64_range(" 42 ", 0, 4))
+    print(str_classify_range("2.5", 0, 3))
+    print(str_parse_f64_range("2.5", 0, 3))
+    print(str_classify_range("", 0, 0))
+    print(str_classify_range("true", 0, 4))
+    print(str_classify_range("abc", 0, 3))
+    print(str_classify_range("-17", 0, 3))
+    print(str_parse_i64_range("-17", 0, 3))
+    print(str_classify_range("1e3", 0, 3))
+    print(str_parse_f64_range("1e3", 0, 3))
+    print(str_classify_range("inf", 0, 3))
+    print(str_classify_range("9999999999999999999", 0, 19))
+}

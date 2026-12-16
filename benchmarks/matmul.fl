@@ -19,14 +19,14 @@ fn bench(n: i64) -> i64 {
     mut iters: i64 = 1
     if n < 200 { iters = 3 }
 
-    t0 = flint_time_ns()
+    t0 = time_ns()
     mut i: i64 = 0
     while i < iters {
         c = flt_matmul(a, b)
         flt_destroy(c)
         i = i + 1
     }
-    t1 = flint_time_ns()
+    t1 = time_ns()
 
     avg = (t1 - t0) / iters
     print(n)

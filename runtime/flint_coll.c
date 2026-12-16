@@ -9,6 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+#include <unistd.h>
+#include <pthread.h>
 
 #define EMPTY ((int64_t)0x7FFFFFFFFFFFFFFFLL)   // distinct from any live key
 
@@ -21,8 +25,26 @@ typedef struct {
 
 // Fibonacci hashing: the keys here are often small dense integers, which
 // cluster badly under identity or a plain modulo.
+static uint64_t flint_set_seed_v = 0;
+static pthread_once_t flint_set_seed_once = PTHREAD_ONCE_INIT;
+static void flint_set_seed_init(void) {
+    uint64_t s = 0x9E3779B97F4A7C15ULL;
+    FILE* f = fopen("/dev/urandom", "rb");
+    if (f) {
+        if (fread(&s, 1, sizeof(s), f) != sizeof(s)) {
+            s = 0x9E3779B97F4A7C15ULL ^ (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32);
+        }
+        fclose(f);
+    } else {
+        s ^= (uint64_t)time(NULL) ^ ((uint64_t)getpid() << 32);
+    }
+    if (s == 0) s = 0x9E3779B97F4A7C15ULL;
+    flint_set_seed_v = s;
+}
+
 static int64_t hash_i64(int64_t x) {
-    uint64_t z = (uint64_t)x + 0x9E3779B97F4A7C15ULL;
+    pthread_once(&flint_set_seed_once, flint_set_seed_init);
+    uint64_t z = ((uint64_t)x ^ flint_set_seed_v) + 0x9E3779B97F4A7C15ULL;
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
     return (int64_t)(z ^ (z >> 31));

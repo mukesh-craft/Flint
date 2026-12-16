@@ -1,0 +1,22 @@
+import "std.dataframe"
+fn main() {
+    d = df_from_csv_text("city,product,qty,price\nNYC,apple,10,2.5\nNYC,pear,5,4.0\nLA,apple,7,2.5\nLA,pear,3,4.0\nNYC,apple,2,2.5\n")
+    f = df_filter_expr(d, "qty > 4")
+    print(df_nrows(f))
+    g = df_group_agg(d, "city", "qty:sum,price:mean", 1)
+    print(df_nrows(g))
+    print(df_get_str(g, 0, "city"))
+    print(df_get_i64(g, 0, "qty_sum"))
+    print(df_get_f64(g, 0, "price_mean"))
+    s = df_sort(d, "qty", 1)
+    print(df_get_i64(s, 0, "qty"))
+    print(df_get_i64(s, 4, "qty"))
+    vc = df_value_counts(d, "city")
+    print(df_nrows(vc))
+    print(df_get_str(vc, 0, "city"))
+    pop = df_from_csv_text("city,pop\nNYC,100\nSF,9\n")
+    j = df_join(d, pop, "city", "city", "left")
+    print(df_nrows(j))
+    print(df_get_i64(j, 0, "pop"))
+    print(df_is_null(j, 2, "pop"))
+}

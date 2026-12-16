@@ -1,0 +1,525 @@
+# Pure-Flint JSON parser (FF-6): same FlintValue tree as the C parser in
+# runtime/flint_serial.c, written entirely in Flint -- no raw pointers,
+# bounded recursion (depth cap 512), and every malformed document fails
+# loudly via panic (never a silent partial tree).
+#
+# Extracted from DataFrame's whitelisted _js_* parser (std/dataframe.fl)
+# with a _js_ prefix so both modules can be imported together.
+#
+# API: json_parse(text) -> FlintValue* (caller owns; free with
+# value_free). Numbers: integer literals that fit i64 become i64 values,
+# everything else becomes f64. Duplicate object keys: last wins (value
+# obj_set semantics). \u escapes decode with surrogate pairing; lone
+# surrogates become U+FFFD. Import as: import "std.json"
+#
+# Two deliberate divergences from the C serial parser (both RFC 8259
+# corrections, pinned by tests/test_json_flint.sh):
+#   * \\uXXXX escapes: Flint decodes them (incl. surrogate pairs); the C
+#     parser rejects every \\u escape.
+#   * Unescaped control characters (< U+0020) in strings: Flint rejects;
+#     the C parser accepts them.
+# Number grammar is strict JSON (no leading zeros, no +1/.5/NaN); integer
+# literals in i64 range parse exactly (incl. INT64_MIN), beyond-int64
+# magnitudes become f64.
+
+mut _js_text = ""
+mut _js_pos = 0
+mut _js_len = 0
+mut _js_depth = 0
+
+fn _js_str_eq(a: str, b: str) -> i64 {
+    if str_compare(a, b) == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn _js_lower(s: str) -> str {
+    s.lower()
+}
+
+fn _js_str_is_i64(s: str) -> i64 {
+    n = s.len()
+    if n == 0 {
+        return 0
+    }
+    mut i = 0
+    if s.char_at(0) == 45 || s.char_at(0) == 43 {
+        i = 1
+    }
+    if i >= n {
+        return 0
+    }
+    while i < n {
+        c = s.char_at(i)
+        if c < 48 || c > 57 {
+            return 0
+        }
+        i = i + 1
+    }
+    1
+}
+
+fn _js_i64_overflow(s: str) -> i64 {
+    n = s.len()
+    mut i = 0
+    mut neg = 0
+    if n > 0 {
+        if s.char_at(0) == 45 {
+            neg = 1
+            i = 1
+        } elif s.char_at(0) == 43 {
+            i = 1
+        }
+    }
+    # Negative-domain accumulation: acc stays <= 0, so INT64_MIN is
+    # representable exactly (positive accumulation would wrap at 2^63).
+    # The bound is INT64_MIN for negative inputs, INT64_MIN+1 (= -INT64_MAX)
+    # for positive ones, so +9223372036854775808 correctly overflows.
+    mut lo = -9223372036854775807 - 1
+    if neg == 0 {
+        lo = lo + 1
+    }
+    mut acc = 0
+    while i < n {
+        d = s.char_at(i) - 48
+        if d < 0 || d > 9 {
+            return 1
+        }
+        if acc < (lo + d) / 10 {
+            return 1
+        }
+        acc = acc * 10 - d
+        i = i + 1
+    }
+    0
+}
+
+fn _js_parse_i64(s: str) -> i64 {
+    n = s.len()
+    mut i = 0
+    mut neg = 0
+    if n > 0 {
+        if s.char_at(0) == 45 {
+            neg = 1
+            i = 1
+        } elif s.char_at(0) == 43 {
+            i = 1
+        }
+    }
+    mut acc = 0
+    while i < n {
+        acc = acc * 10 - (s.char_at(i) - 48)
+        i = i + 1
+    }
+    if neg == 1 {
+        acc
+    } else {
+        0 - acc
+    }
+}
+
+fn _js_str_is_f64(s: str) -> i64 {
+    low = _js_lower(s)
+    if _js_str_eq(low, "inf") == 1 || _js_str_eq(low, "-inf") == 1 || _js_str_eq(low, "+inf") == 1 || _js_str_eq(low, "infinity") == 1 || _js_str_eq(low, "-infinity") == 1 || _js_str_eq(low, "nan") == 1 {
+        str_free(low)
+        return 1
+    }
+    str_free(low)
+    n = s.len()
+    if n == 0 {
+        return 0
+    }
+    mut i = 0
+    if s.char_at(0) == 45 || s.char_at(0) == 43 {
+        i = 1
+    }
+    mut digits = 0
+    mut dots = 0
+    while i < n {
+        c = s.char_at(i)
+        if c >= 48 && c <= 57 {
+            digits = digits + 1
+        } elif c == 46 {
+            dots = dots + 1
+            if dots > 1 {
+                return 0
+            }
+        } elif c == 101 || c == 69 {
+            break
+        } else {
+            return 0
+        }
+        i = i + 1
+    }
+    if digits == 0 {
+        return 0
+    }
+    if i < n {
+        i = i + 1
+        if i < n {
+            if s.char_at(i) == 45 || s.char_at(i) == 43 {
+                i = i + 1
+            }
+        }
+        if i >= n {
+            return 0
+        }
+        while i < n {
+            c = s.char_at(i)
+            if c < 48 || c > 57 {
+                return 0
+            }
+            i = i + 1
+        }
+    }
+    1
+}
+
+fn _js_fail(what: str) -> i64 {
+    mut line: i64 = 1
+    mut col: i64 = 1
+    mut i: i64 = 0
+    while i < _js_pos {
+        if _js_text[i] == 10 {
+            line = line + 1
+            col = 1
+        } else {
+            col = col + 1
+        }
+        i = i + 1
+    }
+    sb = sb_new()
+    sb_append(sb, "json: ")
+    sb_append(sb, what)
+    sb_append(sb, " at ")
+    sb_append_i64(sb, line)
+    sb_append(sb, ":")
+    sb_append_i64(sb, col)
+    m = sb_build(sb)
+    sb_free(sb)
+    panic(m)
+    0
+}
+
+fn _js_skip_ws() -> void {
+    while _js_pos < _js_len {
+        c = _js_text.char_at(_js_pos)
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            _js_pos = _js_pos + 1
+        } else {
+            return
+        }
+    }
+}
+
+fn _js_peek() -> i64 {
+    if _js_pos >= _js_len {
+        return -1
+    }
+    _js_text.char_at(_js_pos)
+}
+
+fn _js_expect(byte: i64, what: str) -> void {
+    if _js_peek() != byte {
+        _js_fail(what)
+    }
+    _js_pos = _js_pos + 1
+}
+
+fn _js_append_utf8(sb: ptr, cp_in: i64) -> void {
+    mut cp = cp_in
+    if cp < 0 || (cp >= 55296 && cp <= 57343) {
+        cp = 65533
+    }
+    if cp < 128 {
+        sb_append_char(sb, cp)
+        return
+    }
+    if cp < 2048 {
+        sb_append_char(sb, 192 + cp / 64)
+        sb_append_char(sb, 128 + cp % 64)
+        return
+    }
+    if cp < 65536 {
+        sb_append_char(sb, 224 + cp / 4096)
+        sb_append_char(sb, 128 + (cp / 64) % 64)
+        sb_append_char(sb, 128 + cp % 64)
+        return
+    }
+    sb_append_char(sb, 240 + cp / 262144)
+    sb_append_char(sb, 128 + (cp / 4096) % 64)
+    sb_append_char(sb, 128 + (cp / 64) % 64)
+    sb_append_char(sb, 128 + cp % 64)
+}
+
+fn _js_hex4() -> i64 {
+    mut v = 0
+    mut k = 0
+    while k < 4 {
+        if _js_pos >= _js_len {
+            _js_fail("truncated \\u escape")
+        }
+        c = _js_text.char_at(_js_pos)
+        _js_pos = _js_pos + 1
+        mut d = -1
+        if c >= 48 && c <= 57 {
+            d = c - 48
+        } elif c >= 65 && c <= 70 {
+            d = c - 55
+        } elif c >= 97 && c <= 102 {
+            d = c - 87
+        } else {
+            _js_fail("bad hex digit in \\u escape")
+        }
+        v = v * 16 + d
+        k = k + 1
+    }
+    v
+}
+
+# Parses a string starting at the opening quote. Returns owned str.
+fn _js_parse_string() -> str {
+    _js_expect(34, "expected string")
+    sb = sb_new()
+    while _js_pos < _js_len {
+        c = _js_text.char_at(_js_pos)
+        _js_pos = _js_pos + 1
+        if c == 34 {
+            r = sb_build(sb)
+            sb_free(sb)
+            return r
+        }
+        if c == 92 {
+            if _js_pos >= _js_len {
+                _js_fail("truncated escape")
+            }
+            e = _js_text.char_at(_js_pos)
+            _js_pos = _js_pos + 1
+            if e == 34 {
+                sb_append_char(sb, 34)
+            } elif e == 92 {
+                sb_append_char(sb, 92)
+            } elif e == 47 {
+                sb_append_char(sb, 47)
+            } elif e == 98 {
+                sb_append_char(sb, 8)
+            } elif e == 102 {
+                sb_append_char(sb, 12)
+            } elif e == 110 {
+                sb_append_char(sb, 10)
+            } elif e == 114 {
+                sb_append_char(sb, 13)
+            } elif e == 116 {
+                sb_append_char(sb, 9)
+            } elif e == 117 {
+                cp = _js_hex4()
+                if cp >= 55296 && cp <= 56319 {
+                    # high surrogate: try to pair with a following \uXXXX
+                    mut pair = 0
+                    if _js_pos + 1 < _js_len {
+                        if _js_text.char_at(_js_pos) == 92 {
+                            if _js_text.char_at(_js_pos + 1) == 117 {
+                                pair = 1
+                            }
+                        }
+                    }
+                    if pair == 1 {
+                        _js_pos = _js_pos + 2
+                        cp2 = _js_hex4()
+                        if cp2 >= 56320 && cp2 <= 57343 {
+                            _js_append_utf8(sb, 65536 + (cp - 55296) * 1024 + (cp2 - 56320))
+                        } else {
+                            _js_append_utf8(sb, 65533)
+                            _js_append_utf8(sb, cp2)
+                        }
+                    } else {
+                        _js_append_utf8(sb, 65533)
+                    }
+                } else {
+                    _js_append_utf8(sb, cp)
+                }
+            } else {
+                _js_fail("invalid escape")
+            }
+        } elif c < 32 {
+            _js_fail("control character in string")
+        } else {
+            sb_append_char(sb, c)
+        }
+    }
+    _js_fail("unterminated string")
+    ""
+}
+
+fn _js_parse_number() -> ptr {
+    start = _js_pos
+    while _js_pos < _js_len {
+        c = _js_text.char_at(_js_pos)
+        if (c >= 48 && c <= 57) || c == 45 || c == 43 || c == 46 || c == 101 || c == 69 {
+            _js_pos = _js_pos + 1
+        } else {
+            return _js_number_cell(start)
+        }
+    }
+    _js_number_cell(start)
+}
+
+fn _js_number_cell(start: i64) -> ptr {
+    tok = _js_text.substring(start, _js_pos)
+    # JSON forbids leading zeros (01, -01); 0, 0.5, 0e1 are fine.
+    mut zi = 0
+    if tok.len() > 0 {
+        if tok.char_at(0) == 45 {
+            zi = 1
+        }
+    }
+    if zi < tok.len() {
+        if tok.char_at(zi) == 48 {
+            if zi + 1 < tok.len() {
+                if tok.char_at(zi + 1) >= 48 && tok.char_at(zi + 1) <= 57 {
+                    str_free(tok)
+                    _js_fail("invalid number")
+                }
+            }
+        }
+    }
+    mut cell = value_null()
+    if _js_str_is_i64(tok) == 1 && _js_i64_overflow(tok) == 0 {
+        cell = value_i64(_js_parse_i64(tok))
+    } elif _js_str_is_f64(tok) == 1 {
+        cell = value_f64(str_to_f64(tok))
+    } else {
+        str_free(tok)
+        _js_fail("invalid number")
+    }
+    str_free(tok)
+    cell
+}
+
+fn _js_lit(word: str) -> i64 {
+    n = word.len()
+    if _js_pos + n > _js_len {
+        return 0
+    }
+    piece = _js_text.substring(_js_pos, _js_pos + n)
+    r = _js_str_eq(piece, word)
+    str_free(piece)
+    r
+}
+
+fn _js_parse_value() -> ptr {
+    _js_depth = _js_depth + 1
+    if _js_depth > 512 {
+        _js_depth = _js_depth - 1
+        _js_fail("JSON nesting too deep")
+    }
+    v = _js_parse_value_inner()
+    _js_depth = _js_depth - 1
+    v
+}
+
+fn _js_parse_value_inner() -> ptr {
+    _js_skip_ws()
+    c = _js_peek()
+    if c == 123 {
+        _js_pos = _js_pos + 1
+        obj = value_obj()
+        _js_skip_ws()
+        if _js_peek() == 125 {
+            _js_pos = _js_pos + 1
+            return obj
+        }
+        while 1 == 1 {
+            _js_skip_ws()
+            key = _js_parse_string()
+            _js_skip_ws()
+            _js_expect(58, "expected ':' after object key")
+            val = _js_parse_value()
+            value_obj_set(obj, key, val)
+            str_free(key)
+            _js_skip_ws()
+            d = _js_peek()
+            if d == 44 {
+                _js_pos = _js_pos + 1
+            } elif d == 125 {
+                _js_pos = _js_pos + 1
+                return obj
+            } else {
+                _js_fail("expected ',' or '}' in object")
+            }
+        }
+        return obj
+    }
+    if c == 91 {
+        _js_pos = _js_pos + 1
+        arr = value_arr()
+        _js_skip_ws()
+        if _js_peek() == 93 {
+            _js_pos = _js_pos + 1
+            return arr
+        }
+        while 1 == 1 {
+            val = _js_parse_value()
+            value_arr_add(arr, val)
+            _js_skip_ws()
+            d = _js_peek()
+            if d == 44 {
+                _js_pos = _js_pos + 1
+            } elif d == 93 {
+                _js_pos = _js_pos + 1
+                return arr
+            } else {
+                _js_fail("expected ',' or ']' in array")
+            }
+        }
+        return arr
+    }
+    if c == 34 {
+        s = _js_parse_string()
+        v = value_str(s)
+        str_free(s)
+        return v
+    }
+    if c == 116 {
+        if _js_lit("true") == 1 {
+            _js_pos = _js_pos + 4
+            return value_bool(1)
+        }
+        _js_fail("invalid literal")
+    }
+    if c == 102 {
+        if _js_lit("false") == 1 {
+            _js_pos = _js_pos + 5
+            return value_bool(0)
+        }
+        _js_fail("invalid literal")
+    }
+    if c == 110 {
+        if _js_lit("null") == 1 {
+            _js_pos = _js_pos + 4
+            return value_null()
+        }
+        _js_fail("invalid literal")
+    }
+    if (c >= 48 && c <= 57) || c == 45 {
+        return _js_parse_number()
+    }
+    _js_fail("unexpected character")
+    value_null()
+}
+
+fn json_parse(text: str) -> ptr {
+    _js_text = text
+    _js_pos = 0
+    _js_len = text.len()
+    _js_depth = 0
+    v = _js_parse_value()
+    _js_skip_ws()
+    if _js_pos != _js_len {
+        value_free(v)
+        _js_fail("trailing characters after JSON value")
+    }
+    v
+}

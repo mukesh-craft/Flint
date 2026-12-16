@@ -60,6 +60,7 @@ void* flint_chan_new(int64_t cap) {
 void flint_chan_free(void* p) {
     FlintChan* ch = (FlintChan*)p;
     if (!ch) return;
+    flint_aegis_check_live(p, "chan_free");
     pthread_mutex_destroy(&ch->mtx);
     pthread_cond_destroy(&ch->not_empty);
     pthread_cond_destroy(&ch->not_full);

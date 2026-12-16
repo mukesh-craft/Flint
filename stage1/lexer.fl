@@ -1,7 +1,7 @@
 # stage1/lexer.fl — Flint lexer (Stage 1 of self-hosting).
 #
 # Contract: byte-identical token stream to `flintc --dump-tokens`:
-#   kinds: 1 IDENT, 2 NUMBER, 3 STRING, 10-36 keywords, 50-88 punctuation
+#   kinds: 1 IDENT, 2 NUMBER, 3 STRING, 10-36 keywords, 50-97 punctuation
 #   (full table in memory.md STAGE 1 section);
 #   per-token line:col = position AFTER the token's last byte;
 #   string values processed exactly like the C++ lexer (escapes, \x, \u);
@@ -97,65 +97,65 @@ fn lex_append_utf8(sb, cp: i64) -> i64 {
         }
     }
     if v < 128 {
-        flint_sb_append_char(sb, v)
+        sb_append_char(sb, v)
     } else {
         if v < 2048 {
-            flint_sb_append_char(sb, 192 + v / 64)
-            flint_sb_append_char(sb, 128 + v % 64)
+            sb_append_char(sb, 192 + v / 64)
+            sb_append_char(sb, 128 + v % 64)
         } else {
-            flint_sb_append_char(sb, 224 + v / 4096)
-            flint_sb_append_char(sb, 128 +(v / 64) % 64)
-            flint_sb_append_char(sb, 128 + v % 64)
+            sb_append_char(sb, 224 + v / 4096)
+            sb_append_char(sb, 128 +(v / 64) % 64)
+            sb_append_char(sb, 128 + v % 64)
         }
     }
     0
 }
 # Bad \x tail: literal `\x` (mirrors C++ fallback).
 fn lex_bad_x(sb) -> i64 {
-    flint_sb_append_char(sb, 92)
-    flint_sb_append_char(sb, 120)
+    sb_append_char(sb, 92)
+    sb_append_char(sb, 120)
     0
 }
 # Bad \u tail: literal `\u` (mirrors C++ fallback).
 fn lex_bad_u(sb) -> i64 {
-    flint_sb_append_char(sb, 92)
-    flint_sb_append_char(sb, 117)
+    sb_append_char(sb, 92)
+    sb_append_char(sb, 117)
     0
 }
 # Process one raw string inner (no quotes) into its value. Mirrors the C++
 # readString escape rules exactly, including the fallbacks.
 fn lex_proc_string(raw: str) -> str {
-    sb = flint_sb_new()
-    n = flint_str_length(raw)
+    sb = sb_new()
+    n = str_length(raw)
     mut i: i64 = 0
     while i < n {
-        c = flint_str_char_at(raw, i)
+        c = str_char_at(raw, i)
         if c == 92 {
             i = i + 1
             if i < n {
-                e = flint_str_char_at(raw, i)
+                e = str_char_at(raw, i)
                 if e == 110 {
-                    flint_sb_append_char(sb, 10)
+                    sb_append_char(sb, 10)
                 } else {
                     if e == 116 {
-                        flint_sb_append_char(sb, 9)
+                        sb_append_char(sb, 9)
                     } else {
                         if e == 114 {
-                            flint_sb_append_char(sb, 13)
+                            sb_append_char(sb, 13)
                         } else {
                             if e == 92 {
-                                flint_sb_append_char(sb, 92)
+                                sb_append_char(sb, 92)
                             } else {
                                 if e == 34 {
-                                    flint_sb_append_char(sb, 34)
+                                    sb_append_char(sb, 34)
                                 } else {
                                     if e == 120 {
                                         if i + 2 < n {
-                                            hi = lex_hex(flint_str_char_at(raw, i + 1))
+                                            hi = lex_hex(str_char_at(raw, i + 1))
                                             if hi >= 0 {
-                                                lo = lex_hex(flint_str_char_at(raw, i + 2))
+                                                lo = lex_hex(str_char_at(raw, i + 2))
                                                 if lo >= 0 {
-                                                    flint_sb_append_char(sb, hi * 16 + lo)
+                                                    sb_append_char(sb, hi * 16 + lo)
                                                     i = i + 2
                                                 } else {
                                                     lex_bad_x(sb)
@@ -169,10 +169,10 @@ fn lex_proc_string(raw: str) -> str {
                                     } else {
                                         if e == 117 {
                                             if i + 4 < n {
-                                                d0 = lex_hex(flint_str_char_at(raw, i + 1))
-                                                d1 = lex_hex(flint_str_char_at(raw, i + 2))
-                                                d2 = lex_hex(flint_str_char_at(raw, i + 3))
-                                                d3 = lex_hex(flint_str_char_at(raw, i + 4))
+                                                d0 = lex_hex(str_char_at(raw, i + 1))
+                                                d1 = lex_hex(str_char_at(raw, i + 2))
+                                                d2 = lex_hex(str_char_at(raw, i + 3))
+                                                d3 = lex_hex(str_char_at(raw, i + 4))
                                                 if d0 >= 0 {
                                                     if d1 >= 0 {
                                                         if d2 >= 0 {
@@ -195,8 +195,8 @@ fn lex_proc_string(raw: str) -> str {
                                                 lex_bad_u(sb)
                                             }
                                         } else {
-                                            flint_sb_append_char(sb, 92)
-                                            flint_sb_append_char(sb, e)
+                                            sb_append_char(sb, 92)
+                                            sb_append_char(sb, e)
                                         }
                                     }
                                 }
@@ -208,30 +208,30 @@ fn lex_proc_string(raw: str) -> str {
                 # Trailing backslash at end of input: C++ reads OOB (its bug
                 # on invalid input); we keep just the backslash. Diverges only
                 # on already-unterminated strings — documented, v1 scope.
-                flint_sb_append_char(sb, 92)
+                sb_append_char(sb, 92)
             }
             i = i + 1
         } else {
-            flint_sb_append_char(sb, c)
+            sb_append_char(sb, c)
             i = i + 1
         }
     }
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 fn lex_emit(kinds, starts, lens, lines, cols, k: i64, st: i64, ln: i64, li: i64, co: i64) -> i64 {
-    flint_vec_push(kinds, k)
-    flint_vec_push(starts, st)
-    flint_vec_push(lens, ln)
-    flint_vec_push(lines, li)
-    flint_vec_push(cols, co)
+    vec_push(kinds, k)
+    vec_push(starts, st)
+    vec_push(lens, ln)
+    vec_push(lines, li)
+    vec_push(cols, co)
     0
 }
 # Next char equals want (bounds-safe: false past end).
 fn lex_peek_is(src: str, n: i64, pos: i64, want: i64) -> i64 {
     if pos < n {
-        if flint_str_char_at(src, pos) == want {
+        if str_char_at(src, pos) == want {
             1
         } else {
             0
@@ -244,7 +244,7 @@ fn lex_peek_is(src: str, n: i64, pos: i64, want: i64) -> i64 {
 # unterminated string (tokens still emitted, mirroring the C++ lexer which
 # skips bad chars and keeps going).
 fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
-    n = flint_str_length(src)
+    n = str_length(src)
     mut pos: i64 = 0
     mut line: i64 = 1
     mut col: i64 = 1
@@ -255,7 +255,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
         while moved == 1 {
             moved = 0
             if pos < n {
-                c = flint_str_char_at(src, pos)
+                c = str_char_at(src, pos)
                 if c == 32 {
                     pos = pos + 1
                     col = col + 1
@@ -278,7 +278,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                     mut done: i64 = 0
                                     while done == 0 {
                                         if pos < n {
-                                            if flint_str_char_at(src, pos) == 10 {
+                                            if str_char_at(src, pos) == 10 {
                                                 done = 1
                                             } else {
                                                 pos = pos + 1
@@ -297,7 +297,25 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
             }
         }
         if pos < n {
-            c = flint_str_char_at(src, pos)
+            c = str_char_at(src, pos)
+            if c == 94 {
+                if lex_peek_is(src, n, pos + 1, 61) == 1 {
+                    lex_emit(kinds, starts, lens, lines, cols, 95, pos, 2, line, col + 2)
+                    pos = pos + 2
+                    col = col + 2
+                } else {
+                    lex_emit(kinds, starts, lens, lines, cols, 89, pos, 1, line, col + 1)
+                    pos = pos + 1
+                    col = col + 1
+                }
+                continue
+            }
+            if c == 126 {
+                lex_emit(kinds, starts, lens, lines, cols, 90, pos, 1, line, col + 1)
+                pos = pos + 1
+                col = col + 1
+                continue
+            }
             if c == 10 {
                 pos = pos + 1
                 line = line + 1
@@ -308,7 +326,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                     mut done: i64 = 0
                     while done == 0 {
                         if pos < n {
-                            if flint_str_char_at(src, pos) == 10 {
+                            if str_char_at(src, pos) == 10 {
                                 done = 1
                             } else {
                                 pos = pos + 1
@@ -381,9 +399,15 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                 pos = pos + 2
                                                                 col = col + 2
                                                             } else {
-                                                                lex_emit(kinds, starts, lens, lines, cols, 61, pos, 1, line, col + 1)
-                                                                pos = pos + 1
-                                                                col = col + 1
+                                                                if lex_peek_is(src, n, pos + 1, 61) == 1 {
+                                                                    lex_emit(kinds, starts, lens, lines, cols, 93, pos, 2, line, col + 2)
+                                                                    pos = pos + 2
+                                                                    col = col + 2
+                                                                } else {
+                                                                    lex_emit(kinds, starts, lens, lines, cols, 61, pos, 1, line, col + 1)
+                                                                    pos = pos + 1
+                                                                    col = col + 1
+                                                                }
                                                             }
                                                         } else {
                                                             if c == 43 {
@@ -475,27 +499,51 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                             col = col + 1
                                                                                         }
                                                                                     } else {
-                                                                                        if c == 60 {
-                                                                                            if lex_peek_is(src, n, pos + 1, 61) == 1 {
-                                                                                                lex_emit(kinds, starts, lens, lines, cols, 79, pos, 2, line, col + 2)
-                                                                                                pos = pos + 2
-                                                                                                col = col + 2
-                                                                                            } else {
-                                                                                                lex_emit(kinds, starts, lens, lines, cols, 78, pos, 1, line, col + 1)
-                                                                                                pos = pos + 1
-                                                                                                col = col + 1
-                                                                                            }
+                                                                                         if c == 60 {
+                                                                                             if lex_peek_is(src, n, pos + 1, 60) == 1 {
+                                                                                                 if lex_peek_is(src, n, pos + 2, 61) == 1 {
+                                                                                                     lex_emit(kinds, starts, lens, lines, cols, 96, pos, 3, line, col + 3)
+                                                                                                     pos = pos + 3
+                                                                                                     col = col + 3
+                                                                                                 } else {
+                                                                                                     lex_emit(kinds, starts, lens, lines, cols, 91, pos, 2, line, col + 2)
+                                                                                                     pos = pos + 2
+                                                                                                     col = col + 2
+                                                                                                 }
+                                                                                             } else {
+                                                                                                 if lex_peek_is(src, n, pos + 1, 61) == 1 {
+                                                                                                     lex_emit(kinds, starts, lens, lines, cols, 79, pos, 2, line, col + 2)
+                                                                                                     pos = pos + 2
+                                                                                                     col = col + 2
+                                                                                                 } else {
+                                                                                                     lex_emit(kinds, starts, lens, lines, cols, 78, pos, 1, line, col + 1)
+                                                                                                     pos = pos + 1
+                                                                                                     col = col + 1
+                                                                                                 }
+                                                                                             }
                                                                                         } else {
-                                                                                            if c == 62 {
-                                                                                                if lex_peek_is(src, n, pos + 1, 61) == 1 {
-                                                                                                    lex_emit(kinds, starts, lens, lines, cols, 81, pos, 2, line, col + 2)
-                                                                                                    pos = pos + 2
-                                                                                                    col = col + 2
-                                                                                                } else {
-                                                                                                    lex_emit(kinds, starts, lens, lines, cols, 80, pos, 1, line, col + 1)
-                                                                                                    pos = pos + 1
-                                                                                                    col = col + 1
-                                                                                                }
+                                                                                             if c == 62 {
+                                                                                                 if lex_peek_is(src, n, pos + 1, 62) == 1 {
+                                                                                                     if lex_peek_is(src, n, pos + 2, 61) == 1 {
+                                                                                                         lex_emit(kinds, starts, lens, lines, cols, 97, pos, 3, line, col + 3)
+                                                                                                         pos = pos + 3
+                                                                                                         col = col + 3
+                                                                                                     } else {
+                                                                                                         lex_emit(kinds, starts, lens, lines, cols, 92, pos, 2, line, col + 2)
+                                                                                                         pos = pos + 2
+                                                                                                         col = col + 2
+                                                                                                     }
+                                                                                                 } else {
+                                                                                                     if lex_peek_is(src, n, pos + 1, 61) == 1 {
+                                                                                                         lex_emit(kinds, starts, lens, lines, cols, 81, pos, 2, line, col + 2)
+                                                                                                         pos = pos + 2
+                                                                                                         col = col + 2
+                                                                                                     } else {
+                                                                                                         lex_emit(kinds, starts, lens, lines, cols, 80, pos, 1, line, col + 1)
+                                                                                                         pos = pos + 1
+                                                                                                         col = col + 1
+                                                                                                     }
+                                                                                                 }
                                                                                             } else {
                                                                                                 if c == 46 {
                                                                                                     if lex_peek_is(src, n, pos + 1, 46) == 1 {
@@ -535,21 +583,27 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                         pos = pos + 2
                                                                                                                         col = col + 2
                                                                                                                     } else {
-                                                                                                                        lex_emit(kinds, starts, lens, lines, cols, 87, pos, 1, line, col + 1)
-                                                                                                                        pos = pos + 1
-                                                                                                                        col = col + 1
+                                                                                                                        if lex_peek_is(src, n, pos + 1, 61) == 1 {
+                                                                                                                            lex_emit(kinds, starts, lens, lines, cols, 94, pos, 2, line, col + 2)
+                                                                                                                            pos = pos + 2
+                                                                                                                            col = col + 2
+                                                                                                                        } else {
+                                                                                                                            lex_emit(kinds, starts, lens, lines, cols, 87, pos, 1, line, col + 1)
+                                                                                                                            pos = pos + 1
+                                                                                                                            col = col + 1
+                                                                                                                        }
                                                                                                                     }
                                                                                                                 }
                                                                                                             } else {
                                                                                                                 # Tail: numbers, words, strings, bad chars.
-                                                                                                                c2 = flint_str_char_at(src, pos)
+                                                                                                                c2 = str_char_at(src, pos)
                                                                                                                 if lex_is_digit(c2) == 1 {
                                                                                                                     # Number: digits, optional .digits (mirrors C++).
                                                                                                                     st = pos
                                                                                                                     mut dd: i64 = 0
                                                                                                                     while dd == 0 {
                                                                                                                         if pos < n {
-                                                                                                                            if lex_is_digit(flint_str_char_at(src, pos)) == 1 {
+                                                                                                                            if lex_is_digit(str_char_at(src, pos)) == 1 {
                                                                                                                                 pos = pos + 1
                                                                                                                                 col = col + 1
                                                                                                                             } else {
@@ -560,17 +614,17 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                         }
                                                                                                                     }
                                                                                                                     if pos < n {
-                                                                                                                        if flint_str_char_at(src, pos) == 46 {
+                                                                                                                        if str_char_at(src, pos) == 46 {
                                                                                                                             # Consume '.' only if the char after
                                                                                                                             # it is a digit (mirrors C++).
                                                                                                                             if pos + 1 < n {
-                                                                                                                                if lex_is_digit(flint_str_char_at(src, pos + 1)) == 1 {
+                                                                                                                                if lex_is_digit(str_char_at(src, pos + 1)) == 1 {
                                                                                                                                     pos = pos + 1
                                                                                                                                     col = col + 1
                                                                                                                                     mut df: i64 = 0
                                                                                                                                     while df == 0 {
                                                                                                                                         if pos < n {
-                                                                                                                                            if lex_is_digit(flint_str_char_at(src, pos)) == 1 {
+                                                                                                                                            if lex_is_digit(str_char_at(src, pos)) == 1 {
                                                                                                                                                 pos = pos + 1
                                                                                                                                                 col = col + 1
                                                                                                                                             } else {
@@ -589,11 +643,11 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                     # when digits follow (else `1e` stays `1` +
                                                                                                                     # word `e`). Forces float via lex_has_dot.
                                                                                                                     if pos < n {
-                                                                                                                        ec = flint_str_char_at(src, pos)
+                                                                                                                        ec = str_char_at(src, pos)
                                                                                                                         if ec == 101 {
                                                                                                                             mut eq: i64 = pos + 1
                                                                                                                             if eq < n {
-                                                                                                                                eqc = flint_str_char_at(src, eq)
+                                                                                                                                eqc = str_char_at(src, eq)
                                                                                                                                 if eqc == 43 {
                                                                                                                                     eq = eq + 1
                                                                                                                                 } else {
@@ -603,11 +657,11 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                                 }
                                                                                                                             }
                                                                                                                             if eq < n {
-                                                                                                                                if lex_is_digit(flint_str_char_at(src, eq)) == 1 {
+                                                                                                                                if lex_is_digit(str_char_at(src, eq)) == 1 {
                                                                                                                                     pos = pos + 1
                                                                                                                                     col = col + 1
                                                                                                                                     if pos < n {
-                                                                                                                                        sc = flint_str_char_at(src, pos)
+                                                                                                                                        sc = str_char_at(src, pos)
                                                                                                                                         if sc == 43 {
                                                                                                                                             pos = pos + 1
                                                                                                                                             col = col + 1
@@ -621,7 +675,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                                     mut de: i64 = 0
                                                                                                                                     while de == 0 {
                                                                                                                                         if pos < n {
-                                                                                                                                            if lex_is_digit(flint_str_char_at(src, pos)) == 1 {
+                                                                                                                                            if lex_is_digit(str_char_at(src, pos)) == 1 {
                                                                                                                                                 pos = pos + 1
                                                                                                                                                 col = col + 1
                                                                                                                                             } else {
@@ -637,7 +691,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                             if ec == 69 {
                                                                                                                                 mut eQ: i64 = pos + 1
                                                                                                                                 if eQ < n {
-                                                                                                                                    eQc = flint_str_char_at(src, eQ)
+                                                                                                                                    eQc = str_char_at(src, eQ)
                                                                                                                                     if eQc == 43 {
                                                                                                                                         eQ = eQ + 1
                                                                                                                                     } else {
@@ -647,11 +701,11 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                                     }
                                                                                                                                 }
                                                                                                                                 if eQ < n {
-                                                                                                                                    if lex_is_digit(flint_str_char_at(src, eQ)) == 1 {
+                                                                                                                                    if lex_is_digit(str_char_at(src, eQ)) == 1 {
                                                                                                                                         pos = pos + 1
                                                                                                                                         col = col + 1
                                                                                                                                         if pos < n {
-                                                                                                                                            sC = flint_str_char_at(src, pos)
+                                                                                                                                            sC = str_char_at(src, pos)
                                                                                                                                             if sC == 43 {
                                                                                                                                                 pos = pos + 1
                                                                                                                                                 col = col + 1
@@ -665,7 +719,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                                         mut dE: i64 = 0
                                                                                                                                         while dE == 0 {
                                                                                                                                             if pos < n {
-                                                                                                                                                if lex_is_digit(flint_str_char_at(src, pos)) == 1 {
+                                                                                                                                                if lex_is_digit(str_char_at(src, pos)) == 1 {
                                                                                                                                                     pos = pos + 1
                                                                                                                                                     col = col + 1
                                                                                                                                                 } else {
@@ -688,7 +742,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                         mut dw: i64 = 0
                                                                                                                         while dw == 0 {
                                                                                                                             if pos < n {
-                                                                                                                                if lex_is_alnum(flint_str_char_at(src, pos)) == 1 {
+                                                                                                                                if lex_is_alnum(str_char_at(src, pos)) == 1 {
                                                                                                                                     pos = pos + 1
                                                                                                                                     col = col + 1
                                                                                                                                 } else {
@@ -698,7 +752,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                                 dw = 1
                                                                                                                             }
                                                                                                                         }
-                                                                                                                        w = flint_str_substring(src, st, pos)
+                                                                                                                        w = str_substring(src, st, pos)
                                                                                                                         mut k: i64 = 1
                                                                                                                         if KW.has(w) == 1 {
                                                                                                                             k = KW.get(w)
@@ -715,7 +769,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                             mut ds: i64 = 0
                                                                                                                             while ds == 0 {
                                                                                                                                 if pos < n {
-                                                                                                                                    ch = flint_str_char_at(src, pos)
+                                                                                                                                    ch = str_char_at(src, pos)
                                                                                                                                     if ch == 34 {
                                                                                                                                         closed = 1
                                                                                                                                         ds = 1
@@ -724,7 +778,7 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                                                                             pos = pos + 1
                                                                                                                                             col = col + 1
                                                                                                                                             if pos < n {
-                                                                                                                                                e2 = flint_str_char_at(src, pos)
+                                                                                                                                                e2 = str_char_at(src, pos)
                                                                                                                                                 if e2 == 10 {
                                                                                                                                                     line = line + 1
                                                                                                                                                     col = 1
@@ -798,11 +852,11 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
 fn lex_has_dot(s: str) -> i64 {
     # Float marker: '.' OR exponent e/E (1e19, 2.5e-3, 1E+4 all need `d`).
     # Number lexemes hold only digits/./e/E/sign, so any e/E is an exponent.
-    n = flint_str_length(s)
+    n = str_length(s)
     mut i: i64 = 0
     mut found: i64 = 0
     while i < n {
-        c = flint_str_char_at(s, i)
+        c = str_char_at(s, i)
         if c == 46 {
             found = 1
             i = n
@@ -824,51 +878,51 @@ fn lex_has_dot(s: str) -> i64 {
 }
 # Dump escaping (mirrors C++ stage1Escape): backslash, LF, CR.
 fn lex_esc_dump(s: str) -> str {
-    sb = flint_sb_new()
-    n = flint_str_length(s)
+    sb = sb_new()
+    n = str_length(s)
     mut i: i64 = 0
     while i < n {
-        c = flint_str_char_at(s, i)
+        c = str_char_at(s, i)
         if c == 92 {
-            flint_sb_append(sb, "\\\\")
+            sb_append(sb, "\\\\")
         } else {
             if c == 10 {
-                flint_sb_append(sb, "\\n")
+                sb_append(sb, "\\n")
             } else {
                 if c == 13 {
-                    flint_sb_append(sb, "\\r")
+                    sb_append(sb, "\\r")
                 } else {
-                    flint_sb_append_char(sb, c)
+                    sb_append_char(sb, c)
                 }
             }
         }
         i = i + 1
     }
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 # Dump driver: `flintc run stage1/lexer.fl -- <file.fl>` prints
 # kind:lexeme:line:col per line, same shape as `flintc --dump-tokens`.
 # Exit: lexer hadErr (0 clean, 1 on bad char / unterminated string).
 fn main() -> i64 {
-    if flint_arg_count() < 2 {
+    if arg_count() < 2 {
         print("usage: lexer <file.fl>")
         return 1
     }
-    path = flint_get_arg(1)
-    src = flint_read_file(path)
-    if flint_err_occurred() == 1 {
+    path = get_arg(1)
+    src = read_file(path)
+    if err_occurred() == 1 {
         print("cannot read file")
         return 1
     }
-    kinds = flint_vec_new()
-    starts = flint_vec_new()
-    lens = flint_vec_new()
-    lines = flint_vec_new()
-    cols = flint_vec_new()
+    kinds = vec_new()
+    starts = vec_new()
+    lens = vec_new()
+    lines = vec_new()
+    cols = vec_new()
     rc = lex_into(src, kinds, starts, lens, lines, cols)
-    n = flint_vec_len(kinds)
+    n = vec_len(kinds)
     mut i: i64 = 0
     mut k: i64 = 0
     mut st: i64 = 0
@@ -877,12 +931,12 @@ fn main() -> i64 {
     mut co: i64 = 0
     mut val: str = ""
     while i < n {
-        k = flint_vec_get(kinds, i)
-        st = flint_vec_get(starts, i)
-        ln = flint_vec_get(lens, i)
-        li = flint_vec_get(lines, i)
-        co = flint_vec_get(cols, i)
-        val = flint_str_substring(src, st, st + ln)
+        k = vec_get(kinds, i)
+        st = vec_get(starts, i)
+        ln = vec_get(lens, i)
+        li = vec_get(lines, i)
+        co = vec_get(cols, i)
+        val = str_substring(src, st, st + ln)
         if k == 3 {
             val = lex_proc_string(val)
         } else {
@@ -892,13 +946,13 @@ fn main() -> i64 {
                 }
             }
         }
-        print(flint_i64_to_string(k) + ":" + lex_esc_dump(val) + ":" + flint_i64_to_string(li) + ":" + flint_i64_to_string(co))
+        print(i64_to_string(k) + ":" + lex_esc_dump(val) + ":" + i64_to_string(li) + ":" + i64_to_string(co))
         i = i + 1
     }
-    flint_vec_free(kinds)
-    flint_vec_free(starts)
-    flint_vec_free(lens)
-    flint_vec_free(lines)
-    flint_vec_free(cols)
+    vec_free(kinds)
+    vec_free(starts)
+    vec_free(lens)
+    vec_free(lines)
+    vec_free(cols)
     rc
 }

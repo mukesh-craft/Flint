@@ -1,0 +1,13 @@
+<!DOCTYPE HTML>
+<HTML><HEAD><TITLE>Edge &amp; Case</TITLE>
+<BASE href="http://example.com/base/">
+<STYLE>.x { color: #abc; } /* comment */ .hidden { display: none; }</STYLE>
+</HEAD>
+<BODY>
+<P CLASS="x">Upper &amp; entities &#169; &#x1F600; &bogus; <BR> next
+<DIV>unclosed <B>bold <I>both</B> italic</I></DIV>
+<A HREF="rel/page?q=1&amp;x=2">Rel</A>
+<A HREF="//cdn.example.com/a">Proto</A>
+<IMG SRC="x" ALT="A &amp; B">
+<P CLASS="hidden">hidden edge</P>
+</BODY>

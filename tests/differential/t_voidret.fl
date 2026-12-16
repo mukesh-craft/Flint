@@ -1,0 +1,18 @@
+# `-> void` annotation: accepted by both frontends; a bare return and a
+# fallthrough both emit `ret void`. (Returning a value from a void fn is
+# rejected by the C++ checker with E0291 and by the emitter with E0242 --
+# see t_voidbad.fl, both-reject.)
+fn v() -> void {
+    print(9)
+}
+
+fn w() -> void {
+    return
+}
+
+fn main() -> i64 {
+    v()
+    w()
+    print(2)
+    0
+}

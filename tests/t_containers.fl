@@ -1,0 +1,144 @@
+# Gate fixture for M7 containers: typed arrays ([f64]/[str]/[bool]/[ptr]),
+# annotation-driven literals, typed indexing/for-in/params/returns, and the
+# dynamic flint_vecf_*/flint_vecp_* vecs. Also pins the legacy behaviours:
+# unannotated float literals are still tensors, and [i64] arrays are
+# unchanged. Compared byte-for-byte (JIT + AOT) by tests/test_containers.sh.
+
+fn total_of(a: [f64]) -> f64 {
+    mut s = 0.0
+    for x in a {
+        s = s + x
+    }
+    s
+}
+
+fn make_pair() -> [f64] {
+    return [1.25, 2.75]
+}
+
+fn main() -> i64 {
+    # [f64] annotated literal: index, len, assign (int widening), for-in
+    fa: [f64] = [1.5, 2.5, 3.5]
+    print(len(fa))
+    print(fa[0] + fa[2])
+    fa[1] = 9
+    print(fa[1])
+    fa[1] = 9.25
+    print(fa[1])
+    print(total_of(fa))
+
+    # return-position [f64] literal + [f64] param
+    p = make_pair()
+    print(len(p))
+    print(p[1])
+    print(total_of(p))
+
+    # [str] array
+    names: [str] = ["amy", "bob"]
+    print(len(names))
+    print(names[1])
+    names[0] = "ana"
+    print(names[0])
+
+    # [bool] array (elements read back as 1/0)
+    flags: [bool] = [true, false, true]
+    print(flags[0])
+    print(flags[1])
+    flags[1] = true
+    print(flags[1])
+
+    # [ptr] array of handles
+    v1 = vec_new()
+    vec_push(v1, 42)
+    v2 = vec_new()
+    vec_push(v2, 7)
+    vec_push(v2, 8)
+    hs: [ptr] = [v1, v2]
+    print(vec_len(hs[0]))
+    print(vec_get(hs[1], 1))
+    vec_free(v1)
+    vec_free(v2)
+
+    # unannotated float-var literal deduces [f64]
+    x = 2.5
+    dx = [x, x]
+    print(dx[0] + dx[1])
+
+    # spread into a hinted [f64]
+    base: [f64] = [1.5]
+    ext: [f64] = [...base, 2.5]
+    print(len(ext))
+    print(ext[1])
+
+    # empty hinted array
+    empty: [f64] = []
+    print(len(empty))
+
+    # legacy: unannotated float literal is still a tensor
+    t = [1.5, 2.5]
+    print(flt_size(t))
+    print(flt_get(t, 1))
+    flt_destroy(t)
+
+    # legacy [i64]
+    ia = [10, 20, 30]
+    ia[1] = 99
+    print(len(ia))
+    mut sum_i = 0
+    for v in ia {
+        sum_i = sum_i + v
+    }
+    print(sum_i)
+
+    # flint_vecf_: dynamic f64 vec
+    vf = vecf_new()
+    vecf_push(vf, 1.5)
+    vecf_push(vf, 2.0)
+    vecf_push(vf, 3.25)
+    print(vecf_len(vf))
+    print(vecf_get(vf, 0) + vecf_get(vf, 2))
+    vecf_set(vf, 1, 20.0)
+    print(vecf_get(vf, 1))
+    print(vecf_pop(vf))
+    print(vecf_len(vf))
+    vecf_clear(vf)
+    print(vecf_len(vf))
+    vecf_free(vf)
+
+    # flint_vecp_: dynamic pointer vec (strings and handles)
+    vp = vecp_new()
+    vecp_push(vp, "hello")
+    hv = vec_new()
+    vec_push(hv, 5)
+    vecp_push(vp, hv)
+    print(vecp_len(vp))
+    print(vecp_get(vp, 0))
+    print(vec_get(vecp_get(vp, 1), 0))
+    vecp_free(vp)
+    vec_free(hv)
+
+    # vecf/vecp handles: typed indexing, len, assignment, for-in
+    vf2 = vecf_new()
+    vecf_push(vf2, 1.5)
+    vecf_push(vf2, 2.5)
+    print(len(vf2))
+    print(vf2[1])
+    vf2[0] = 9.5
+    print(vf2[0])
+    mut vsum = 0.0
+    for f2 in vf2 {
+        vsum = vsum + f2
+    }
+    print(vsum)
+    # note: for-in moved vf2 (like arrays), so it is not freed here
+    vp2 = vecp_new()
+    vecp_push(vp2, "aa")
+    vecp_push(vp2, "bb")
+    print(len(vp2))
+    print(vp2[0])
+    print(vecp_get(vp2, 1))
+    vecp_free(vp2)
+
+    print("containers-ok")
+    0
+}

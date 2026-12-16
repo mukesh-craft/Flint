@@ -42,18 +42,19 @@ single-entry-table consequence is stated in §4.
 | piece | state | evidence |
 |---|---|---|
 | stage2 (parser) accepts a **generic function** | **YES** | `parse.0` on `fn idc<T>(x: T) -> T { return x }` yields `(fn idc (tparams T) ( (x T -)) T (block (return (var x))))` — the type parameters are captured in the `tparams` group |
-| stage3 (emitter) accepts a generic function | **YES** | it monomorphizes and emits the C++ compiler's instance names; differential `tests/differential/t_generic.fl` passes 14/14 in the suite |
+| stage3 (emitter) accepts a generic function | **YES** | it monomorphizes and emits the C++ compiler's instance names; differential `tests/differential/t_generic.fl` passes in the 16/16 suite |
 | stage2 accepts a **trait** | **YES** | a trait parses into `(trait NAME ( (m (params) ret) ... ))`; `tests/differential/t_trait.fl` passes |
 | stage3 emits a trait | **YES, as declarations only** | the trait itself emits no IR; a method call resolves by name + arity, and an unimplemented one is `E0223` |
 | **explicit `::<T>` arguments** | **YES** (2E.6) | `(call-t NAME (targs T*) ARGS...)`; `tests/test_explicit_targs.sh` 6/6, and the differential fixture prints the same output as the C++ compiler |
 
 The C++ compiler handles all of these, and the pipeline now does too. The
-differential gate compares them on a generic program, a trait program, and
-an explicit-instantiation program (`tests/test_differential.sh`, 14/14,
-0 known divergences). The remaining gaps are representational (bool
-mangling, the one-entry method table, the one-file query) plus two features
-the pipeline has not ported yet (enum equality and named function values);
-they are listed at the end of §4 and in `COMPATIBILITY.md` D5.
+differential gate compares them on a generic program, a trait program, an
+explicit-instantiation program, and the SAFE-8 fixtures
+(`tests/test_differential.sh`, 16/16, 0 known divergences). The remaining
+gaps are representational (bool mangling, the one-entry method table, the
+one-file query) plus the pre-existing partial lambda-as-a-value parser row.
+Enum equality and named function values are now supported (2026-11-16);
+the remaining rows are listed at the end of §4 and in `COMPATIBILITY.md` D5.
 
 ## 2. The S-expression contract
 

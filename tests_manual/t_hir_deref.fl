@@ -1,0 +1,10 @@
+# SAFE-1/19: codegen must consume the checker's pointee type. Before the
+# typed-facts path, emitDeref always loaded i64, so generic inference picked
+# T=i64 for `id(*r)` and the f64 call failed the instantiation guard.
+fn id<T>(x: T) -> T { return x }
+
+fn main() {
+    let a: f64 = 1.5
+    let r = &a
+    print(id(*r))
+}

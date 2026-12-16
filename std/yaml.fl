@@ -1,0 +1,1386 @@
+# Pure-Flint YAML parser (FF-4): same value tree and rejection
+# behaviour as the C parser in runtime/flint_yaml.c, written entirely
+# in Flint. Scope mirrors the C parser: block mappings/sequences (with
+# the same-indent sequence rule), flow collections, plain/quoted
+# scalars with C-identical typing, literal (|) and folded (>)
+# block scalars with chomping, comments, optional document marker.
+# NOT supported (loud errors, like C): tags/anchors/aliases/directives,
+# complex keys, multiple documents, merge keys. Recursion is depth-
+# capped (512) mirroring the C guard.
+#
+# API: yaml_parse(text) -> FlintValue* (obj/arr/scalar tree).
+#   import "std.yaml"
+# (the name intentionally shadows the yaml_parse builtin alias; a
+# user function always wins over the builtin in both compilers).
+mut _yl_lines: ptr = vecp_new()
+mut _yl_ind: ptr = vec_new()
+mut _yl_no: ptr = vec_new()
+mut _yl_n: i64 = 0
+mut _yl_depth: i64 = 0
+mut _yl_end: i64 = 0
+mut _yl_kv_ok: i64 = 0
+mut _yl_kv_key: str = ""
+mut _yl_kv_val: str = ""
+mut _yl_kv_valcol: i64 = 0
+mut _yl_q_ok: i64 = 0
+mut _yl_q_after: i64 = 0
+mut _yf_text: str = ""
+mut _yf_pos: i64 = 0
+
+fn _yl_fail_at(line: i64, col: i64, msg: str) -> void {
+    sb = sb_new()
+    sb_append(sb, "yaml: ")
+    sb_append(sb, msg)
+    sb_append(sb, " at ")
+    sb_append_i64(sb, line)
+    sb_append(sb, ":")
+    sb_append_i64(sb, col)
+    m = sb_build(sb)
+    sb_free(sb)
+    panic(m)
+    return
+}
+
+fn _yl_fail(msg: str) -> void {
+    _yl_fail_at(1, 1, msg)
+    return
+}
+
+fn _yl_split(text: str) -> void {
+    _yl_lines = vecp_new()
+    _yl_ind = vec_new()
+    _yl_no = vec_new()
+    _yl_n = 0
+    n = text.len()
+    mut start: i64 = 0
+    if n >= 3 {
+        if text[0] == 239 && text[1] == 187 && text[2] == 191 {
+            start = 3
+        }
+    }
+    mut ln: i64 = 1
+    mut i: i64 = start
+    while i <= n {
+        if i == n {
+            if start < n {
+                line = text.substring(start, n)
+                mut ind = 0
+                while ind < line.len() && line[ind]! == 32 {
+                    ind = ind + 1
+                }
+                vecp_push(_yl_lines, line)
+                vec_push(_yl_ind, ind)
+                vec_push(_yl_no, ln)
+                _yl_n = _yl_n + 1
+            }
+            i = n + 1
+        } else {
+            if text[i]! == 10 {
+                line = text.substring(start, i)
+                mut ind = 0
+                while ind < line.len() && line[ind]! == 32 {
+                    ind = ind + 1
+                }
+                vecp_push(_yl_lines, line)
+                vec_push(_yl_ind, ind)
+                vec_push(_yl_no, ln)
+                _yl_n = _yl_n + 1
+                ln = ln + 1
+                start = i + 1
+                i = i + 1
+            } else {
+                i = i + 1
+            }
+        }
+    }
+    return
+}
+
+fn _yl_line(i: i64) -> str {
+    vecp_get(_yl_lines, i)
+}
+
+fn _yl_skip_line(i: i64) -> i64 {
+    line = _yl_line(i)
+    mut k: i64 = 0
+    while k < line.len() && line[k]! == 32 {
+        k = k + 1
+    }
+    if k >= line.len() {
+        return 1
+    }
+    if line[k]! == 35 {
+        return 1
+    }
+    0
+}
+
+fn _yl_next(i: i64) -> i64 {
+    mut j = i
+    while j < _yl_n && _yl_skip_line(j) == 1 {
+        j = j + 1
+    }
+    j
+}
+
+fn _yl_check_tabs(i: i64) -> void {
+    line = _yl_line(i)
+    mut k: i64 = 0
+    while k < line.len() && line[k]! == 32 {
+        k = k + 1
+    }
+    if k < line.len() && line[k]! == 9 {
+        _yl_fail_at(vec_get(_yl_no, i), k + 1, "tab used for indentation")
+    }
+    return
+}
+
+fn _yl_rtrim_take(s: str) -> str {
+    mut n: i64 = s.len()
+    mut go: i64 = 1
+    while go == 1 && n > 0 {
+        c = s[n - 1]!
+        if c == 32 || c == 9 {
+            n = n - 1
+        } else {
+            go = 0
+        }
+    }
+    if n == s.len() {
+        s
+    } else {
+        t = s.substring(0, n)
+        str_free(s)
+        t
+    }
+}
+
+fn _yl_rtrim(s: str) -> str {
+    mut n: i64 = s.len()
+    mut go: i64 = 1
+    while go == 1 {
+        if n == 0 {
+            go = 0
+        } else {
+            c = s[n - 1]!
+            if c == 32 || c == 9 {
+                n = n - 1
+            } else {
+                go = 0
+            }
+        }
+    }
+    if n == s.len() {
+        s2 = str_concat(s, "")
+        s2
+    } else {
+        s.substring(0, n)
+    }
+}
+
+fn _yl_hex_val(c: i64) -> i64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    -1
+}
+
+fn _yl_hex4(s: str, pos: i64) -> i64 {
+    mut v: i64 = 0
+    mut k: i64 = 0
+    while k < 4 {
+        if pos + k >= s.len() {
+            return -1
+        }
+        hv = _yl_hex_val(s[pos + k])
+        if hv < 0 {
+            return -1
+        }
+        v = v * 16 + hv
+        k = k + 1
+    }
+    v
+}
+
+fn _yl_append_utf8(sb: ptr, cp: i64) -> void {
+    if cp < 128 {
+        sb_append_char(sb, cp)
+    } elif cp < 2048 {
+        sb_append_char(sb, 192 + (cp >> 6))
+        sb_append_char(sb, 128 + (cp & 63))
+    } elif cp < 65536 {
+        sb_append_char(sb, 224 + (cp >> 12))
+        sb_append_char(sb, 128 + ((cp >> 6) & 63))
+        sb_append_char(sb, 128 + (cp & 63))
+    } else {
+        sb_append_char(sb, 240 + (cp >> 18))
+        sb_append_char(sb, 128 + ((cp >> 12) & 63))
+        sb_append_char(sb, 128 + ((cp >> 6) & 63))
+        sb_append_char(sb, 128 + (cp & 63))
+    }
+    return
+}
+
+fn _yl_dq(s: str, pos: i64) -> str {
+    _yl_q_ok = 0
+    sb = sb_new()
+    mut p: i64 = pos + 1
+    mut done: i64 = 0
+    while done == 0 {
+        if p >= s.len() {
+            sb_free(sb)
+            return ""
+        }
+        c = s[p]
+        if c == 34 {
+            p = p + 1
+            done = 1
+        } elif c == 92 {
+            p = p + 1
+            if p >= s.len() {
+                sb_free(sb)
+                return ""
+            }
+            e = s[p]
+            if e == 110 {
+                sb_append_char(sb, 10)
+                p = p + 1
+            } elif e == 116 {
+                sb_append_char(sb, 9)
+                p = p + 1
+            } elif e == 114 {
+                sb_append_char(sb, 13)
+                p = p + 1
+            } elif e == 48 {
+                sb_append_char(sb, 0)
+                p = p + 1
+            } elif e == 98 {
+                sb_append_char(sb, 8)
+                p = p + 1
+            } elif e == 102 {
+                sb_append_char(sb, 12)
+                p = p + 1
+            } elif e == 92 {
+                sb_append_char(sb, 92)
+                p = p + 1
+            } elif e == 34 {
+                sb_append_char(sb, 34)
+                p = p + 1
+            } elif e == 47 {
+                sb_append_char(sb, 47)
+                p = p + 1
+            } elif e == 32 {
+                sb_append_char(sb, 32)
+                p = p + 1
+            } elif e == 120 {
+                v = _yl_hex4(s, p + 1)
+                if v < 0 {
+                    sb_free(sb)
+                    return ""
+                }
+                sb_append_char(sb, v & 255)
+                p = p + 5
+            } elif e == 117 {
+                v2 = _yl_hex4(s, p + 1)
+                if v2 < 0 {
+                    sb_free(sb)
+                    return ""
+                }
+                _yl_append_utf8(sb, v2)
+                p = p + 5
+            } else {
+                sb_free(sb)
+                return ""
+            }
+        } else {
+            sb_append_char(sb, c)
+            p = p + 1
+        }
+    }
+    _yl_q_ok = 1
+    _yl_q_after = p
+    sb_build(sb)
+}
+
+fn _yl_sq(s: str, pos: i64) -> str {
+    _yl_q_ok = 0
+    sb = sb_new()
+    mut p: i64 = pos + 1
+    mut done: i64 = 0
+    while done == 0 {
+        if p >= s.len() {
+            sb_free(sb)
+            return ""
+        }
+        c = s[p]
+        if c == 39 {
+            if p + 1 < s.len() && s[p + 1] == 39 {
+                sb_append_char(sb, 39)
+                p = p + 2
+            } else {
+                p = p + 1
+                done = 1
+            }
+        } else {
+            sb_append_char(sb, c)
+            p = p + 1
+        }
+    }
+    _yl_q_ok = 1
+    _yl_q_after = p
+    sb_build(sb)
+}
+
+fn _yl_strip_comment(s: str) -> str {
+    mut in_s: i64 = 0
+    mut in_d: i64 = 0
+    mut i: i64 = 0
+    while i < s.len() {
+        c = s[i]
+        if c == 39 && in_d == 0 {
+            if in_s == 1 {
+                in_s = 0
+            } else {
+                in_s = 1
+            }
+        } elif c == 34 && in_s == 0 {
+            if in_d == 1 {
+                in_d = 0
+            } else {
+                in_d = 1
+            }
+        } elif c == 35 && in_s == 0 && in_d == 0 {
+            if i == 0 || s[i - 1]! == 32 || s[i - 1]! == 9 {
+                return s.substring(0, i)
+            }
+        }
+        i = i + 1
+    }
+    s2 = str_concat(s, "")
+    s2
+}
+
+fn _yl_is_digit(c: i64) -> i64 {
+    byte_is_digit(c)
+}
+
+fn _yl_lower_of(s: str) -> str {
+    sb = sb_new()
+    mut i: i64 = 0
+    while i < s.len() {
+        mut c: i64 = s[i]!
+        if byte_is_upper(c) == 1 {
+            c = c + 32
+        }
+        sb_append_char(sb, c)
+        i = i + 1
+    }
+    sb_build(sb)
+}
+
+fn _yl_f64_checked(tok: str) -> i64 {
+    mut bad: i64 = 0
+    mut i: i64 = 0
+    n = tok.len()
+    if i < n {
+        if tok[i]! == 43 || tok[i]! == 45 {
+            i = i + 1
+        }
+    }
+    mut digits: i64 = 0
+    while i < n && _yl_is_digit(tok[i]!) == 1 {
+        digits = digits + 1
+        i = i + 1
+    }
+    if i < n && tok[i]! == 46 {
+        i = i + 1
+        while i < n && _yl_is_digit(tok[i]!) == 1 {
+            digits = digits + 1
+            i = i + 1
+        }
+    }
+    if i < n && (tok[i]! == 101 || tok[i]! == 69) {
+        i = i + 1
+        if i < n {
+            if tok[i]! == 43 || tok[i]! == 45 {
+                i = i + 1
+            }
+        }
+        mut edigits: i64 = 0
+        while i < n && _yl_is_digit(tok[i]!) == 1 {
+            edigits = edigits + 1
+            i = i + 1
+        }
+        if edigits == 0 {
+            bad = 1
+        }
+    }
+    if i != n || digits == 0 {
+        bad = 1
+    }
+    if bad == 1 {
+        0
+    } else {
+        1
+    }
+}
+
+fn _yl_range_eq(text: str, lo: i64, hi: i64, word: str) -> i64 {
+    if hi - lo != word.len() {
+        return 0
+    }
+    mut i: i64 = 0
+    while i < word.len() {
+        if text[lo + i] != word[i] {
+            return 0
+        }
+        i = i + 1
+    }
+    1
+}
+
+fn _yl_plain_range(text: str, lo0: i64, hi0: i64) -> ptr {
+    mut hi: i64 = hi0
+    mut in_s: i64 = 0
+    mut in_d: i64 = 0
+    mut i: i64 = lo0
+    mut cut: i64 = 0 - 1
+    while i < hi {
+        c = text[i]
+        if c == 39 && in_d == 0 {
+            if in_s == 1 {
+                in_s = 0
+            } else {
+                in_s = 1
+            }
+        } elif c == 34 && in_s == 0 {
+            if in_d == 1 {
+                in_d = 0
+            } else {
+                in_d = 1
+            }
+        } elif c == 35 && in_s == 0 && in_d == 0 {
+            if i == lo0 || text[i - 1]! == 32 || text[i - 1]! == 9 {
+                cut = i
+                break
+            }
+        }
+        i = i + 1
+    }
+    if cut >= 0 {
+        hi = cut
+    }
+    while hi > lo0 {
+        c = text[hi - 1]!
+        if c == 32 || c == 9 {
+            hi = hi - 1
+        } else {
+            break
+        }
+    }
+    n = hi - lo0
+    if n == 0 {
+        return value_null()
+    }
+    if _yl_range_eq(text, lo0, hi, "~") == 1 || _yl_range_eq(text, lo0, hi, "null") == 1 || _yl_range_eq(text, lo0, hi, "Null") == 1 || _yl_range_eq(text, lo0, hi, "NULL") == 1 {
+        return value_null()
+    }
+    if _yl_range_eq(text, lo0, hi, "true") == 1 || _yl_range_eq(text, lo0, hi, "True") == 1 || _yl_range_eq(text, lo0, hi, "TRUE") == 1 {
+        return value_bool(1)
+    }
+    if _yl_range_eq(text, lo0, hi, "false") == 1 || _yl_range_eq(text, lo0, hi, "False") == 1 || _yl_range_eq(text, lo0, hi, "FALSE") == 1 {
+        return value_bool(0)
+    }
+    mut isinf: i64 = 0
+    mut neginf: i64 = 0
+    mut isnan: i64 = 0
+    if n <= 5 {
+        c0 = text[lo0]
+        if c0 == 46 || c0 == 43 || c0 == 45 || c0 == 105 || c0 == 73 || c0 == 110 || c0 == 78 {
+            sub = text.substring(lo0, hi)
+            low = _yl_lower_of(sub)
+            str_free(sub)
+            if low == ".inf" || low == "+.inf" || low == "inf" || low == "+inf" {
+                isinf = 1
+            }
+            if low == "-.inf" || low == "-inf" {
+                neginf = 1
+            }
+            if low == ".nan" || low == "nan" {
+                isnan = 1
+            }
+            str_free(low)
+        }
+    }
+    if isinf == 1 || neginf == 1 {
+        if neginf == 1 {
+            return value_f64(0.0 - str_to_f64("inf"))
+        }
+        return value_f64(str_to_f64("inf"))
+    }
+    if isnan == 1 {
+        return value_f64(nan())
+    }
+    if n > 2 && text[lo0] == 48 {
+        c1 = text[lo0 + 1]
+        mut base = 0
+        if c1 == 120 || c1 == 88 {
+            base = 16
+        } elif c1 == 111 || c1 == 79 {
+            base = 8
+        } elif c1 == 98 || c1 == 66 {
+            base = 2
+        }
+        if base != 0 {
+            mut v: i64 = 0
+            mut ok: i64 = 1
+            mut any: i64 = 0
+            mut ri: i64 = lo0 + 2
+            while ri < hi {
+                hv = _yl_hex_val(text[ri])
+                if hv < 0 || hv >= base {
+                    ok = 0
+                } else {
+                    v = v * base + hv
+                    any = 1
+                }
+                ri = ri + 1
+            }
+            if ok == 1 && any == 1 {
+                return value_i64(v)
+            }
+        }
+    }
+    mut i2: i64 = lo0
+    if i2 < hi {
+        if text[i2] == 43 || text[i2] == 45 {
+            i2 = i2 + 1
+        }
+    }
+    mut is_int = 1
+    if i2 >= hi {
+        is_int = 0
+    }
+    mut i3: i64 = i2
+    while i3 < hi {
+        dc = text[i3]
+        if dc < 48 || dc > 57 {
+            is_int = 0
+        }
+        i3 = i3 + 1
+    }
+    if is_int == 1 {
+        sub2 = text.substring(lo0, hi)
+        v2 = str_to_i64(sub2)
+        str_free(sub2)
+        return value_i64(v2)
+    }
+    sub3 = text.substring(lo0, hi)
+    if _yl_f64_checked(sub3) == 1 {
+        v3 = str_to_f64(sub3)
+        str_free(sub3)
+        return value_f64(v3)
+    }
+    r = value_str(sub3)
+    str_free(sub3)
+    r
+}
+
+fn _yl_plain(s0: str) -> ptr {
+    _yl_plain_range(s0, 0, s0.len())
+}
+
+fn _yl_fws() -> void {
+    mut go: i64 = 1
+    while go == 1 {
+        if _yf_pos < _yf_text.len() {
+            c = _yf_text[_yf_pos]
+            if c == 32 || c == 9 || c == 10 {
+                _yf_pos = _yf_pos + 1
+            } else {
+                go = 0
+            }
+        } else {
+            go = 0
+        }
+    }
+    return
+}
+
+fn _yf_at(off: i64) -> i64 {
+    if _yf_pos + off >= _yf_text.len() {
+        return -1
+    }
+    _yf_text[_yf_pos + off]
+}
+
+fn _yf_val() -> ptr {
+    _yl_fws()
+    c = _yf_at(0)
+    if c == 123 || c == 91 {
+        mut ismap = 0
+        if c == 123 {
+            ismap = 1
+        }
+        _yf_pos = _yf_pos + 1
+        _yl_depth = _yl_depth + 1
+        if _yl_depth > 512 {
+            _yl_fail("nesting too deep")
+        }
+        mut r: ptr = int_to_ptr(0)
+        if ismap == 1 {
+            r = _yf_map()
+        } else {
+            r = _yf_seq()
+        }
+        _yl_depth = _yl_depth - 1
+        return r
+    }
+    if c == 34 {
+        t = _yl_dq(_yf_text, _yf_pos)
+        if _yl_q_ok == 0 {
+            _yl_fail("unterminated string")
+        }
+        _yf_pos = _yl_q_after
+        r2 = value_str(t)
+        str_free(t)
+        return r2
+    }
+    if c == 39 {
+        t2 = _yl_sq(_yf_text, _yf_pos)
+        if _yl_q_ok == 0 {
+            _yl_fail("unterminated string")
+        }
+        _yf_pos = _yl_q_after
+        r3 = value_str(t2)
+        str_free(t2)
+        return r3
+    }
+    start = _yf_pos
+    mut go: i64 = 1
+    while go == 1 {
+        cc = _yf_at(0)
+        if cc == -1 || cc == 44 || cc == 125 || cc == 93 || cc == 10 {
+            go = 0
+        } else {
+            _yf_pos = _yf_pos + 1
+        }
+    }
+    _yl_plain_range(_yf_text, start, _yf_pos)
+}
+
+fn _yf_map() -> ptr {
+    o = value_obj()
+    _yl_fws()
+    if _yf_at(0) == 125 {
+        _yf_pos = _yf_pos + 1
+        return o
+    }
+    mut done: i64 = 0
+    while done == 0 {
+        _yl_fws()
+        kc = _yf_at(0)
+        mut key = ""
+        if kc == 34 {
+            key = _yl_dq(_yf_text, _yf_pos)
+            if _yl_q_ok == 0 {
+                _yl_fail("unterminated string")
+            }
+            _yf_pos = _yl_q_after
+        } elif kc == 39 {
+            key = _yl_sq(_yf_text, _yf_pos)
+            if _yl_q_ok == 0 {
+                _yl_fail("unterminated string")
+            }
+            _yf_pos = _yl_q_after
+        } else {
+            kstart = _yf_pos
+            mut go: i64 = 1
+            while go == 1 {
+                cc = _yf_at(0)
+                if cc == -1 || cc == 58 || cc == 44 || cc == 125 {
+                    go = 0
+                } else {
+                    _yf_pos = _yf_pos + 1
+                }
+            }
+            rawk = _yf_text.substring(kstart, _yf_pos)
+            key = _yl_rtrim_take(rawk)
+        }
+        _yl_fws()
+        if _yf_at(0) != 58 {
+            str_free(key)
+            _yl_fail("expected ':' in flow mapping")
+        }
+        _yf_pos = _yf_pos + 1
+        v = _yf_val()
+        value_obj_set(o, key, v)
+        str_free(key)
+        _yl_fws()
+        if _yf_at(0) == 44 {
+            _yf_pos = _yf_pos + 1
+            _yl_fws()
+            if _yf_at(0) == 125 {
+                _yf_pos = _yf_pos + 1
+                done = 1
+            }
+        } elif _yf_at(0) == 125 {
+            _yf_pos = _yf_pos + 1
+            done = 1
+        } else {
+            _yl_fail("expected ',' or '}' in flow mapping")
+        }
+    }
+    o
+}
+
+fn _yf_seq() -> ptr {
+    a = value_arr()
+    _yl_fws()
+    if _yf_at(0) == 93 {
+        _yf_pos = _yf_pos + 1
+        return a
+    }
+    mut done: i64 = 0
+    while done == 0 {
+        v = _yf_val()
+        value_arr_add(a, v)
+        _yl_fws()
+        if _yf_at(0) == 44 {
+            _yf_pos = _yf_pos + 1
+            _yl_fws()
+            if _yf_at(0) == 93 {
+                _yf_pos = _yf_pos + 1
+                done = 1
+            }
+        } elif _yf_at(0) == 93 {
+            _yf_pos = _yf_pos + 1
+            done = 1
+        } else {
+            _yl_fail("expected ',' or ']' in flow sequence")
+        }
+    }
+    a
+}
+
+fn _yl_flow_text(from: i64) -> str {
+    sb = sb_new()
+    mut i: i64 = from
+    while i < _yl_n {
+        sb_append(sb, _yl_line(i))
+        sb_append(sb, "\n")
+        i = i + 1
+    }
+    sb_build(sb)
+}
+
+fn _yl_flow_value(line_i: i64, valcol: i64) -> ptr {
+    ft = _yl_flow_text(line_i)
+    mut start: i64 = valcol
+    mut depth: i64 = 0
+    mut q: i64 = start
+    mut closed: i64 = 0
+    while q < ft.len() {
+        ch = ft[q]
+        if ch == 123 || ch == 91 {
+            depth = depth + 1
+        } elif ch == 125 || ch == 93 {
+            depth = depth - 1
+            if depth <= 0 {
+                q = q + 1
+                closed = 1
+                break
+            }
+        }
+        q = q + 1
+    }
+    if closed == 0 {
+        str_free(ft)
+        _yl_fail_at(vec_get(_yl_no, line_i), 1, "unterminated flow collection")
+    }
+    mut seen: i64 = 0
+    mut r: i64 = 0
+    while r < q {
+        if ft[r] == 10 {
+            seen = seen + 1
+        }
+        r = r + 1
+    }
+    _yl_end = line_i + seen + 1
+    cut = ft.substring(0, q)
+    str_free(ft)
+    _yf_text = cut
+    _yf_pos = start
+    v = _yf_val()
+    str_free(cut)
+    v
+}
+
+fn _yl_block_scalar(i: i64, parent_indent: i64, folded: i64) -> str {
+    line0 = _yl_line(i)
+    mut chomp = 0
+    mut h: i64 = vec_get(_yl_ind, i) + 1
+    while h < line0.len() && line0[h] != 35 {
+        if line0[h] == 45 {
+            chomp = 0 - 1
+        } elif line0[h] == 43 {
+            chomp = 1
+        }
+        h = h + 1
+    }
+    sb = sb_new()
+    mut bi: i64 = i + 1
+    mut block_indent: i64 = 0 - 1
+    mut last_text: i64 = 0
+    mut go: i64 = 1
+    while bi < _yl_n && go == 1 {
+        if _yl_skip_line(bi) == 1 {
+            sb_append(sb, "\n")
+            last_text = 0
+            bi = bi + 1
+        } elif vec_get(_yl_ind, bi) <= parent_indent {
+            go = 0
+        } else {
+            if block_indent < 0 {
+                block_indent = vec_get(_yl_ind, bi)
+            }
+            mut pad: i64 = vec_get(_yl_ind, bi) - block_indent
+            if pad < 0 {
+                pad = 0
+            }
+            mut pk: i64 = 0
+            while pk < pad {
+                sb_append(sb, " ")
+                pk = pk + 1
+            }
+            ln = _yl_line(bi)
+            sb_append(sb, ln.substring(vec_get(_yl_ind, bi), ln.len()))
+            if folded == 1 {
+                if bi + 1 < _yl_n && _yl_skip_line(bi + 1) == 0 && vec_get(_yl_ind, bi + 1) > parent_indent {
+                    sb_append(sb, " ")
+                } else {
+                    sb_append(sb, "\n")
+                }
+            } else {
+                sb_append(sb, "\n")
+            }
+            last_text = 1
+            bi = bi + 1
+        }
+    }
+    mut out = sb_build(sb)
+    sb_free(sb)
+    if chomp == 0 - 1 {
+        mut n2: i64 = out.len()
+        while n2 > 0 && out[n2 - 1] == 10 {
+            n2 = n2 - 1
+        }
+        if n2 < out.len() {
+            t2 = out.substring(0, n2)
+            str_free(out)
+            out = t2
+        }
+    }
+    _yl_end = bi
+    out
+}
+
+fn _yl_split_kv(line: str) -> void {
+    _yl_kv_ok = 0
+    mut in_s: i64 = 0
+    mut in_d: i64 = 0
+    mut i: i64 = 0
+    while i < line.len() {
+        c = line[i]
+        if c == 39 && in_d == 0 {
+            if in_s == 1 {
+                in_s = 0
+            } else {
+                in_s = 1
+            }
+        } elif c == 34 && in_s == 0 {
+            if in_d == 1 {
+                in_d = 0
+            } else {
+                in_d = 1
+            }
+        } elif c == 58 && in_s == 0 && in_d == 0 {
+            mut nxt = 0
+            if i + 1 >= line.len() {
+                nxt = 1
+            } else {
+                if line[i + 1]! == 32 || line[i + 1]! == 9 {
+                    nxt = 1
+                }
+            }
+            if nxt == 1 {
+                kraw = line.substring(0, i)
+                _yl_kv_key = _yl_rtrim_take(kraw)
+                mut vc: i64 = i + 1
+                while vc < line.len() && (line[vc]! == 32 || line[vc]! == 9) {
+                    vc = vc + 1
+                }
+                _yl_kv_valcol = vc
+                _yl_kv_val = line.substring(vc, line.len())
+                _yl_kv_ok = 1
+                return
+            }
+        }
+        i = i + 1
+    }
+    return
+}
+
+fn _yl_parse(start: i64, indent: i64) -> ptr {
+    _yl_depth = _yl_depth + 1
+    if _yl_depth > 512 {
+        _yl_fail("nesting too deep")
+    }
+    r = _yl_parse_inner(start, indent)
+    _yl_depth = _yl_depth - 1
+    r
+}
+
+fn _yl_parse_inner(start: i64, indent: i64) -> ptr {
+    mut i = _yl_next(start)
+    mut root: ptr = int_to_ptr(0)
+    mut container: ptr = int_to_ptr(0)
+    mut done_all: i64 = 0
+    while i < _yl_n && done_all == 0 {
+        line_full = _yl_line(i)
+        if line_full == "---" || line_full == "..." {
+            done_all = 1
+        } elif vec_get(_yl_ind, i) < indent {
+            done_all = 1
+        } else {
+            if vec_get(_yl_ind, i) > indent {
+                mut isdash = 0
+                if line_full.len() > vec_get(_yl_ind, i) && line_full[vec_get(_yl_ind, i)] == 45 {
+                    isdash = 1
+                }
+                if isdash == 0 {
+                    _yl_fail_at(vec_get(_yl_no, i), 1, "unexpected indentation")
+                }
+            }
+            _yl_check_tabs(i)
+            this_ind = vec_get(_yl_ind, i)
+            rawline = line_full.substring(this_ind, line_full.len())
+            if rawline.len() > 0 && rawline[0] == 45 && (rawline.len() == 1 || rawline[1] == 32) {
+                i = _yl_seq_item(i, this_ind, rawline, root, container)
+                root = _yl_root_tmp
+                container = _yl_cont_tmp
+            } else {
+                _yl_split_kv(rawline)
+                if _yl_kv_ok == 0 {
+                    str_free(rawline)
+                    _yl_fail_at(vec_get(_yl_no, i), 1, "expected 'key: value'")
+                }
+                key = _yl_kv_key
+                val = _yl_kv_val
+                _yl_kv_key = ""
+                _yl_kv_val = ""
+                nxt = _yl_next(i + 1)
+                # Sequence at the same indent as its key (YAML's first rule).
+                mut same_seq = 0
+                if val.len() == 0 && nxt < _yl_n && vec_get(_yl_ind, nxt) == this_ind {
+                    nl = _yl_line(nxt)
+                    ni = vec_get(_yl_ind, nxt)
+                    if nl.len() > ni && nl[ni] == 45 && (ni + 1 >= nl.len() || nl[ni + 1] == 32) {
+                        same_seq = 1
+                    }
+                }
+                if same_seq == 1 {
+                    if ptr_to_int(root) == 0 {
+                        root = value_obj()
+                    }
+                    arr = value_arr()
+                    j = _yl_collect_same_seq(arr, nxt, this_ind)
+                    value_obj_set(root, key, arr)
+                    str_free(key)
+                    str_free(val)
+                    str_free(rawline)
+                    i = j
+                } else {
+                    if ptr_to_int(root) == 0 {
+                        root = value_obj()
+                    }
+                    if val.len() == 0 {
+                        if nxt < _yl_n && vec_get(_yl_ind, nxt) > this_ind {
+                            sub = _yl_parse(nxt, vec_get(_yl_ind, nxt))
+                            value_obj_set(root, key, sub)
+                            i = _yl_end
+                        } else {
+                            value_obj_set(root, key, value_null())
+                            i = _yl_next(i + 1)
+                        }
+                    } elif val[0] == 124 || val[0] == 62 {
+                        mut folded = 0
+                        if val[0] == 62 {
+                            folded = 1
+                        }
+                        t = _yl_block_scalar(i, this_ind, folded)
+                        value_obj_set(root, key, value_str(t))
+                        str_free(t)
+                        i = _yl_next(_yl_end)
+                    } elif val[0] == 123 || val[0] == 91 {
+                        v = _yl_flow_value(i, this_ind + _yl_kv_valcol)
+                        value_obj_set(root, key, v)
+                        i = _yl_next(_yl_end)
+                    } elif val[0] == 34 {
+                        t2 = _yl_dq(val, 0)
+                        if _yl_q_ok == 0 {
+                            _yl_fail_at(vec_get(_yl_no, i), 1, "unterminated string")
+                        }
+                        value_obj_set(root, key, value_str(t2))
+                        str_free(t2)
+                        i = _yl_next(i + 1)
+                    } elif val[0] == 39 {
+                        t3 = _yl_sq(val, 0)
+                        if _yl_q_ok == 0 {
+                            _yl_fail_at(vec_get(_yl_no, i), 1, "unterminated string")
+                        }
+                        value_obj_set(root, key, value_str(t3))
+                        str_free(t3)
+                        i = _yl_next(i + 1)
+                    } else {
+                        value_obj_set(root, key, _yl_plain(val))
+                        i = _yl_next(i + 1)
+                    }
+                    str_free(key)
+                    str_free(val)
+                    str_free(rawline)
+                }
+            }
+        }
+    }
+    _yl_end = i
+    if ptr_to_int(root) == 0 {
+        return value_obj()
+    }
+    root
+}
+
+mut _yl_root_tmp: ptr = int_to_ptr(0)
+mut _yl_cont_tmp: ptr = int_to_ptr(0)
+
+fn _yl_collect_same_seq(arr: ptr, j0: i64, this_ind: i64) -> i64 {
+    mut j: i64 = j0
+    mut done: i64 = 0
+    while j < _yl_n && done == 0 {
+        if vec_get(_yl_ind, j) != this_ind {
+            done = 1
+        } else {
+            ln = _yl_line(j)
+            ni = vec_get(_yl_ind, j)
+            if !(ln.len() > ni && ln[ni] == 45 && (ni + 1 >= ln.len() || ln[ni + 1] == 32)) {
+                done = 1
+            } else {
+                rest_full = ln.substring(ni + 1, ln.len())
+                mut roff: i64 = 0
+                rest = _yl_lstrip(rest_full, roff)
+                str_free(rest_full)
+                if rest.len() == 0 {
+                    deeper = _yl_next(j + 1)
+                    if deeper < _yl_n && vec_get(_yl_ind, deeper) > this_ind {
+                        sub = _yl_parse(deeper, vec_get(_yl_ind, deeper))
+                        value_arr_add(arr, sub)
+                        j = _yl_end
+                    } else {
+                        value_arr_add(arr, value_null())
+                        j = _yl_next(j + 1)
+                    }
+                } else {
+                    _yl_split_kv(rest)
+                    if _yl_kv_ok == 1 {
+                        m = value_obj()
+                        mk = _yl_kv_key
+                        mv = _yl_kv_val
+                        _yl_kv_key = ""
+                        _yl_kv_val = ""
+                        if mv.len() == 0 {
+                            deeper2 = _yl_next(j + 1)
+                            if deeper2 < _yl_n && vec_get(_yl_ind, deeper2) > this_ind {
+                                sub2 = _yl_parse(deeper2, vec_get(_yl_ind, deeper2))
+                                value_obj_set(m, mk, sub2)
+                                j = _yl_end
+                            } else {
+                                value_obj_set(m, mk, value_null())
+                                j = _yl_next(j + 1)
+                            }
+                        } else {
+                            value_obj_set(m, mk, _yl_plain(mv))
+                            j = _yl_next(j + 1)
+                        }
+                        str_free(mk)
+                        str_free(mv)
+                        # Continuation lines of the item map.
+                        mut cont = j
+                        mut cgo: i64 = 1
+                        while cont < _yl_n && cgo == 1 {
+                            if vec_get(_yl_ind, cont) > this_ind {
+                                cln = _yl_line(cont)
+                                if cln.len() > vec_get(_yl_ind, cont) && cln[vec_get(_yl_ind, cont)] == 45 {
+                                    cgo = 0
+                                } else {
+                                    mut after2 = cont
+                                    more = _yl_parse(cont, vec_get(_yl_ind, cont))
+                                    after2 = _yl_end
+                                    if value_type(more) == 6 {
+                                        mut q: i64 = 0
+                                        while q < value_len(more) {
+                                            mk2 = value_key_at(more, q)
+                                            if ptr_to_int(mk2) != 0 {
+                                                cvv = value_clone(value_value_at(more, q))
+                                                value_obj_set(m, mk2, cvv)
+                                            }
+                                            q = q + 1
+                                        }
+                                    }
+                                    value_free(more)
+                                    if after2 <= cont {
+                                        cgo = 0
+                                    } else {
+                                        cont = _yl_next(after2)
+                                    }
+                                }
+                            } else {
+                                cgo = 0
+                            }
+                        }
+                        if cont > j {
+                            j = cont
+                        }
+                        value_arr_add(arr, m)
+                    } else {
+                        value_arr_add(arr, _yl_plain(rest))
+                        j = _yl_next(j + 1)
+                    }
+                }
+                str_free(rest)
+            }
+        }
+    }
+    j
+}
+
+fn _yl_lstrip(s: str, off: i64) -> str {
+    mut k: i64 = 0
+    while k < s.len() && s[k] == 32 {
+        k = k + 1
+    }
+    s.substring(k, s.len())
+}
+
+fn _yl_seq_item(i: i64, this_ind: i64, rawline: str, root_in: ptr, cont_in: ptr) -> i64 {
+    mut root: ptr = root_in
+    mut container: ptr = cont_in
+    if ptr_to_int(container) == 0 || value_type(container) != 5 {
+        if ptr_to_int(root) == 0 {
+            root = value_arr()
+            container = int_to_ptr(ptr_to_int(root))
+        } else {
+            _yl_fail_at(vec_get(_yl_no, i), 1, "sequence item with no list to attach to")
+        }
+    }
+    rest_full = rawline.substring(1, rawline.len())
+    mut roff: i64 = 0
+    rest = _yl_lstrip(rest_full, roff)
+    str_free(rest_full)
+    if rest.len() == 0 {
+        nxt = _yl_next(i + 1)
+        if nxt < _yl_n && vec_get(_yl_ind, nxt) > this_ind {
+            sub = _yl_parse(nxt, vec_get(_yl_ind, nxt))
+            value_arr_add(container, sub)
+            _yl_root_tmp = root
+            _yl_cont_tmp = container
+            str_free(rest)
+            return _yl_end
+        }
+        value_arr_add(container, value_null())
+        _yl_root_tmp = root
+        _yl_cont_tmp = container
+        str_free(rest)
+        return _yl_next(i + 1)
+    }
+    _yl_split_kv(rest)
+    if _yl_kv_ok == 1 {
+        m = value_obj()
+        mk = _yl_kv_key
+        mv = _yl_kv_val
+        _yl_kv_key = ""
+        _yl_kv_val = ""
+        mut ni: i64 = i
+        if mv.len() == 0 {
+            deeper = _yl_next(i + 1)
+            if deeper < _yl_n && vec_get(_yl_ind, deeper) > this_ind {
+                sub2 = _yl_parse(deeper, vec_get(_yl_ind, deeper))
+                value_obj_set(m, mk, sub2)
+                ni = _yl_end
+            } else {
+                value_obj_set(m, mk, value_null())
+                ni = _yl_next(i + 1)
+            }
+        } elif mv[0] == 124 || mv[0] == 62 {
+            mut folded = 0
+            if mv[0] == 62 {
+                folded = 1
+            }
+            t = _yl_block_scalar(i, this_ind, folded)
+            value_obj_set(m, mk, value_str(t))
+            str_free(t)
+            ni = _yl_next(_yl_end)
+        } elif mv[0] == 123 || mv[0] == 91 {
+            v = _yl_flow_value(i, this_ind + 1 + (rawline.len() - rest.len()) + _yl_kv_valcol)
+            value_obj_set(m, mk, v)
+            ni = _yl_next(_yl_end)
+        } else {
+            value_obj_set(m, mk, _yl_plain(mv))
+            ni = _yl_next(i + 1)
+        }
+        str_free(mk)
+        str_free(mv)
+        mut cont = ni
+        mut cgo: i64 = 1
+        while cont < _yl_n && cgo == 1 {
+            if vec_get(_yl_ind, cont) > this_ind {
+                cln = _yl_line(cont)
+                if cln.len() > vec_get(_yl_ind, cont) && cln[vec_get(_yl_ind, cont)] == 45 {
+                    cgo = 0
+                } else {
+                    more = _yl_parse(cont, vec_get(_yl_ind, cont))
+                    after2 = _yl_end
+                    if value_type(more) == 6 {
+                        mut q: i64 = 0
+                        while q < value_len(more) {
+                            mk2 = value_key_at(more, q)
+                            if ptr_to_int(mk2) != 0 {
+                                cvv = value_clone(value_value_at(more, q))
+                                value_obj_set(m, mk2, cvv)
+                            }
+                            q = q + 1
+                        }
+                    }
+                    value_free(more)
+                    if after2 <= cont {
+                        cgo = 0
+                    } else {
+                        cont = _yl_next(after2)
+                    }
+                }
+            } else {
+                cgo = 0
+            }
+        }
+        if cont > ni {
+            ni = cont
+        }
+        value_arr_add(container, m)
+        _yl_root_tmp = root
+        _yl_cont_tmp = container
+        str_free(rest)
+        return ni
+    }
+    if rest[0] == 123 || rest[0] == 91 {
+        v2 = _yl_flow_value(i, this_ind + 1 + (rawline.len() - rest.len()))
+        value_arr_add(container, v2)
+        ni2 = _yl_next(_yl_end)
+        _yl_root_tmp = root
+        _yl_cont_tmp = container
+        str_free(rest)
+        return ni2
+    }
+    if rest[0] == 124 || rest[0] == 62 {
+        mut folded2 = 0
+        if rest[0] == 62 {
+            folded2 = 1
+        }
+        t2 = _yl_block_scalar(i, this_ind, folded2)
+        value_arr_add(container, value_str(t2))
+        str_free(t2)
+        ni3 = _yl_next(_yl_end)
+        _yl_root_tmp = root
+        _yl_cont_tmp = container
+        str_free(rest)
+        return ni3
+    }
+    value_arr_add(container, _yl_plain(rest))
+    ni4 = _yl_next(i + 1)
+    _yl_root_tmp = root
+    _yl_cont_tmp = container
+    str_free(rest)
+    ni4
+}
+
+fn yaml_parse(text: str) -> ptr {
+    _yl_split(text)
+    _yl_depth = 0
+    mut i = _yl_next(0)
+    mut go: i64 = 1
+    while i < _yl_n && go == 1 {
+        if _yl_line(i) == "---" {
+            i = _yl_next(i + 1)
+        } else {
+            go = 0
+        }
+    }
+    if i >= _yl_n {
+        _yl_free_lines()
+        return value_obj()
+    }
+    _yl_check_tabs(i)
+    mut k: i64 = i
+    while k < _yl_n {
+        if _yl_skip_line(k) == 0 {
+            b2 = vec_get(_yl_ind, k)
+            line = _yl_line(k)
+            mut bad = 0
+            if line.len() > b2 && line[b2] == 37 {
+                bad = 1
+            }
+            mut q: i64 = b2
+            while q < line.len() {
+                c = line[q]
+                if q == b2 && (c == 45 || c == 32) {
+                    # skip marker
+                } elif c == 33 || c == 38 || c == 42 {
+                    bad = 1
+                }
+                q = q + 1
+            }
+            if bad == 1 {
+                _yl_fail_at(vec_get(_yl_no, k), b2 + 1, "YAML tags, directives and anchors are not supported")
+            }
+        }
+        k = k + 1
+    }
+    root = _yl_parse(i, vec_get(_yl_ind, i))
+    end = _yl_end
+    j = _yl_next(end)
+    if j < _yl_n {
+        jl = _yl_line(j)
+        if jl != "..." && jl != "---" {
+            _yl_free_lines()
+            _yl_fail("trailing content after the document")
+        }
+    }
+    _yl_free_lines()
+    root
+}
+
+fn _yl_free_lines() -> void {
+    mut i: i64 = 0
+    while i < _yl_n {
+        str_free(vecp_get(_yl_lines, i))
+        i = i + 1
+    }
+    vecp_free(_yl_lines)
+    vec_free(_yl_ind)
+    vec_free(_yl_no)
+    return
+}

@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 
 SERVER = sys.argv[1]
@@ -148,6 +149,39 @@ def main():
               and d0["range"]["start"]["line"] >= 0, json.dumps(d0)[:160])
         check("diagnostic severity is error", d0.get("severity") == 1)
 
+        # SAFE-30: the LSP must surface the compiler's own code and message,
+        # not a re-worded approximation. The server runs the real compiler;
+        # this check pins the wire result against the CLI result.
+        with tempfile.NamedTemporaryFile("w", suffix=".fl", delete=False) as f:
+            f.write(BROKEN)
+            broken_path = f.name
+        try:
+            cli = subprocess.run(
+                [FLINTC, "--error-format", "json", broken_path],
+                capture_output=True, text=True)
+        finally:
+            os.unlink(broken_path)
+        cli_diags = []
+        for line in cli.stderr.splitlines():
+            line = line.strip()
+            if line.startswith("{"):
+                try:
+                    cli_diags.append(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+        if cli_diags:
+            first = cli_diags[0]
+            code = first.get("code", "")
+            msg = first.get("message", "")
+            check("LSP diagnostic code matches CLI",
+                  code and f"[{code}]" in d0["message"],
+                  "cli=%r lsp=%r" % (code, d0["message"][:160]))
+            check("LSP diagnostic message matches CLI",
+                  bool(msg) and msg in d0["message"],
+                  "cli=%r lsp=%r" % (msg, d0["message"][:160]))
+        else:
+            check("CLI produced a JSON diagnostic", False, cli.stderr[:160])
+
     # Clean document must publish an empty list (an all-clear is a real answer).
     clean_uri = "file:///gate/clean.fl"
     c.notify("textDocument/didOpen", {"textDocument": {"uri": clean_uri, "text": CLEAN, "version": 1}})
@@ -161,13 +195,15 @@ def main():
     check("completion includes keywords", {"fn", "let", "match", "continue", "and"} <= labels,
           str(sorted(labels))[:200])
     check("completion includes user declarations", {"add", "main"} <= labels)
-    check("completion includes runtime builtins", any(l.startswith("flint_vec_") for l in labels))
+    check("completion includes runtime builtins", any(l.startswith("vec_") for l in labels))
+    check("completion includes newly registered builtins",
+          {"bytes_alloc", "str_contains", "str_title"} <= labels)
     check("completion kinds are LSP constants",
           all(i.get("kind") in (3, 6, 13, 14, 22) for i in items),
           str(sorted({i.get("kind") for i in items})))
     kinds = {i["label"]: i.get("kind") for i in items}
     check("keyword kind is 14", kinds.get("fn") == 14, str(kinds.get("fn")))
-    check("builtin kind is 3 (function)", kinds.get("flint_vec_new") == 3)
+    check("builtin kind is 3 (function)", kinds.get("vec_new") == 3)
 
     # Hover on `add` at its use site: doc comment + signature.
     hover = c.request("textDocument/hover", {

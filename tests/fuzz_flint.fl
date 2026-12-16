@@ -1,0 +1,17 @@
+import "std.toml"
+import "std.yaml"
+
+fn main() -> i64 {
+    mode = get_arg(1)
+    text = read_file(get_arg(2))
+    mut d: ptr = int_to_ptr(0)
+    if mode == "toml" {
+        d = toml_parse(text)
+    } else {
+        d = yaml_parse(text)
+    }
+    enc = value_encode(d, 0)
+    print("OK " + enc)
+    str_free(enc)
+    0
+}

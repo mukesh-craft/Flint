@@ -381,9 +381,9 @@ pub unsafe extern "C" fn flint_array_read_i64(ptr: *mut c_void, index: i64) -> i
     // positive one, so reject it here rather than trusting the caller even on
     // the unchecked path. This is the one case where the "unchecked" pair can
     // still be made strictly safer than its C original.
-    let offset = usize::try_from(index).map(|i| i as isize).unwrap_or_else(|_| {
-        panic_with(b"flint_array_read_i64", index, 0)
-    });
+    let offset = usize::try_from(index)
+        .map(|i| i as isize)
+        .unwrap_or_else(|_| panic_with(b"flint_array_read_i64", index, 0));
     *(ptr as *const i64).offset(offset)
 }
 
@@ -397,10 +397,45 @@ pub unsafe extern "C" fn flint_array_write_i64(ptr: *mut c_void, index: i64, val
     if ptr.is_null() {
         panic_with(b"flint_array_write_i64", index, 0);
     }
-    let offset = usize::try_from(index).map(|i| i as isize).unwrap_or_else(|_| {
-        panic_with(b"flint_array_write_i64", index, 0)
-    });
+    let offset = usize::try_from(index)
+        .map(|i| i as isize)
+        .unwrap_or_else(|_| panic_with(b"flint_array_write_i64", index, 0));
     *(ptr as *mut i64).offset(offset) = value;
+}
+
+/// Unchecked f64 read. M7 sibling of [`flint_array_read_i64`] for the
+/// compiler-generated for-in loop over a `[f64]` collection; same safety
+/// contract (the caller has already bounds-checked via the hoisted len).
+///
+/// # Safety
+/// Same contract as [`flint_array_read_i64`].
+#[no_mangle]
+pub unsafe extern "C" fn flint_array_read_f64(ptr: *mut c_void, index: i64) -> f64 {
+    debug_assert!(index >= 0, "flint_array_read_f64: negative index");
+    if ptr.is_null() {
+        panic_with(b"flint_array_read_f64", index, 0);
+    }
+    let offset = usize::try_from(index)
+        .map(|i| i as isize)
+        .unwrap_or_else(|_| panic_with(b"flint_array_read_f64", index, 0));
+    *(ptr as *const f64).offset(offset)
+}
+
+/// Unchecked pointer read. M7 sibling for `[str]`/`[ptr]` for-in loops;
+/// same safety contract as [`flint_array_read_i64`].
+///
+/// # Safety
+/// Same contract as [`flint_array_read_i64`].
+#[no_mangle]
+pub unsafe extern "C" fn flint_array_read_ptr(ptr: *mut c_void, index: i64) -> *mut c_void {
+    debug_assert!(index >= 0, "flint_array_read_ptr: negative index");
+    if ptr.is_null() {
+        panic_with(b"flint_array_read_ptr", index, 0);
+    }
+    let offset = usize::try_from(index)
+        .map(|i| i as isize)
+        .unwrap_or_else(|_| panic_with(b"flint_array_read_ptr", index, 0));
+    *(ptr as *const *mut c_void).offset(offset)
 }
 
 #[cfg(test)]

@@ -31,13 +31,13 @@
 import "../stage1/lexer"
 # Token stream globals (filled by the driver before parsing).
 mut GSRC: str = ""
-mut TK = flint_vec_new()
-mut TS = flint_vec_new()
-mut TL = flint_vec_new()
-mut TLINE = flint_vec_new()
-mut TCOL = flint_vec_new()
+mut TK = vec_new()
+mut TS = vec_new()
+mut TL = vec_new()
+mut TLINE = vec_new()
+mut TCOL = vec_new()
 # Cursor + errors + step budget.
-PC = flint_vec_new()
+PC = vec_new()
 mut PERR: i64 = 0
 mut PELINE: i64 = 0
 mut PECOL: i64 = 0
@@ -45,13 +45,16 @@ mut PEKIND: i64 = 0
 mut PSTEPS: i64 = 0
 # Declared names: name -> scope id (0 = absent). Top-level names also in
 # PTOP (never cleared). Types: name -> code (0 unknown).
-PDECL = map {
+mut PDECL = map {
     "": 0
 }
-PTOP = map {
+mut PTOP = map {
     "": 0
 }
-PTYPE = map {
+mut PTYPE = map {
+    "": 0
+}
+mut PFNNAMES = map {
     "": 0
 }
 PMAPSTRUCT = map {
@@ -85,10 +88,10 @@ fn p_bump() -> i64 {
     }
 }
 fn p_pos() -> i64 {
-    flint_vec_get(PC, 0)
+    vec_get(PC, 0)
 }
 fn p_at_end() -> i64 {
-    if p_pos() < flint_vec_len(TK) {
+    if p_pos() < vec_len(TK) {
         0
     } else {
         1
@@ -99,7 +102,7 @@ fn p_kind() -> i64 {
     if p_at_end() == 1 {
         0
     } else {
-        flint_vec_get(TK, p_pos())
+        vec_get(TK, p_pos())
     }
 }
 # Consume one token (the ONLY advancer). Returns its kind, -1 on budget kill.
@@ -110,8 +113,8 @@ fn p_next() -> i64 {
         if p_at_end() == 1 {
             0
         } else {
-            k = flint_vec_get(TK, p_pos())
-            flint_vec_set(PC, 0, p_pos() + 1)
+            k = vec_get(TK, p_pos())
+            vec_set(PC, 0, p_pos() + 1)
             k
         }
     }
@@ -119,9 +122,9 @@ fn p_next() -> i64 {
 fn p_note_err() -> i64 {
     if PERR == 0 {
         # Guarded: errors AT EOF have no token site (use -1 sentinel).
-        if p_pos() < flint_vec_len(TLINE) {
-            PELINE = flint_vec_get(TLINE, p_pos())
-            PECOL = flint_vec_get(TCOL, p_pos())
+        if p_pos() < vec_len(TLINE) {
+            PELINE = vec_get(TLINE, p_pos())
+            PECOL = vec_get(TCOL, p_pos())
             PEKIND = p_kind()
         } else {
             PELINE = -1
@@ -145,27 +148,27 @@ fn p_text() -> str {
     if p_at_end() == 1 {
         ""
     } else {
-        st = flint_vec_get(TS, p_pos())
-        ln = flint_vec_get(TL, p_pos())
-        flint_str_substring(GSRC, st, st + ln)
+        st = vec_get(TS, p_pos())
+        ln = vec_get(TL, p_pos())
+        str_substring(GSRC, st, st + ln)
     }
 }
 # Kind/text of the token AFTER the cursor (0/"" past the end). Pure
 # lookahead for contextual `as` (no consumption, no rewind needed).
 fn p_next_kind() -> i64 {
     np = p_pos() + 1
-    if np < flint_vec_len(TK) {
-        flint_vec_get(TK, np)
+    if np < vec_len(TK) {
+        vec_get(TK, np)
     } else {
         0
     }
 }
 fn p_next_text() -> str {
     np = p_pos() + 1
-    if np < flint_vec_len(TK) {
-        st = flint_vec_get(TS, np)
-        ln = flint_vec_get(TL, np)
-        flint_str_substring(GSRC, st, st + ln)
+    if np < vec_len(TK) {
+        st = vec_get(TS, np)
+        ln = vec_get(TL, np)
+        str_substring(GSRC, st, st + ln)
     } else {
         ""
     }
@@ -173,11 +176,11 @@ fn p_next_text() -> str {
 # `(num RAW)`: float iff the raw ends with the `d` marker stage1 adds
 # (p_primary appends it exactly when the lexeme has a dot).
 fn p_num_is_float(e: str) -> i64 {
-    n = flint_str_length(e)
+    n = str_length(e)
     if n < 7 {
         0
     } else {
-        if flint_str_char_at(e, n - 2) == 100 {
+        if str_char_at(e, n - 2) == 100 {
             1
         } else {
             0
@@ -186,7 +189,7 @@ fn p_num_is_float(e: str) -> i64 {
 }
 # `(neg INNER)`: float iff INNER is a float num.
 fn p_neg_is_float(e: str) -> i64 {
-    inner = flint_str_substring(e, 5, flint_str_length(e) - 1)
+    inner = str_substring(e, 5, str_length(e) - 1)
     if p_starts_with(inner, "(num ") == 1 {
         p_num_is_float(inner)
     } else {
@@ -194,7 +197,7 @@ fn p_neg_is_float(e: str) -> i64 {
     }
 }
 fn p_emit(out, s: str) -> i64 {
-    flint_sb_append(out, s)
+    sb_append(out, s)
     0
 }
 fn p_emit_top(out, e: str) -> i64 {
@@ -205,16 +208,93 @@ fn p_emit_top(out, e: str) -> i64 {
         1
     }
 }
-fn p_declared(name: str) -> i64 {
-    if PDECL.has(name) == 1 {
-        if PDECL.get(name) == PSCOPE {
-            1
-        } else {
-            0
-        }
-    } else {
-        0
+# Block scoping (FF-6): PSCSTK holds live scope ids (PSCOPE is the id
+# generator); every PDECL/PTYPE write through p_declare/p_scope_declare
+# is logged so p_scope_pop restores shadowed bindings. p_declared sees a
+# name iff its recorded scope id is on the stack (mirrors C++ scopes).
+mut PSCSTK = vec_new()
+mut PSC_LOGN = vecp_new()
+mut PSC_LOGD = vec_new()
+mut PSC_LOGT = vec_new()
+mut PSC_MARKS = vec_new()
+fn p_scope_cur() -> i64 {
+    mut r: i64 = PSCOPE
+    if vec_len(PSCSTK) > 0 {
+        r = vec_get(PSCSTK, vec_len(PSCSTK) - 1)
     }
+    r
+}
+fn p_scope_log(name: str) -> void {
+    vecp_push(PSC_LOGN, name)
+    mut d: i64 = -1
+    if PDECL.has(name) == 1 {
+        d = PDECL.get(name)
+    }
+    vec_push(PSC_LOGD, d)
+    mut t: i64 = -1
+    if PTYPE.has(name) == 1 {
+        t = PTYPE.get(name)
+    }
+    vec_push(PSC_LOGT, t)
+    return
+}
+fn p_scope_declare(name: str, id: i64) -> void {
+    p_scope_log(name)
+    PDECL.set(name, id)
+    return
+}
+fn p_scope_push(id: i64) -> void {
+    vec_push(PSCSTK, id)
+    vec_push(PSC_MARKS, vecp_len(PSC_LOGN))
+    return
+}
+fn p_scope_new() -> i64 {
+    PSCOPE = PSCOPE + 1
+    p_scope_push(PSCOPE)
+    PSCOPE
+}
+fn p_scope_pop() -> void {
+    if vec_len(PSC_MARKS) > 0 {
+        mark = vec_pop(PSC_MARKS)
+        while vecp_len(PSC_LOGN) > mark {
+            nm = vecp_pop(PSC_LOGN)
+            dv = vec_pop(PSC_LOGD)
+            tv = vec_pop(PSC_LOGT)
+            if dv < 0 {
+                PDECL.set(nm, 0)
+            } else {
+                PDECL.set(nm, dv)
+            }
+            if tv < 0 {
+                PTYPE.set(nm, 0)
+            } else {
+                PTYPE.set(nm, tv)
+            }
+        }
+        vec_pop(PSCSTK)
+    }
+    return
+}
+fn p_declared(name: str) -> i64 {
+    mut r: i64 = 0
+    if PDECL.has(name) == 1 {
+        id = PDECL.get(name)
+        if id > 0 {
+            mut i: i64 = 0
+            while i < vec_len(PSCSTK) {
+                if vec_get(PSCSTK, i) == id {
+                    r = 1
+                }
+                i = i + 1
+            }
+            if vec_len(PSCSTK) == 0 {
+                if id == PSCOPE {
+                    r = 1
+                }
+            }
+        }
+    }
+    r
 }
 # Either scope model: current function/locals OR top-level globals.
 fn p_any_declared(name: str) -> i64 {
@@ -225,7 +305,7 @@ fn p_any_declared(name: str) -> i64 {
     }
 }
 fn p_declare(name: str, top: i64) -> i64 {
-    PDECL.set(name, PSCOPE)
+    p_scope_declare(name, p_scope_cur())
     PTYPE.set(name, 0)
     if top == 1 {
         PTOP.set(name, 1)
@@ -236,6 +316,17 @@ fn p_declare(name: str, top: i64) -> i64 {
 # 9 bytes. `bytes` shares the array slice layout but is a distinct type, so
 # the idx-set gate below accepts 4 or 9 and nothing else.
 fn p_ann_code(ty: str) -> i64 {
+    if str_length(ty) > 0 {
+        if str_char_at(ty, 0) == 91 {
+            return 4
+        }
+    }
+    if ty == "vecf" {
+        return 10
+    }
+    if ty == "vecp" {
+        return 11
+    }
     if ty == "i64" {
         1
     } else {
@@ -259,29 +350,1659 @@ fn p_ann_code(ty: str) -> i64 {
     }
 }
 # Constructor/init call -> type code (mirrors C++ inference essentials).
+# Short builtin aliases: Flint-facing names drop the flint_ prefix
+# (str_length == flint_str_length). Canonicalized at call emission so
+# stage3 (and the C++ compiler) see the long runtime names. A user
+# function spelled like a short builtin is shadowed on the pipeline
+# only; the C++ compiler guards with its function table.
+fn p_alias(name: str) -> str {
+    if name == "byte_is_digit" {
+        return "flint_byte_is_digit"
+    }
+    if name == "byte_is_alpha" {
+        return "flint_byte_is_alpha"
+    }
+    if name == "byte_is_alnum" {
+        return "flint_byte_is_alnum"
+    }
+    if name == "byte_is_space" {
+        return "flint_byte_is_space"
+    }
+    if name == "byte_is_upper" {
+        return "flint_byte_is_upper"
+    }
+    if name == "byte_is_lower" {
+        return "flint_byte_is_lower"
+    }
+    if name == "byte_is_hex" {
+        return "flint_byte_is_hex"
+    }
+    if name == "abs_f64" {
+        return "flint_abs_f64"
+    }
+    if name == "abs_i64" {
+        return "flint_abs_i64"
+    }
+    if name == "accum_count" {
+        return "flint_accum_count"
+    }
+    if name == "accum_free" {
+        return "flint_accum_free"
+    }
+    if name == "accum_max" {
+        return "flint_accum_max"
+    }
+    if name == "accum_mean" {
+        return "flint_accum_mean"
+    }
+    if name == "accum_min" {
+        return "flint_accum_min"
+    }
+    if name == "accum_new" {
+        return "flint_accum_new"
+    }
+    if name == "accum_push" {
+        return "flint_accum_push"
+    }
+    if name == "accum_stdev" {
+        return "flint_accum_stdev"
+    }
+    if name == "accum_variance" {
+        return "flint_accum_variance"
+    }
+    if name == "acos" {
+        return "flint_acos"
+    }
+    if name == "aegis_alloc" {
+        return "flint_aegis_alloc"
+    }
+    if name == "aegis_borrow" {
+        return "flint_aegis_borrow"
+    }
+    if name == "aegis_check" {
+        return "flint_aegis_check"
+    }
+    if name == "aegis_free" {
+        return "flint_aegis_free"
+    }
+    if name == "aegis_len" {
+        return "flint_aegis_len"
+    }
+    if name == "aegis_move" {
+        return "flint_aegis_move"
+    }
+    if name == "aegis_read_i64" {
+        return "flint_aegis_read_i64"
+    }
+    if name == "aegis_read_i64_unchecked" {
+        return "flint_aegis_read_i64_unchecked"
+    }
+    if name == "aegis_read_u8" {
+        return "flint_aegis_read_u8"
+    }
+    if name == "aegis_read_u8_unchecked" {
+        return "flint_aegis_read_u8_unchecked"
+    }
+    if name == "aegis_unborrow" {
+        return "flint_aegis_unborrow"
+    }
+    if name == "aegis_write_i64" {
+        return "flint_aegis_write_i64"
+    }
+    if name == "aegis_write_i64_unchecked" {
+        return "flint_aegis_write_i64_unchecked"
+    }
+    if name == "aegis_write_u8" {
+        return "flint_aegis_write_u8"
+    }
+    if name == "aegis_write_u8_unchecked" {
+        return "flint_aegis_write_u8_unchecked"
+    }
+    if name == "aes256_ctr_crypt_hex" {
+        return "flint_aes256_ctr_crypt_hex"
+    }
+    if name == "aes256_gcm_decrypt_hex" {
+        return "flint_aes256_gcm_decrypt_hex"
+    }
+    if name == "aes256_gcm_encrypt_hex" {
+        return "flint_aes256_gcm_encrypt_hex"
+    }
+    if name == "append_file" {
+        return "flint_append_file"
+    }
+    if name == "arg_count" {
+        return "flint_arg_count"
+    }
+    if name == "argon2_default_memory_kib" {
+        return "flint_argon2_default_memory_kib"
+    }
+    if name == "argon2_error" {
+        return "flint_argon2_error"
+    }
+    if name == "argon2_hash" {
+        return "flint_argon2_hash"
+    }
+    if name == "argon2_hash_params" {
+        return "flint_argon2_hash_params"
+    }
+    if name == "argon2_last" {
+        return "flint_argon2_last"
+    }
+    if name == "argon2_verify" {
+        return "flint_argon2_verify"
+    }
+    if name == "array_alloc" {
+        return "flint_array_alloc"
+    }
+    if name == "array_concat" {
+        return "flint_array_concat"
+    }
+    if name == "array_data" {
+        return "flint_array_data"
+    }
+    if name == "array_data_ptr" {
+        return "flint_array_data_ptr"
+    }
+    if name == "array_free" {
+        return "flint_array_free"
+    }
+    if name == "array_get" {
+        return "flint_array_get"
+    }
+    if name == "array_get_ptr" {
+        return "flint_array_get_ptr"
+    }
+    if name == "array_len" {
+        return "flint_array_len"
+    }
+    if name == "array_len_ptr" {
+        return "flint_array_len_ptr"
+    }
+    if name == "array_read_f64" {
+        return "flint_array_read_f64"
+    }
+    if name == "array_read_i64" {
+        return "flint_array_read_i64"
+    }
+    if name == "array_read_ptr" {
+        return "flint_array_read_ptr"
+    }
+    if name == "array_set" {
+        return "flint_array_set"
+    }
+    if name == "array_set_ptr" {
+        return "flint_array_set_ptr"
+    }
+    if name == "array_slice" {
+        return "flint_array_slice"
+    }
+    if name == "array_write_i64" {
+        return "flint_array_write_i64"
+    }
+    if name == "asin" {
+        return "flint_asin"
+    }
+    if name == "assert" {
+        return "flint_assert"
+    }
+    if name == "assert_eq_f64" {
+        return "flint_assert_eq_f64"
+    }
+    if name == "assert_eq_i64" {
+        return "flint_assert_eq_i64"
+    }
+    if name == "assert_eq_str" {
+        return "flint_assert_eq_str"
+    }
+    if name == "atan" {
+        return "flint_atan"
+    }
+    if name == "atan2" {
+        return "flint_atan2"
+    }
+    if name == "atomic_add" {
+        return "flint_atomic_add"
+    }
+    if name == "atomic_cas" {
+        return "flint_atomic_cas"
+    }
+    if name == "atomic_free" {
+        return "flint_atomic_free"
+    }
+    if name == "atomic_get" {
+        return "flint_atomic_get"
+    }
+    if name == "atomic_new" {
+        return "flint_atomic_new"
+    }
+    if name == "atomic_set" {
+        return "flint_atomic_set"
+    }
+    if name == "atomic_sub" {
+        return "flint_atomic_sub"
+    }
+    if name == "base32_encode" {
+        return "flint_base32_encode"
+    }
+    if name == "base58_encode" {
+        return "flint_base58_encode"
+    }
+    if name == "base64_decode" {
+        return "flint_base64_decode"
+    }
+    if name == "base64_encode" {
+        return "flint_base64_encode"
+    }
+    if name == "blas_available" {
+        return "flint_blas_available"
+    }
+    if name == "blas_backend" {
+        return "flint_blas_backend"
+    }
+    if name == "blas_calls" {
+        return "flint_blas_calls"
+    }
+    if name == "bounds_check" {
+        return "flint_bounds_check"
+    }
+    if name == "brotli_decompress" {
+        return "flint_brotli_decompress"
+    }
+    if name == "brotli_error" {
+        return "flint_brotli_error"
+    }
+    if name == "brotli_last" {
+        return "flint_brotli_last"
+    }
+    if name == "brotli_len" {
+        return "flint_brotli_len"
+    }
+    if name == "bsearch_desc_i64" {
+        return "flint_bsearch_desc_i64"
+    }
+    if name == "bsearch_i64" {
+        return "flint_bsearch_i64"
+    }
+    if name == "bytes_alloc" {
+        return "flint_bytes_alloc"
+    }
+    if name == "bytes_data" {
+        return "flint_bytes_data"
+    }
+    if name == "bytes_free" {
+        return "flint_bytes_free"
+    }
+    if name == "bytes_get" {
+        return "flint_bytes_get"
+    }
+    if name == "bytes_len" {
+        return "flint_bytes_len"
+    }
+    if name == "bytes_set" {
+        return "flint_bytes_set"
+    }
+    if name == "cbrt" {
+        return "flint_cbrt"
+    }
+    if name == "ceil" {
+        return "flint_ceil"
+    }
+    if name == "chan_close" {
+        return "flint_chan_close"
+    }
+    if name == "chan_free" {
+        return "flint_chan_free"
+    }
+    if name == "chan_len" {
+        return "flint_chan_len"
+    }
+    if name == "chan_new" {
+        return "flint_chan_new"
+    }
+    if name == "chan_recv" {
+        return "flint_chan_recv"
+    }
+    if name == "chan_send" {
+        return "flint_chan_send"
+    }
+    if name == "chdir" {
+        return "flint_chdir"
+    }
+    if name == "cli_error" {
+        return "flint_cli_error"
+    }
+    if name == "cli_flag" {
+        return "flint_cli_flag"
+    }
+    if name == "cli_free" {
+        return "flint_cli_free"
+    }
+    if name == "cli_get_i64" {
+        return "flint_cli_get_i64"
+    }
+    if name == "cli_get_str" {
+        return "flint_cli_get_str"
+    }
+    if name == "cli_has" {
+        return "flint_cli_has"
+    }
+    if name == "cli_new" {
+        return "flint_cli_new"
+    }
+    if name == "cli_ok" {
+        return "flint_cli_ok"
+    }
+    if name == "cli_opt" {
+        return "flint_cli_opt"
+    }
+    if name == "cli_parse" {
+        return "flint_cli_parse"
+    }
+    if name == "cli_positional" {
+        return "flint_cli_positional"
+    }
+    if name == "cli_short_for" {
+        return "flint_cli_short_for"
+    }
+    if name == "cli_usage" {
+        return "flint_cli_usage"
+    }
+    if name == "comb" {
+        return "flint_comb"
+    }
+    if name == "command" {
+        return "flint_command"
+    }
+    if name == "command_output" {
+        return "flint_command_output"
+    }
+    if name == "cond_broadcast" {
+        return "flint_cond_broadcast"
+    }
+    if name == "cond_free" {
+        return "flint_cond_free"
+    }
+    if name == "cond_new" {
+        return "flint_cond_new"
+    }
+    if name == "cond_signal" {
+        return "flint_cond_signal"
+    }
+    if name == "cond_wait" {
+        return "flint_cond_wait"
+    }
+    if name == "copysign" {
+        return "flint_copysign"
+    }
+    if name == "cos" {
+        return "flint_cos"
+    }
+    if name == "cosh" {
+        return "flint_cosh"
+    }
+    if name == "crc32" {
+        return "flint_crc32"
+    }
+    if name == "crc32_str" {
+        return "flint_crc32_str"
+    }
+    if name == "crc32c" {
+        return "flint_crc32c"
+    }
+    if name == "crc32c_hex" {
+        return "flint_crc32c_hex"
+    }
+    if name == "crypto_error" {
+        return "flint_crypto_error"
+    }
+    if name == "crypto_last" {
+        return "flint_crypto_last"
+    }
+    if name == "crypto_out_bytes" {
+        return "flint_crypto_out_bytes"
+    }
+    if name == "csv_cols" {
+        return "flint_csv_cols"
+    }
+    if name == "csv_error" {
+        return "flint_csv_error"
+    }
+    if name == "csv_free" {
+        return "flint_csv_free"
+    }
+    if name == "csv_get" {
+        return "flint_csv_get"
+    }
+    if name == "csv_parse" {
+        return "flint_csv_parse"
+    }
+    if name == "csv_parse_line" {
+        return "flint_csv_parse_line"
+    }
+    if name == "csv_rows" {
+        return "flint_csv_rows"
+    }
+    if name == "cwd" {
+        return "flint_cwd"
+    }
+    if name == "datetime_make" {
+        return "flint_datetime_make"
+    }
+    if name == "days_from_civil" {
+        return "flint_days_from_civil"
+    }
+    if name == "days_in_month" {
+        return "flint_days_in_month"
+    }
+    if name == "degrees" {
+        return "flint_degrees"
+    }
+    if name == "deque_back" {
+        return "flint_deque_back"
+    }
+    if name == "deque_clear" {
+        return "flint_deque_clear"
+    }
+    if name == "deque_empty" {
+        return "flint_deque_empty"
+    }
+    if name == "deque_free" {
+        return "flint_deque_free"
+    }
+    if name == "deque_front" {
+        return "flint_deque_front"
+    }
+    if name == "deque_len" {
+        return "flint_deque_len"
+    }
+    if name == "deque_new" {
+        return "flint_deque_new"
+    }
+    if name == "deque_pop_back" {
+        return "flint_deque_pop_back"
+    }
+    if name == "deque_pop_front" {
+        return "flint_deque_pop_front"
+    }
+    if name == "deque_push_back" {
+        return "flint_deque_push_back"
+    }
+    if name == "deque_push_front" {
+        return "flint_deque_push_front"
+    }
+    if name == "deque_values" {
+        return "flint_deque_values"
+    }
+    if name == "dns_resolve" {
+        return "flint_dns_resolve"
+    }
+    if name == "dt_day" {
+        return "flint_dt_day"
+    }
+    if name == "dt_free" {
+        return "flint_dt_free"
+    }
+    if name == "dt_hour" {
+        return "flint_dt_hour"
+    }
+    if name == "dt_minute" {
+        return "flint_dt_minute"
+    }
+    if name == "dt_month" {
+        return "flint_dt_month"
+    }
+    if name == "dt_second" {
+        return "flint_dt_second"
+    }
+    if name == "dt_weekday" {
+        return "flint_dt_weekday"
+    }
+    if name == "dt_year" {
+        return "flint_dt_year"
+    }
+    if name == "dt_yearday" {
+        return "flint_dt_yearday"
+    }
+    if name == "e" {
+        return "flint_e"
+    }
+    if name == "enc_error" {
+        return "flint_enc_error"
+    }
+    if name == "enc_last" {
+        return "flint_enc_last"
+    }
+    if name == "erf" {
+        return "flint_erf"
+    }
+    if name == "erfc" {
+        return "flint_erfc"
+    }
+    if name == "err_occurred" {
+        return "flint_err_occurred"
+    }
+    if name == "exists" {
+        return "flint_exists"
+    }
+    if name == "exit" {
+        return "flint_exit"
+    }
+    if name == "exp" {
+        return "flint_exp"
+    }
+    if name == "expect" {
+        return "flint_expect"
+    }
+    if name == "expm1" {
+        return "flint_expm1"
+    }
+    if name == "f64_to_i64" {
+        return "flint_f64_to_i64"
+    }
+    if name == "f64_to_string" {
+        return "flint_f64_to_string"
+    }
+    if name == "factorial" {
+        return "flint_factorial"
+    }
+    if name == "fib" {
+        return "flint_fib"
+    }
+    if name == "file_copy" {
+        return "flint_file_copy"
+    }
+    if name == "file_move" {
+        return "flint_file_move"
+    }
+    if name == "file_read" {
+        return "flint_file_read"
+    }
+    if name == "file_size" {
+        return "flint_file_size"
+    }
+    if name == "file_write" {
+        return "flint_file_write"
+    }
+    if name == "floor" {
+        return "flint_floor"
+    }
+    if name == "fmod" {
+        return "flint_fmod"
+    }
+    if name == "format1" {
+        return "flint_format1"
+    }
+    if name == "format2" {
+        return "flint_format2"
+    }
+    if name == "format3" {
+        return "flint_format3"
+    }
+    if name == "format4" {
+        return "flint_format4"
+    }
+    if name == "formatd1" {
+        return "flint_formatd1"
+    }
+    if name == "formatd2" {
+        return "flint_formatd2"
+    }
+    if name == "formatd3" {
+        return "flint_formatd3"
+    }
+    if name == "formatd4" {
+        return "flint_formatd4"
+    }
+    if name == "formats1" {
+        return "flint_formats1"
+    }
+    if name == "formats2" {
+        return "flint_formats2"
+    }
+    if name == "formats3" {
+        return "flint_formats3"
+    }
+    if name == "free" {
+        return "flint_free"
+    }
+    if name == "frexp" {
+        return "flint_frexp"
+    }
+    if name == "gamma" {
+        return "flint_gamma"
+    }
+    if name == "gcd_i64" {
+        return "flint_gcd_i64"
+    }
+    if name == "get_arg" {
+        return "flint_get_arg"
+    }
+    if name == "get_argv" {
+        return "flint_get_argv"
+    }
+    if name == "getenv" {
+        return "flint_getenv"
+    }
+    if name == "gmtime" {
+        return "flint_gmtime"
+    }
+    if name == "heap_clear" {
+        return "flint_heap_clear"
+    }
+    if name == "heap_empty" {
+        return "flint_heap_empty"
+    }
+    if name == "heap_free" {
+        return "flint_heap_free"
+    }
+    if name == "heap_len" {
+        return "flint_heap_len"
+    }
+    if name == "heap_new" {
+        return "flint_heap_new"
+    }
+    if name == "heap_peek" {
+        return "flint_heap_peek"
+    }
+    if name == "heap_pop" {
+        return "flint_heap_pop"
+    }
+    if name == "heap_push" {
+        return "flint_heap_push"
+    }
+    if name == "heap_sorted" {
+        return "flint_heap_sorted"
+    }
+    if name == "hex_decode" {
+        return "flint_hex_decode"
+    }
+    if name == "hex_encode" {
+        return "flint_hex_encode"
+    }
+    if name == "hmac_sha256_hex" {
+        return "flint_hmac_sha256_hex"
+    }
+    if name == "http_get" {
+        return "flint_http_get"
+    }
+    if name == "http_post" {
+        return "flint_http_post"
+    }
+    if name == "http_status" {
+        return "flint_http_status"
+    }
+    if name == "hypot2" {
+        return "flint_hypot2"
+    }
+    if name == "hypot3" {
+        return "flint_hypot3"
+    }
+    if name == "i64_in_range" {
+        return "flint_i64_in_range"
+    }
+    if name == "i64_to_f64" {
+        return "flint_i64_to_f64"
+    }
+    if name == "i64_to_string" {
+        return "flint_i64_to_string"
+    }
+    if name == "inf" {
+        return "flint_inf"
+    }
+    if name == "input" {
+        return "flint_input"
+    }
+    if name == "input_f64" {
+        return "flint_input_f64"
+    }
+    if name == "input_i64" {
+        return "flint_input_i64"
+    }
+    if name == "input_status" {
+        return "flint_input_status"
+    }
+    if name == "int_to_ptr" {
+        return "flint_int_to_ptr"
+    }
+    if name == "is_close" {
+        return "flint_is_close"
+    }
+    if name == "is_dir" {
+        return "flint_is_dir"
+    }
+    if name == "is_file" {
+        return "flint_is_file"
+    }
+    if name == "is_finite" {
+        return "flint_is_finite"
+    }
+    if name == "is_in_range" {
+        return "flint_is_in_range"
+    }
+    if name == "is_inf" {
+        return "flint_is_inf"
+    }
+    if name == "is_leap" {
+        return "flint_is_leap"
+    }
+    if name == "is_nan" {
+        return "flint_is_nan"
+    }
+    if name == "isqrt" {
+        return "flint_isqrt"
+    }
+    if name == "json_build_object" {
+        return "flint_json_build_object"
+    }
+    if name == "json_decode" {
+        return "flint_json_decode"
+    }
+    if name == "lcm_i64" {
+        return "flint_lcm_i64"
+    }
+    if name == "ldexp" {
+        return "flint_ldexp"
+    }
+    if name == "lgamma" {
+        return "flint_lgamma"
+    }
+    if name == "listdir" {
+        return "flint_listdir"
+    }
+    if name == "log" {
+        return "flint_log"
+    }
+    if name == "log10" {
+        return "flint_log10"
+    }
+    if name == "log1p" {
+        return "flint_log1p"
+    }
+    if name == "log2" {
+        return "flint_log2"
+    }
+    if name == "malloc" {
+        return "flint_malloc"
+    }
+    if name == "map_free" {
+        return "flint_map_free"
+    }
+    if name == "map_get" {
+        return "flint_map_get"
+    }
+    if name == "map_has" {
+        return "flint_map_has"
+    }
+    if name == "map_keys" {
+        return "flint_map_keys"
+    }
+    if name == "map_len" {
+        return "flint_map_len"
+    }
+    if name == "map_new" {
+        return "flint_map_new"
+    }
+    if name == "map_set" {
+        return "flint_map_set"
+    }
+    if name == "max_f64" {
+        return "flint_max_f64"
+    }
+    if name == "max_i64" {
+        return "flint_max_i64"
+    }
+    if name == "md5" {
+        return "flint_md5"
+    }
+    if name == "md5_str" {
+        return "flint_md5_str"
+    }
+    if name == "min_f64" {
+        return "flint_min_f64"
+    }
+    if name == "min_i64" {
+        return "flint_min_i64"
+    }
+    if name == "mkdir" {
+        return "flint_mkdir"
+    }
+    if name == "mutex_free" {
+        return "flint_mutex_free"
+    }
+    if name == "mutex_lock" {
+        return "flint_mutex_lock"
+    }
+    if name == "mutex_new" {
+        return "flint_mutex_new"
+    }
+    if name == "mutex_trylock" {
+        return "flint_mutex_trylock"
+    }
+    if name == "mutex_unlock" {
+        return "flint_mutex_unlock"
+    }
+    if name == "nan" {
+        return "flint_nan"
+    }
+    if name == "nextafter" {
+        return "flint_nextafter"
+    }
+    if name == "null_check" {
+        return "flint_null_check"
+    }
+    if name == "panic" {
+        return "flint_panic"
+    }
+    if name == "parallel_for" {
+        return "flint_parallel_for"
+    }
+    if name == "perm" {
+        return "flint_perm"
+    }
+    if name == "pi" {
+        return "flint_pi"
+    }
+    if name == "png_channels" {
+        return "flint_png_channels"
+    }
+    if name == "png_decode" {
+        return "flint_png_decode"
+    }
+    if name == "png_encode" {
+        return "flint_png_encode"
+    }
+    if name == "png_encoded" {
+        return "flint_png_encoded"
+    }
+    if name == "png_error" {
+        return "flint_png_error"
+    }
+    if name == "png_height" {
+        return "flint_png_height"
+    }
+    if name == "png_mean_luma" {
+        return "flint_png_mean_luma"
+    }
+    if name == "png_pixel" {
+        return "flint_png_pixel"
+    }
+    if name == "png_width" {
+        return "flint_png_width"
+    }
+    if name == "pow" {
+        return "flint_pow"
+    }
+    if name == "println" {
+        return "flint_println"
+    }
+    if name == "println_f64" {
+        return "flint_println_f64"
+    }
+    if name == "println_i64" {
+        return "flint_println_i64"
+    }
+    if name == "println_str" {
+        return "flint_println_str"
+    }
+    if name == "ptr_to_int" {
+        return "flint_ptr_to_int"
+    }
+    if name == "py_eval" {
+        return "flint_py_eval"
+    }
+    if name == "py_eval_float" {
+        return "flint_py_eval_float"
+    }
+    if name == "py_eval_int" {
+        return "flint_py_eval_int"
+    }
+    if name == "py_exec" {
+        return "flint_py_exec"
+    }
+    if name == "py_fini" {
+        return "flint_py_fini"
+    }
+    if name == "py_init" {
+        return "flint_py_init"
+    }
+    if name == "py_run" {
+        return "flint_py_run"
+    }
+    if name == "radians" {
+        return "flint_radians"
+    }
+    if name == "rand_f64" {
+        return "flint_rand_f64"
+    }
+    if name == "rand_i64_range" {
+        return "flint_rand_i64_range"
+    }
+    if name == "read_file" {
+        return "flint_read_file"
+    }
+    if name == "read_lines" {
+        return "flint_read_lines"
+    }
+    if name == "regex_match" {
+        return "flint_regex_match"
+    }
+    if name == "regex_replace" {
+        return "flint_regex_replace"
+    }
+    if name == "remove" {
+        return "flint_remove"
+    }
+    if name == "rmdir" {
+        return "flint_rmdir"
+    }
+    if name == "rng_below" {
+        return "flint_rng_below"
+    }
+    if name == "rng_free" {
+        return "flint_rng_free"
+    }
+    if name == "rng_i64_range" {
+        return "flint_rng_i64_range"
+    }
+    if name == "rng_seed_from_os" {
+        return "flint_rng_seed_from_os"
+    }
+    if name == "round" {
+        return "flint_round"
+    }
+    if name == "rwlock_free" {
+        return "flint_rwlock_free"
+    }
+    if name == "rwlock_new" {
+        return "flint_rwlock_new"
+    }
+    if name == "rwlock_rdlock" {
+        return "flint_rwlock_rdlock"
+    }
+    if name == "rwlock_unlock" {
+        return "flint_rwlock_unlock"
+    }
+    if name == "rwlock_wrlock" {
+        return "flint_rwlock_wrlock"
+    }
+    if name == "sb_append" {
+        return "flint_sb_append"
+    }
+    if name == "sb_append_char" {
+        return "flint_sb_append_char"
+    }
+    if name == "sb_append_f64" {
+        return "flint_sb_append_f64"
+    }
+    if name == "sb_append_i64" {
+        return "flint_sb_append_i64"
+    }
+    if name == "sb_build" {
+        return "flint_sb_build"
+    }
+    if name == "sb_free" {
+        return "flint_sb_free"
+    }
+    if name == "sb_len" {
+        return "flint_sb_len"
+    }
+    if name == "sb_new" {
+        return "flint_sb_new"
+    }
+    if name == "set_add" {
+        return "flint_set_add"
+    }
+    if name == "set_clear" {
+        return "flint_set_clear"
+    }
+    if name == "set_free" {
+        return "flint_set_free"
+    }
+    if name == "set_has" {
+        return "flint_set_has"
+    }
+    if name == "set_len" {
+        return "flint_set_len"
+    }
+    if name == "set_new" {
+        return "flint_set_new"
+    }
+    if name == "set_remove" {
+        return "flint_set_remove"
+    }
+    if name == "set_values" {
+        return "flint_set_values"
+    }
+    if name == "sha256" {
+        return "flint_sha256"
+    }
+    if name == "sha256_hex" {
+        return "flint_sha256_hex"
+    }
+    if name == "sha256_str" {
+        return "flint_sha256_str"
+    }
+    if name == "sign_i64" {
+        return "flint_sign_i64"
+    }
+    if name == "signum" {
+        return "flint_signum"
+    }
+    if name == "sin" {
+        return "flint_sin"
+    }
+    if name == "sinh" {
+        return "flint_sinh"
+    }
+    if name == "sleep_ms" {
+        return "flint_sleep_ms"
+    }
+    if name == "sort_desc_i64" {
+        return "flint_sort_desc_i64"
+    }
+    if name == "sort_i64" {
+        return "flint_sort_i64"
+    }
+    if name == "sqlite_close" {
+        return "flint_sqlite_close"
+    }
+    if name == "sqlite_cols" {
+        return "flint_sqlite_cols"
+    }
+    if name == "sqlite_error" {
+        return "flint_sqlite_error"
+    }
+    if name == "sqlite_exec" {
+        return "flint_sqlite_exec"
+    }
+    if name == "sqlite_get" {
+        return "flint_sqlite_get"
+    }
+    if name == "sqlite_open" {
+        return "flint_sqlite_open"
+    }
+    if name == "sqlite_query" {
+        return "flint_sqlite_query"
+    }
+    if name == "sqlite_rows" {
+        return "flint_sqlite_rows"
+    }
+    if name == "sqlite_version" {
+        return "flint_sqlite_version"
+    }
+    if name == "sqrt" {
+        return "flint_sqrt"
+    }
+    if name == "srand" {
+        return "flint_srand"
+    }
+    if name == "stat_correlation" {
+        return "flint_stat_correlation"
+    }
+    if name == "stat_count" {
+        return "flint_stat_count"
+    }
+    if name == "stat_covariance" {
+        return "flint_stat_covariance"
+    }
+    if name == "stat_geometric_mean" {
+        return "flint_stat_geometric_mean"
+    }
+    if name == "stat_harmonic_mean" {
+        return "flint_stat_harmonic_mean"
+    }
+    if name == "stat_kurtosis" {
+        return "flint_stat_kurtosis"
+    }
+    if name == "stat_linear_regression" {
+        return "flint_stat_linear_regression"
+    }
+    if name == "stat_max" {
+        return "flint_stat_max"
+    }
+    if name == "stat_mean" {
+        return "flint_stat_mean"
+    }
+    if name == "stat_median" {
+        return "flint_stat_median"
+    }
+    if name == "stat_median_f" {
+        return "flint_stat_median_f"
+    }
+    if name == "stat_min" {
+        return "flint_stat_min"
+    }
+    if name == "stat_mode" {
+        return "flint_stat_mode"
+    }
+    if name == "stat_percentile" {
+        return "flint_stat_percentile"
+    }
+    if name == "stat_pstdev" {
+        return "flint_stat_pstdev"
+    }
+    if name == "stat_pvariance" {
+        return "flint_stat_pvariance"
+    }
+    if name == "stat_skewness" {
+        return "flint_stat_skewness"
+    }
+    if name == "stat_stdev" {
+        return "flint_stat_stdev"
+    }
+    if name == "stat_variance" {
+        return "flint_stat_variance"
+    }
+    if name == "stderr" {
+        return "flint_stderr"
+    }
+    if name == "stdin" {
+        return "flint_stdin"
+    }
+    if name == "stdout" {
+        return "flint_stdout"
+    }
+    if name == "str_capitalize" {
+        return "flint_str_capitalize"
+    }
+    if name == "str_char_at" {
+        return "flint_str_char_at"
+    }
+    if name == "str_classify_range" {
+        return "flint_str_classify_range"
+    }
+    if name == "str_codepoint_at" {
+        return "flint_str_codepoint_at"
+    }
+    if name == "str_compare" {
+        return "flint_str_compare"
+    }
+    if name == "str_concat" {
+        return "flint_str_concat"
+    }
+    if name == "str_contains" {
+        return "flint_str_contains"
+    }
+    if name == "str_count" {
+        return "flint_str_count"
+    }
+    if name == "str_ends_with" {
+        return "flint_str_ends_with"
+    }
+    if name == "str_find_any" {
+        return "flint_str_find_any"
+    }
+    if name == "str_free" {
+        return "flint_str_free"
+    }
+    if name == "str_index_of" {
+        return "flint_str_index_of"
+    }
+    if name == "str_is_ascii" {
+        return "flint_str_is_ascii"
+    }
+    if name == "str_is_empty" {
+        return "flint_str_is_empty"
+    }
+    if name == "str_join" {
+        return "flint_str_join"
+    }
+    if name == "str_last_index_of" {
+        return "flint_str_last_index_of"
+    }
+    if name == "str_length" {
+        return "flint_str_length"
+    }
+    if name == "str_lstrip" {
+        return "flint_str_lstrip"
+    }
+    if name == "str_parse_f64_range" {
+        return "flint_str_parse_f64_range"
+    }
+    if name == "str_parse_i64_range" {
+        return "flint_str_parse_i64_range"
+    }
+    if name == "str_repeat" {
+        return "flint_str_repeat"
+    }
+    if name == "str_replace" {
+        return "flint_str_replace"
+    }
+    if name == "str_reverse" {
+        return "flint_str_reverse"
+    }
+    if name == "str_rstrip" {
+        return "flint_str_rstrip"
+    }
+    if name == "str_skip_ws" {
+        return "flint_str_skip_ws"
+    }
+    if name == "str_starts_with" {
+        return "flint_str_starts_with"
+    }
+    if name == "str_substring" {
+        return "flint_str_substring"
+    }
+    if name == "str_title" {
+        return "flint_str_title"
+    }
+    if name == "str_to_bool" {
+        return "flint_str_to_bool"
+    }
+    if name == "str_to_f64" {
+        return "flint_str_to_f64"
+    }
+    if name == "str_to_i64" {
+        return "flint_str_to_i64"
+    }
+    if name == "str_to_lower" {
+        return "flint_str_to_lower"
+    }
+    if name == "str_to_upper" {
+        return "flint_str_to_upper"
+    }
+    if name == "str_trim" {
+        return "flint_str_trim"
+    }
+    if name == "str_word_end" {
+        return "flint_str_word_end"
+    }
+    if name == "system_cpu_count" {
+        return "flint_system_cpu_count"
+    }
+    if name == "system_error" {
+        return "flint_system_error"
+    }
+    if name == "system_last" {
+        return "flint_system_last"
+    }
+    if name == "system_memory_free" {
+        return "flint_system_memory_free"
+    }
+    if name == "system_memory_total" {
+        return "flint_system_memory_total"
+    }
+    if name == "system_os_version" {
+        return "flint_system_os_version"
+    }
+    if name == "system_platform" {
+        return "flint_system_platform"
+    }
+    if name == "system_supported" {
+        return "flint_system_supported"
+    }
+    if name == "system_temp_dir" {
+        return "flint_system_temp_dir"
+    }
+    if name == "system_uptime" {
+        return "flint_system_uptime"
+    }
+    if name == "tan" {
+        return "flint_tan"
+    }
+    if name == "tanh" {
+        return "flint_tanh"
+    }
+    if name == "tau" {
+        return "flint_tau"
+    }
+    if name == "tcp_accept" {
+        return "flint_tcp_accept"
+    }
+    if name == "tcp_close" {
+        return "flint_tcp_close"
+    }
+    if name == "tcp_connect" {
+        return "flint_tcp_connect"
+    }
+    if name == "tcp_listen" {
+        return "flint_tcp_listen"
+    }
+    if name == "tcp_recv" {
+        return "flint_tcp_recv"
+    }
+    if name == "tcp_recv_all" {
+        return "flint_tcp_recv_all"
+    }
+    if name == "tcp_send" {
+        return "flint_tcp_send"
+    }
+    if name == "tcp_set_timeout" {
+        return "flint_tcp_set_timeout"
+    }
+    if name == "temp_dir" {
+        return "flint_temp_dir"
+    }
+    if name == "test_run" {
+        return "flint_test_run"
+    }
+    if name == "thread_create" {
+        return "flint_thread_create"
+    }
+    if name == "thread_join" {
+        return "flint_thread_join"
+    }
+    if name == "thread_spawn" {
+        return "flint_thread_spawn"
+    }
+    if name == "time_diff" {
+        return "flint_time_diff"
+    }
+    if name == "time_duration" {
+        return "flint_time_duration"
+    }
+    if name == "time_format" {
+        return "flint_time_format"
+    }
+    if name == "time_free" {
+        return "flint_time_free"
+    }
+    if name == "time_now" {
+        return "flint_time_now"
+    }
+    if name == "time_ns" {
+        return "flint_time_ns"
+    }
+    if name == "time_ns_monotonic" {
+        return "flint_time_ns_monotonic"
+    }
+    if name == "time_parse" {
+        return "flint_time_parse"
+    }
+    if name == "timegm" {
+        return "flint_timegm"
+    }
+    if name == "toml_parse" {
+        return "flint_toml_parse"
+    }
+    if name == "trunc" {
+        return "flint_trunc"
+    }
+    if name == "tz_abbrev_at" {
+        return "flint_tz_abbrev_at"
+    }
+    if name == "tz_convert" {
+        return "flint_tz_convert"
+    }
+    if name == "tz_free" {
+        return "flint_tz_free"
+    }
+    if name == "tz_is_dst_at" {
+        return "flint_tz_is_dst_at"
+    }
+    if name == "tz_known" {
+        return "flint_tz_known"
+    }
+    if name == "tz_lookup" {
+        return "flint_tz_lookup"
+    }
+    if name == "tz_offset_at" {
+        return "flint_tz_offset_at"
+    }
+    if name == "tzdata_loaded" {
+        return "flint_tzdata_loaded"
+    }
+    if name == "ulp" {
+        return "flint_ulp"
+    }
+    if name == "unwrap" {
+        return "flint_unwrap"
+    }
+    if name == "unwrap_str" {
+        return "flint_unwrap_str"
+    }
+    if name == "url_decode" {
+        return "flint_url_decode"
+    }
+    if name == "url_encode" {
+        return "flint_url_encode"
+    }
+    if name == "uuid_v4" {
+        return "flint_uuid_v4"
+    }
+    if name == "uuid_v7" {
+        return "flint_uuid_v7"
+    }
+    if name == "value_arr" {
+        return "flint_value_arr"
+    }
+    if name == "value_arr_add" {
+        return "flint_value_arr_add"
+    }
+    if name == "value_arr_set" {
+        return "flint_value_arr_set"
+    }
+    if name == "value_as_bool" {
+        return "flint_value_as_bool"
+    }
+    if name == "value_as_f64" {
+        return "flint_value_as_f64"
+    }
+    if name == "value_as_i64" {
+        return "flint_value_as_i64"
+    }
+    if name == "value_as_str" {
+        return "flint_value_as_str"
+    }
+    if name == "value_at" {
+        return "flint_value_at"
+    }
+    if name == "value_bool" {
+        return "flint_value_bool"
+    }
+    if name == "value_clone" {
+        return "flint_value_clone"
+    }
+    if name == "value_encode" {
+        return "flint_value_encode"
+    }
+    if name == "value_f64" {
+        return "flint_value_f64"
+    }
+    if name == "value_free" {
+        return "flint_value_free"
+    }
+    if name == "value_free_string" {
+        return "flint_value_free_string"
+    }
+    if name == "value_i64" {
+        return "flint_value_i64"
+    }
+    if name == "value_key_at" {
+        return "flint_value_key_at"
+    }
+    if name == "value_len" {
+        return "flint_value_len"
+    }
+    if name == "value_null" {
+        return "flint_value_null"
+    }
+    if name == "value_obj" {
+        return "flint_value_obj"
+    }
+    if name == "value_obj_get" {
+        return "flint_value_obj_get"
+    }
+    if name == "value_obj_has" {
+        return "flint_value_obj_has"
+    }
+    if name == "value_obj_set" {
+        return "flint_value_obj_set"
+    }
+    if name == "value_path" {
+        return "flint_value_path"
+    }
+    if name == "value_path_i64" {
+        return "flint_value_path_i64"
+    }
+    if name == "value_path_str" {
+        return "flint_value_path_str"
+    }
+    if name == "value_str" {
+        return "flint_value_str"
+    }
+    if name == "value_to_string" {
+        return "flint_value_to_string"
+    }
+    if name == "value_type" {
+        return "flint_value_type"
+    }
+    if name == "value_value_at" {
+        return "flint_value_value_at"
+    }
+    if name == "vec_cap" {
+        return "flint_vec_cap"
+    }
+    if name == "vec_clear" {
+        return "flint_vec_clear"
+    }
+    if name == "vec_free" {
+        return "flint_vec_free"
+    }
+    if name == "vec_get" {
+        return "flint_vec_get"
+    }
+    if name == "vec_len" {
+        return "flint_vec_len"
+    }
+    if name == "vec_new" {
+        return "flint_vec_new"
+    }
+    if name == "vec_pop" {
+        return "flint_vec_pop"
+    }
+    if name == "vec_push" {
+        return "flint_vec_push"
+    }
+    if name == "vec_set" {
+        return "flint_vec_set"
+    }
+    if name == "vecf_cap" {
+        return "flint_vecf_cap"
+    }
+    if name == "vecf_clear" {
+        return "flint_vecf_clear"
+    }
+    if name == "vecf_data" {
+        return "flint_vecf_data"
+    }
+    if name == "vecf_free" {
+        return "flint_vecf_free"
+    }
+    if name == "vecf_get" {
+        return "flint_vecf_get"
+    }
+    if name == "vecf_len" {
+        return "flint_vecf_len"
+    }
+    if name == "vecf_new" {
+        return "flint_vecf_new"
+    }
+    if name == "vecf_pop" {
+        return "flint_vecf_pop"
+    }
+    if name == "vecf_push" {
+        return "flint_vecf_push"
+    }
+    if name == "vecf_set" {
+        return "flint_vecf_set"
+    }
+    if name == "vecp_cap" {
+        return "flint_vecp_cap"
+    }
+    if name == "vecp_clear" {
+        return "flint_vecp_clear"
+    }
+    if name == "vecp_data" {
+        return "flint_vecp_data"
+    }
+    if name == "vecp_free" {
+        return "flint_vecp_free"
+    }
+    if name == "vecp_get" {
+        return "flint_vecp_get"
+    }
+    if name == "vecp_len" {
+        return "flint_vecp_len"
+    }
+    if name == "vecp_new" {
+        return "flint_vecp_new"
+    }
+    if name == "vecp_pop" {
+        return "flint_vecp_pop"
+    }
+    if name == "vecp_push" {
+        return "flint_vecp_push"
+    }
+    if name == "vecp_set" {
+        return "flint_vecp_set"
+    }
+    if name == "weekday_from_days" {
+        return "flint_weekday_from_days"
+    }
+    if name == "write_file" {
+        return "flint_write_file"
+    }
+    if name == "yaml_parse" {
+        return "flint_yaml_parse"
+    }
+    if name == "zstd_capacity" {
+        return "flint_zstd_capacity"
+    }
+    if name == "zstd_decompress" {
+        return "flint_zstd_decompress"
+    }
+    if name == "zstd_error" {
+        return "flint_zstd_error"
+    }
+    if name == "zstd_last" {
+        return "flint_zstd_last"
+    }
+    if name == "zstd_len" {
+        return "flint_zstd_len"
+    }
+    name
+}
+fn p_call_name(name: str) -> str {
+    if PFNNAMES.has(name) == 1 {
+        name
+    } else {
+        p_alias(name)
+    }
+}
 fn p_call_code(name: str) -> i64 {
-    if name == "flint_array_alloc" {
+    nm = p_call_name(name)
+    if nm == "flint_byte_is_digit" || nm == "flint_byte_is_alpha" || nm == "flint_byte_is_alnum" || nm == "flint_byte_is_space" || nm == "flint_byte_is_upper" || nm == "flint_byte_is_lower" || nm == "flint_byte_is_hex" {
+        return 1
+    }
+    if nm == "flint_vecf_new" {
+        return 10
+    }
+    if nm == "flint_vecp_new" {
+        return 11
+    }
+    if nm == "flint_array_alloc" {
         4
     } else {
-        if name == "flint_array_concat" {
+        if nm == "flint_array_concat" {
             4
         } else {
-            if name == "flint_bytes_alloc" {
+            if nm == "flint_bytes_alloc" {
                 9
             } else {
-                if name == "flint_map_new" {
+                if nm == "flint_map_new" {
                     5
                 } else {
-                    if name == "flint_chan_new" {
+                    if nm == "flint_chan_new" {
                         6
                     } else {
-                        if name == "flint_vec_new" {
+                        if nm == "flint_vec_new" {
                             7
                         } else {
-                            if name == "flint_i64_to_string" {
+                            if nm == "flint_i64_to_string" {
                                 3
                             } else {
-                                if name == "flint_f64_to_string" {
+                                if nm == "flint_f64_to_string" {
                                     3
                                 } else {
                                     0
@@ -309,42 +2030,97 @@ fn p_type_token() -> str {
         p_next()
         t
     } else {
-        if k == 54 {
-            # Array element type [T] (nested allowed). Text round-trips raw.
+        if k == 14 {
+            # Function type `fn(T, U) -> R`. The S-expression atom must not
+            # contain spaces or parens (the emitter's reader splits words on
+            # both), so encode it as F@N@T0;T1;...;R. Nested fn types encode
+            # recursively and stay unambiguous because each F@ self-delimits.
             p_next()
-            inner = p_type_token()
-            if p_is_err(inner) == 1 {
+            if p_accept(50) == 0 {
+                p_note_err()
                 ""
             } else {
-                if p_accept(55) == 0 {
+                mut n: i64 = 0
+                mut ps: str = ""
+                mut go: i64 = 1
+                while go == 1 {
+                    if p_kind() == 51 {
+                        go = 0
+                    } else {
+                        t = p_type_token()
+                        if p_is_err(t) == 1 {
+                            go = 0
+                        } else {
+                            ps = ps + t + ";"
+                            n = n + 1
+                            if p_accept(57) == 1 {
+                                go = 1
+                            } else {
+                                if p_kind() == 51 {
+                                    go = 0
+                                } else {
+                                    p_note_err()
+                                    go = 0
+                                }
+                            }
+                        }
+                    }
+                }
+                if p_accept(51) == 0 {
                     p_note_err()
                     ""
                 } else {
-                    "[" + inner + "]"
+                    if p_accept(64) == 0 {
+                        p_note_err()
+                        ""
+                    } else {
+                        rt = p_type_token()
+                        if p_is_err(rt) == 1 {
+                            ""
+                        } else {
+                            "F@" + i64_to_string(n) + "@" + ps + rt
+                        }
+                    }
                 }
             }
         } else {
-            if k == 23 {
+            if k == 54 {
+                # Array element type [T] (nested allowed). Text round-trips raw.
                 p_next()
-                "i64"
-            } else {
-                if k == 24 {
-                    p_next()
-                    "f64"
+                inner = p_type_token()
+                if p_is_err(inner) == 1 {
+                    ""
                 } else {
-                    if k == 25 {
-                        p_next()
-                        "str"
+                    if p_accept(55) == 0 {
+                        p_note_err()
+                        ""
                     } else {
-                        if k == 26 {
+                        "[" + inner + "]"
+                    }
+                }
+            } else {
+                if k == 23 {
+                    p_next()
+                    "i64"
+                } else {
+                    if k == 24 {
+                        p_next()
+                        "f64"
+                    } else {
+                        if k == 25 {
                             p_next()
-                            "bool"
+                            "str"
                         } else {
-                            if k == 27 {
+                            if k == 26 {
                                 p_next()
-                                "ptr"
+                                "bool"
                             } else {
-                                ""
+                                if k == 27 {
+                                    p_next()
+                                    "ptr"
+                                } else {
+                                    ""
+                                }
                             }
                         }
                     }
@@ -355,12 +2131,12 @@ fn p_type_token() -> str {
 }
 # Plain `(var NAME)` text -> NAME, else "".
 fn p_var_name(e: str) -> str {
-    if flint_str_length(e) < 7 {
+    if str_length(e) < 7 {
         ""
     } else {
-        if flint_str_compare(flint_str_substring(e, 0, 5), "(var ") == 0 {
-            if flint_str_compare(flint_str_substring(e, flint_str_length(e) - 1, flint_str_length(e)), ")") == 0 {
-                flint_str_substring(e, 5, flint_str_length(e) - 1)
+        if str_compare(str_substring(e, 0, 5), "(var ") == 0 {
+            if str_compare(str_substring(e, str_length(e) - 1, str_length(e)), ")") == 0 {
+                str_substring(e, 5, str_length(e) - 1)
             } else {
                 ""
             }
@@ -370,10 +2146,10 @@ fn p_var_name(e: str) -> str {
     }
 }
 fn p_starts_with(e: str, pre: str) -> i64 {
-    if flint_str_length(e) < flint_str_length(pre) {
+    if str_length(e) < str_length(pre) {
         0
     } else {
-        if flint_str_compare(flint_str_substring(e, 0, flint_str_length(pre)), pre) == 0 {
+        if str_compare(str_substring(e, 0, str_length(pre)), pre) == 0 {
             1
         } else {
             0
@@ -381,9 +2157,43 @@ fn p_starts_with(e: str, pre: str) -> i64 {
     }
 }
 # Static type of an already-built expr text (for decl recording).
+fn p_index_code(e: str) -> i64 {
+    # e = "(index BASE IDX)"; BASE is "(var NAME)" in the common case.
+    rest = str_substring(e, 7, str_length(e))
+    mut bcode: i64 = 0
+    if p_starts_with(rest, "(var ") == 1 {
+        closepos = str_index_of(rest, ")")
+        nm = str_substring(rest, 5, closepos)
+        bcode = p_type_of(nm)
+    } else {
+        if p_starts_with(rest, "(call flint_vecf_new") == 1 {
+            bcode = 10
+        } else {
+            if p_starts_with(rest, "(call flint_vecp_new") == 1 {
+                bcode = 11
+            }
+        }
+    }
+    if bcode == 10 {
+        2
+    } else {
+        if bcode == 11 {
+            3
+        } else {
+            if bcode == 4 || bcode == 9 || bcode == 3 {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
 fn p_expr_code(e: str) -> i64 {
+    if p_starts_with(e, "(index ") == 1 {
+        return p_index_code(e)
+    }
     if p_starts_with(e, "(num ") == 1 {
-        if flint_str_compare(flint_str_substring(e, flint_str_length(e) - 2, flint_str_length(e)), "d)") == 0 {
+        if str_compare(str_substring(e, str_length(e) - 2, str_length(e)), "d)") == 0 {
             2
         } else {
             1
@@ -400,12 +2210,12 @@ fn p_expr_code(e: str) -> i64 {
                 } else {
                     if p_starts_with(e, "(cast ") == 1 {
                         # Target is the last word: `... i64)` or `... f64)`.
-                        n = flint_str_length(e)
-                        tail4 = flint_str_substring(e, n - 4, n)
-                        if flint_str_compare(tail4, "i64)") == 0 {
+                        n = str_length(e)
+                        tail4 = str_substring(e, n - 4, n)
+                        if str_compare(tail4, "i64)") == 0 {
                             1
                         } else {
-                            if flint_str_compare(tail4, "f64)") == 0 {
+                            if str_compare(tail4, "f64)") == 0 {
                                 2
                             } else {
                                 0
@@ -413,11 +2223,17 @@ fn p_expr_code(e: str) -> i64 {
                         }
                     } else {
                         if p_starts_with(e, "(call ") == 1 {
-                            rest = flint_str_substring(e, 6, flint_str_length(e))
-                            sp = flint_str_index_of(rest, " ")
-                            mut nm: str = flint_str_concat(rest, "")
+                            rest = str_substring(e, 6, str_length(e))
+                            sp = str_index_of(rest, " ")
+                            mut nm: str = str_concat(rest, "")
                             if sp >= 0 {
-                                nm = flint_str_substring(flint_str_concat(nm, ""), 0, sp)
+                                nm = str_substring(str_concat(nm, ""), 0, sp)
+                            } else {
+                                if str_length(nm) > 0 {
+                                    if str_char_at(nm, str_length(nm) - 1) == 41 {
+                                        nm = str_substring(nm, 0, str_length(nm) - 1)
+                                    }
+                                }
                             }
                             p_call_code(nm)
                         } else {
@@ -435,7 +2251,7 @@ fn p_expr_code(e: str) -> i64 {
     }
 }
 fn p_is_err(s: str) -> i64 {
-    if flint_str_compare(s, "") == 0 {
+    if str_compare(s, "") == 0 {
         1
     } else {
         0
@@ -460,37 +2276,57 @@ fn p_prec_of(k: i64) -> i64 {
                     if k == 65 {
                         50
                     } else {
-                        if k == 74 {
-                            40
+                        if k == 91 {
+                            45
                         } else {
-                            if k == 76 {
-                                40
+                            if k == 92 {
+                                45
                             } else {
-                                if k == 78 {
+                                if k == 74 {
                                     40
                                 } else {
-                                    if k == 80 {
+                                    if k == 76 {
                                         40
                                     } else {
-                                        if k == 79 {
+                                        if k == 78 {
                                             40
                                         } else {
-                                            if k == 81 {
+                                            if k == 80 {
                                                 40
                                             } else {
-                                                if k == 88 {
-                                                    30
+                                                if k == 79 {
+                                                    40
                                                 } else {
-                                                    if k == 60 {
-                                                        30
+                                                    if k == 81 {
+                                                        40
                                                     } else {
-                                                        if k == 87 {
-                                                            20
+                                                        if k == 61 {
+                                                            38
                                                         } else {
-                                                            if k == 85 {
-                                                                55
+                                                            if k == 89 {
+                                                                37
                                                             } else {
-                                                                -1
+                                                                if k == 88 {
+                                                                    30
+                                                                } else {
+                                                                    if k == 60 {
+                                                                        30
+                                                                    } else {
+                                                                        if k == 85 {
+                                                                            55
+                                                                        } else {
+                                                                            if k == 87 {
+                                                                                if str_compare(p_text(), "|>") == 0 {
+                        20
+                    } else {
+                        36
+                    }
+                                                                            } else {
+                                                                                -1
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -542,13 +2378,33 @@ fn p_op_text(k: i64) -> str {
                                             if k == 81 {
                                                 ">="
                                             } else {
-                                                if k == 88 {
-                                                    "||"
+                                                if k == 91 {
+                                                    "<<"
                                                 } else {
-                                                    if k == 60 {
-                                                        "&&"
+                                                    if k == 92 {
+                                                        ">>"
                                                     } else {
-                                                        "@"
+                                                        if k == 89 {
+                                                            "^"
+                                                        } else {
+                    if k == 88 {
+                        "||"
+                    } else {
+                        if k == 60 {
+                            "&&"
+                        } else {
+                            if k == 61 {
+                                "&"
+                            } else {
+                                if k == 87 {
+                                    "|"
+                                } else {
+                                    "@"
+                                }
+                            }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -647,7 +2503,7 @@ fn p_explicit_call(name: str) -> str {
         p_note_err()
         return ""
     }
-    "(call-t " + name + " (targs " + ts + ")" + a + ")"
+    "(call-t " + p_call_name(name) + " (targs " + ts + ")" + a + ")"
 }
 # Array literal [a, b, ...spread] (mirrors C++, trailing comma tolerated),
 # or Phase-2 f64 tensor literal `(tensor ...)`: every element a bare numeric
@@ -695,7 +2551,7 @@ fn p_array_lit() -> str {
                     rowsOk = 0
                 } else {
                     if p_starts_with(e, "(neg ") == 1 {
-                        inner = flint_str_substring(e, 5, flint_str_length(e) - 1)
+                        inner = str_substring(e, 5, str_length(e) - 1)
                         if p_starts_with(inner, "(num ") == 1 {
                             if p_num_is_float(inner) == 1 {
                                 anyF = 1
@@ -811,16 +2667,101 @@ fn p_array_lit() -> str {
         }
     }
 }
-# a[i] <op>= v: rejected like C++ (use a[i] = a[i] + v), but the rhs is
-# consumed so parsing always makes progress (no hangs).
-fn p_compound_index() -> str {
+# a[i] <op>= v (raw form, Array-gated like idx-set / C++).
+fn p_idx_compound(op: str, b: str, idx: str) -> str {
     p_next()
-    _rhs = p_expr()
-    p_note_err()
-    ""
+    rhs = p_expr()
+    if p_is_err(rhs) == 1 {
+        ""
+    } else {
+        bn = p_var_name(b)
+        if bn == "" {
+            p_note_err()
+            ""
+        } else {
+            tc = p_type_of(bn)
+            if tc == 4 || tc == 9 || tc == 10 || tc == 11 {
+                "(idx-compound " + op + " " + b + " " + idx + " " + rhs + ")"
+            } else {
+                p_note_err()
+                ""
+            }
+        }
+    }
+}
+mut PFS_HIT: i64 = 0
+# After a field postfix: `b.f = v` / `b.f <op>= v` parse into a raw
+# (field-set OP BASE FIELD VALUE) node (stage3 rejects it like C++:
+# structs are values, no field-store lowering yet). No-op (PFS_HIT=0)
+# when the next token is not an assignment.
+fn p_field_set(b: str, name: str) -> str {
+    k = p_kind()
+    mut op: str = ""
+    if k == 73 {
+        op = "="
+    } else {
+        if k == 63 {
+            op = "+"
+        } else {
+            if k == 66 {
+                op = "-"
+            } else {
+                if k == 68 {
+                    op = "*"
+                } else {
+                    if k == 70 {
+                        op = "/"
+                    } else {
+                        if k == 72 {
+                            op = "%"
+                        } else {
+                            if k == 93 {
+                                op = "&"
+                            } else {
+                                if k == 94 {
+                                    op = "|"
+                                } else {
+                                    if k == 95 {
+                                        op = "^"
+                                    } else {
+                                        if k == 96 {
+                                            op = "<<"
+                                        } else {
+                                            if k == 97 {
+                                                op = ">>"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if op == "" {
+        PFS_HIT = 0
+        b
+    } else {
+        PFS_HIT = 1
+        p_next()
+        rhs = p_expr()
+        if p_is_err(rhs) == 1 {
+            ""
+        } else {
+            "(field-set " + op + " " + b + " " + name + " " + rhs + ")"
+        }
+    }
 }
 fn p_primary() -> str {
     k = p_kind()
+    if k == 90 {
+        # ~x bitwise not: distinct node so pretty-print round-trips.
+        p_next()
+        e = p_primary()
+        return "(bnot " + e + ")"
+    }
     if k == 2 {
         mut raw: str = p_text()
         if lex_has_dot(raw) == 1 {
@@ -832,7 +2773,7 @@ fn p_primary() -> str {
         if k == 3 {
             raw = p_text()
             p_next()
-            "(str " + flint_i64_to_string(flint_str_length(raw)) + " " + raw + ")"
+            "(str " + i64_to_string(str_length(raw)) + " " + raw + ")"
         } else {
             if k == 36 {
                 # try EXPR (full expression, mirrors C++ Unwrap).
@@ -861,7 +2802,7 @@ fn p_primary() -> str {
                             } else {
                                 if k == 87 {
                                     # Lambda |params| body (only `|`, not `|>`).
-                                    if flint_str_compare(p_text(), "|") == 0 {
+                                    if str_compare(p_text(), "|") == 0 {
                                         p_lambda_str()
                                     } else {
                                         p_note_err()
@@ -955,7 +2896,7 @@ fn p_primary_ident() -> str {
                         p_next()
                         a = p_arg_list()
                         if p_accept(51) == 1 {
-                            "(call " + w + a + ")"
+                            "(call " + p_call_name(w) + a + ")"
                         } else {
                             p_note_err()
                             p_next()
@@ -999,7 +2940,7 @@ fn p_postfix(base: str) -> str {
         k = p_kind()
         if k == 1 {
             w = p_text()
-            if flint_str_compare(w, "as") == 0 {
+            if str_compare(w, "as") == 0 {
                 nk = p_next_kind()
                 if nk == 23 {
                     p_next()
@@ -1093,40 +3034,66 @@ fn p_postfix(base: str) -> str {
                                         go = 0
                                     } else {
                                         tc = p_type_of(bn)
-                                        if tc == 4 {
+                                        if tc == 4 || tc == 9 || tc == 10 || tc == 11 {
                                             b = "(idx-set " + b + " " + idx + " " + rhs + ")"
                                         } else {
-                                            if tc == 9 {
-                                                b = "(idx-set " + b + " " + idx + " " + rhs + ")"
-                                            } else {
-                                                p_note_err()
-                                                go = 0
-                                            }
+                                            p_note_err()
+                                            go = 0
                                         }
                                     }
                                 }
                             } else {
                                 if p_kind() == 63 {
-                                    p_compound_index()
+                                    b = p_idx_compound("+", b, idx)
                                     go = 0
                                 } else {
                                     if p_kind() == 66 {
-                                        p_compound_index()
+                                        b = p_idx_compound("-", b, idx)
                                         go = 0
                                     } else {
                                         if p_kind() == 68 {
-                                            p_compound_index()
+                                            b = p_idx_compound("*", b, idx)
                                             go = 0
                                         } else {
                                             if p_kind() == 70 {
-                                                p_compound_index()
+                                                b = p_idx_compound("/", b, idx)
                                                 go = 0
                                             } else {
                                                 if p_kind() == 72 {
-                                                    p_compound_index()
+                                                    b = p_idx_compound("%", b, idx)
                                                     go = 0
                                                 } else {
-                                                    b = "(index " + b + " " + idx + ")"
+                                                    if p_kind() == 93 {
+                                                        b = p_idx_compound("&", b, idx)
+                                                        go = 0
+                                                    } else {
+                                                        if p_kind() == 94 {
+                                                            b = p_idx_compound("|", b, idx)
+                                                            go = 0
+                                                        } else {
+                                                            if p_kind() == 95 {
+                                                                b = p_idx_compound("^", b, idx)
+                                                                go = 0
+                                                            } else {
+                                                                if p_kind() == 96 {
+                                                                    b = p_idx_compound("<<", b, idx)
+                                                                    go = 0
+                                                                } else {
+                                                                    if p_kind() == 97 {
+                                                                        b = p_idx_compound(">>", b, idx)
+                                                                        go = 0
+                                                                    } else {
+                                                                        if p_kind() == 77 {
+                                                                            p_next()
+                                                                            b = "(index-u " + b + " " + idx + ")"
+                                                                        } else {
+                                                                            b = "(index " + b + " " + idx + ")"
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -1152,7 +3119,13 @@ fn p_postfix(base: str) -> str {
                                 go = 0
                             }
                         } else {
-                            b = "(field " + b + " " + name + ")"
+                            nb = p_field_set(b, name)
+                            if PFS_HIT == 1 {
+                                b = nb
+                                go = 0
+                            } else {
+                                b = "(field " + b + " " + name + ")"
+                            }
                         }
                     } else {
                         p_note_err()
@@ -1186,16 +3159,16 @@ fn p_binary(minp: i64, lhs: str) -> str {
             # token contract keeps the source text). The pretty printer must
             # preserve the spelling the source used or a round-trip re-lex
             # sees a different token value and the fixpoint breaks.
-            if opk == 88 && flint_str_compare(p_text(), "or") == 0 {
+            if opk == 88 && str_compare(p_text(), "or") == 0 {
                 op = "or"
             }
-            if opk == 60 && flint_str_compare(p_text(), "and") == 0 {
+            if opk == 60 && str_compare(p_text(), "and") == 0 {
                 op = "and"
             }
             mut pipedir: i64 = 0
             if opk == 87 {
                 # `|` vs `|>`: kept distinct for the fixpoint printer.
-                if flint_str_compare(p_text(), "|>") == 0 {
+                if str_compare(p_text(), "|>") == 0 {
                     pipedir = 1
                 }
             }
@@ -1209,8 +3182,8 @@ fn p_binary(minp: i64, lhs: str) -> str {
                 if p < np {
                     rhs = p_binary(p + 1, rhs)
                 }
-                if opk == 87 {
-                    left = "(pipe " + flint_i64_to_string(pipedir) + " " + left + " " + rhs + ")"
+                if opk == 87 && pipedir == 1 {
+                    left = "(pipe " + i64_to_string(pipedir) + " " + left + " " + rhs + ")"
                 } else {
                     left = "(bin " + op + " " + left + " " + rhs + ")"
                 }
@@ -1250,7 +3223,7 @@ fn p_map_lit() -> str {
                     if p_is_err(v) == 1 {
                         return ""
                     }
-                    pairs = pairs + " (str " + flint_i64_to_string(flint_str_length(key)) + " " + key + ") " + v
+                    pairs = pairs + " (str " + i64_to_string(str_length(key)) + " " + key + ") " + v
                     if p_kind() == 53 {
                         go = go
                     } else {
@@ -1467,7 +3440,31 @@ fn p_match_str() -> str {
                             p_note_err()
                             return ""
                         }
+                        p_scope_new()
+                        if bind != "-" {
+                            # Space-joined payload names: declare each.
+                            mut brest: str = str_substring(bind, 0, str_length(bind))
+                            mut bdleft: i64 = 1
+                            while bdleft == 1 {
+                                sp = str_index_of(brest, " ")
+                                mut bn2: str = ""
+                                if sp == -1 {
+                                    bn2 = str_substring(brest, 0, str_length(brest))
+                                    bdleft = 0
+                                } else {
+                                    bn2 = str_substring(brest, 0, sp)
+                                    brest = str_substring(brest, sp + 1, str_length(brest))
+                                }
+                                if bn2 != "" {
+                                    p_scope_declare(bn2, p_scope_cur())
+                                    PTYPE.set(bn2, 0)
+                                }
+                                str_free(bn2)
+                            }
+                            str_free(brest)
+                        }
                         body = p_arm_body()
+                        p_scope_pop()
                         if p_is_err(body) == 1 {
                             return ""
                         }
@@ -1528,7 +3525,7 @@ fn p_lambda_str() -> str {
             go = 0
         }
     }
-    if flint_str_compare(p_text(), "|") == 0 {
+    if str_compare(p_text(), "|") == 0 {
         p_next()
         body = p_expr()
         if p_is_err(body) == 1 {
@@ -1544,10 +3541,10 @@ fn p_lambda_str() -> str {
 # ---- statements, blocks, functions, top level ----
 # Block into a fresh string (for if/while/for/fn bodies, match arms).
 fn p_block_str() -> str {
-    b = flint_sb_new()
+    b = sb_new()
     r = p_block(b)
-    s = flint_sb_build(b)
-    flint_sb_free(b)
+    s = sb_build(b)
+    sb_free(b)
     if r == 1 {
         s
     } else {
@@ -1556,10 +3553,10 @@ fn p_block_str() -> str {
 }
 # Single statement into a fresh string (match arm bodies).
 fn p_stmt_str() -> str {
-    b = flint_sb_new()
+    b = sb_new()
     r = p_stmt(b, 0)
-    s = flint_sb_build(b)
-    flint_sb_free(b)
+    s = sb_build(b)
+    sb_free(b)
     if r == 1 {
         s
     } else {
@@ -1571,6 +3568,7 @@ fn p_block(out) -> i64 {
         p_note_err()
         return 0
     }
+    p_scope_new()
     p_emit(out, "(block ")
     mut go: i64 = 1
     while go == 1 {
@@ -1593,12 +3591,13 @@ fn p_block(out) -> i64 {
         }
     }
     p_emit(out, ")")
-    if p_accept(53) == 1 {
-        1
-    } else {
+    mut r: i64 = 1
+    if p_accept(53) == 0 {
         p_note_err()
-        1
+        r = 1
     }
+    p_scope_pop()
+    r
 }
 fn p_while_stmt(out) -> i64 {
     p_next()
@@ -1642,10 +3641,14 @@ fn p_for_stmt(out, tag: str) -> i64 {
         if p_kind() == 34 {
             p_next()
             r = p_for_range()
-            t = p_block_str()
             if p_is_err(r) == 1 {
                 0
             } else {
+                p_scope_new()
+                p_scope_declare(v, p_scope_cur())
+                PTYPE.set(v, 0)
+                t = p_block_str()
+                p_scope_pop()
                 if p_is_err(t) == 1 {
                     0
                 } else {
@@ -1702,6 +3705,10 @@ fn p_letdecl(out, top: i64) -> i64 {
     if p_kind() == 1 {
         name = p_text()
         p_next()
+        if p_declared(name) == 1 {
+            print("variable '" + name + "' already declared")
+            p_note_err()
+        }
         mut ty: str = "-"
         if p_accept(58) == 1 {
             ty = p_type_token()
@@ -1721,7 +3728,7 @@ fn p_letdecl(out, top: i64) -> i64 {
             return 0
         }
         p_declare(name, top)
-        if flint_str_compare(ty, "-") == 0 {
+        if str_compare(ty, "-") == 0 {
             PTYPE.set(name, p_expr_code(init))
         } else {
             PTYPE.set(name, p_ann_code(ty))
@@ -1745,6 +3752,10 @@ fn p_destruct(out, top: i64, dkind: str, kind: str) -> i64 {
                 first = 0
             } else {
                 names = names + " " + p_text()
+            }
+            if p_declared(p_text()) == 1 {
+                print("variable '" + p_text() + "' already declared")
+                p_note_err()
             }
             p_declare(p_text(), top)
             p_next()
@@ -1793,6 +3804,21 @@ fn p_ident_stmt(out, top: i64) -> i64 {
     name = p_text()
     p_next()
     k = p_kind()
+    if k == 93 {
+        return p_compound_stmt(out, name, "&")
+    }
+    if k == 94 {
+        return p_compound_stmt(out, name, "|")
+    }
+    if k == 95 {
+        return p_compound_stmt(out, name, "^")
+    }
+    if k == 96 {
+        return p_compound_stmt(out, name, "<<")
+    }
+    if k == 97 {
+        return p_compound_stmt(out, name, ">>")
+    }
     if k == 73 {
         p_next()
         init = p_expr()
@@ -1865,7 +3891,7 @@ fn p_ident_stmt(out, top: i64) -> i64 {
                                     # Plain expression starting with this
                                     # ident: rewind one and parse as expr
                                     # (calling p_stmt again would recurse).
-                                    flint_vec_set(PC, 0, p_pos() - 1)
+                                    vec_set(PC, 0, p_pos() - 1)
                                     e = p_expr()
                                     if p_is_err(e) == 1 {
                                         0
@@ -1909,7 +3935,7 @@ fn p_python_str() -> str {
     mut go: i64 = 1
     while go == 1 {
         if p_kind() == 3 {
-            out = out + " (str " + flint_i64_to_string(flint_str_length(p_text())) + " " + p_text() + ")"
+            out = out + " (str " + i64_to_string(str_length(p_text())) + " " + p_text() + ")"
             p_next()
         } else {
             go = 0
@@ -2035,7 +4061,7 @@ fn p_params() -> str {
             if p_accept(73) == 1 {
                 df = p_expr()
             }
-            PDECL.set(pn, PSCOPE)
+            p_scope_declare(pn, PSCOPE)
             PTYPE.set(pn, p_ann_code(pt))
             out = out + " (" + pn + " " + pt + " " + df + ")"
             if p_accept(57) == 0 {
@@ -2079,6 +4105,7 @@ fn p_fn_kw() -> str {
     p_next()
     if p_kind() == 1 {
         name = p_text()
+        PFNNAMES.set(name, 1)
         p_next()
         tp = p_type_params()
         if p_is_err(tp) == 1 {
@@ -2089,26 +4116,30 @@ fn p_fn_kw() -> str {
             return ""
         }
         PSCOPE = PSCOPE + 1
-        _saved = PSCOPE
+        p_scope_push(PSCOPE)
         params = p_params()
         if p_accept(51) == 0 {
             p_note_err()
+            p_scope_pop()
             return ""
         }
         mut ret: str = "-"
         if p_accept(64) == 1 {
             ret = p_type_token()
         }
+        mut result: str = ""
         if p_kind() == 52 {
             body = p_block_str()
             if p_is_err(body) == 1 {
-                ""
+                result = ""
             } else {
-                "(fn " + name + " " + tp + " (" + params + ") " + ret + " " + body + ")"
+                result = "(fn " + name + " " + tp + " (" + params + ") " + ret + " " + body + ")"
             }
         } else {
-            "(fn-decl " + name + " " + tp + " (" + params + ") " + ret + ")"
+            result = "(fn-decl " + name + " " + tp + " (" + params + ") " + ret + ")"
         }
+        p_scope_pop()
+        result
     } else {
         p_note_err()
         ""
@@ -2116,12 +4147,14 @@ fn p_fn_kw() -> str {
 }
 # Keywordless name(params) {...} / name(params) -> T {...} (caller saw `(`).
 fn p_fn_nokey(name: str) -> str {
+    PFNNAMES.set(name, 1)
     p_next()
     PSCOPE = PSCOPE + 1
-    _saved = PSCOPE
+    p_scope_push(PSCOPE)
     params = p_params()
     if p_accept(51) == 0 {
         p_note_err()
+        p_scope_pop()
         return ""
     }
     mut ret: str = "-"
@@ -2129,16 +4162,20 @@ fn p_fn_nokey(name: str) -> str {
         ret = p_type_token()
     }
     body = p_block_str()
+    mut result: str = ""
     if p_is_err(body) == 1 {
-        ""
+        result = ""
     } else {
-        "(fn " + name + " (tparams) (" + params + ") " + ret + " " + body + ")"
+        result = "(fn " + name + " (tparams) (" + params + ") " + ret + " " + body + ")"
     }
+    p_scope_pop()
+    result
 }
 # Bare name p1 p2 ... [-> T] { body } (caller saw IDENT IDENT).
 fn p_fn_bare(name: str) -> str {
+    PFNNAMES.set(name, 1)
     PSCOPE = PSCOPE + 1
-    _saved = PSCOPE
+    p_scope_push(PSCOPE)
     mut params: str = ""
     mut go: i64 = 1
     while go == 1 {
@@ -2150,7 +4187,7 @@ fn p_fn_bare(name: str) -> str {
                 pt = p_type_token()
             }
             params = params + " (" + pn + " " + pt + " -)"
-            PDECL.set(pn, PSCOPE)
+            p_scope_declare(pn, PSCOPE)
         } else {
             go = 0
         }
@@ -2160,21 +4197,24 @@ fn p_fn_bare(name: str) -> str {
         ret = p_type_token()
     }
     body = p_block_str()
+    mut result: str = ""
     if p_is_err(body) == 1 {
-        ""
+        result = ""
     } else {
-        "(fn " + name + " (tparams) (" + params + ") " + ret + " " + body + ")"
+        result = "(fn " + name + " (tparams) (" + params + ") " + ret + " " + body + ")"
     }
+    p_scope_pop()
+    result
 }
 # Paren-depth scan from the `(` at cursor: is the token after the matching
 # `)` a `{` or `->`? (Ports the C++ keywordless-fn lookahead, incl. depth.)
 fn p_scan_paren_def() -> i64 {
     mut depth: i64 = 1
     mut i: i64 = p_pos() + 1
-    n = flint_vec_len(TK)
+    n = vec_len(TK)
     mut found: i64 = 0
     while i < n {
-        t = flint_vec_get(TK, i)
+        t = vec_get(TK, i)
         if t == 50 {
             depth = depth + 1
         } else {
@@ -2182,7 +4222,7 @@ fn p_scan_paren_def() -> i64 {
                 depth = depth - 1
                 if depth == 0 {
                     if i + 1 < n {
-                        nt = flint_vec_get(TK, i + 1)
+                        nt = vec_get(TK, i + 1)
                         if nt == 52 {
                             found = 1
                         } else {
@@ -2202,7 +4242,7 @@ fn p_scan_paren_def() -> i64 {
 # Flat 30-token scan for `{`/`->` (ports the C++ bare-fn lookahead exactly,
 # incl. crossing line boundaries — there are no NEWLINE tokens).
 fn p_scan_flat_def() -> i64 {
-    n = flint_vec_len(TK)
+    n = vec_len(TK)
     mut i: i64 = p_pos() + 1
     stop = i + 30
     mut found: i64 = 0
@@ -2214,7 +4254,7 @@ fn p_scan_flat_def() -> i64 {
             if i >= stop {
                 go = 0
             } else {
-                t = flint_vec_get(TK, i)
+                t = vec_get(TK, i)
                 if t == 52 {
                     found = 1
                     go = 0
@@ -2366,7 +4406,7 @@ fn p_extern_block() -> str {
     if p_kind() == 3 {
         link = p_text()
         p_next()
-        if flint_str_compare(link, "C") != 0 {
+        if str_compare(link, "C") != 0 {
             p_note_err()
             return ""
         }
@@ -2595,7 +4635,7 @@ fn p_top_ident(out) -> i64 {
             e = p_trait_decl()
             p_emit_top(out, e)
         } else {
-            flint_vec_set(PC, 0, p_pos() - 1)
+            vec_set(PC, 0, p_pos() - 1)
             e2 = p_expr()
             if p_is_err(e2) == 1 {
                 0
@@ -2612,7 +4652,7 @@ fn p_top_ident(out) -> i64 {
                 p_emit_top(out, e)
             } else {
                 # Rewind to the ident; parse as an expression statement.
-                flint_vec_set(PC, 0, p_pos() - 1)
+                vec_set(PC, 0, p_pos() - 1)
                 e = p_expr()
                 if p_is_err(e) == 1 {
                     0
@@ -2630,12 +4670,12 @@ fn p_top_ident(out) -> i64 {
                 } else {
                     # Not a def: rewind and parse as statements (C++ parses
                     # on and reports; progress is guaranteed).
-                    flint_vec_set(PC, 0, p_pos() - 1)
+                    vec_set(PC, 0, p_pos() - 1)
                     p_stmt(out, 1)
                 }
             } else {
                 # All other IDENT-led forms (decls, assigns, calls, vars).
-                flint_vec_set(PC, 0, p_pos() - 1)
+                vec_set(PC, 0, p_pos() - 1)
                 p_stmt(out, 1)
             }
         }
@@ -2718,15 +4758,15 @@ fn p_trait_decl() -> str {
 # ---- pretty-printer base (S-expr cursor + atoms + dispatch) ----
 # A length-aware S-expr reader (strings hold raw bytes incl. parens, so the
 # lexer alone cannot re-split them). Cursor: 1-elem vec.
-PP = flint_vec_new()
+PP = vec_new()
 # Top precedence of the last returned node (bin/pipe op prec, else 100,
 # try/unwrap/lambda 0) so parents parenthesize correctly.
 mut PPPREC: i64 = 100
 fn pp_pos() -> i64 {
-    flint_vec_get(PP, 0)
+    vec_get(PP, 0)
 }
 fn pp_at_end(src: str) -> i64 {
-    if pp_pos() < flint_str_length(src) {
+    if pp_pos() < str_length(src) {
         0
     } else {
         1
@@ -2736,12 +4776,12 @@ fn pp_peek(src: str) -> i64 {
     if pp_at_end(src) == 1 {
         -1
     } else {
-        flint_str_char_at(src, pp_pos())
+        str_char_at(src, pp_pos())
     }
 }
 fn pp_adv(src: str) -> i64 {
     c = pp_peek(src)
-    flint_vec_set(PP, 0, pp_pos() + 1)
+    vec_set(PP, 0, pp_pos() + 1)
     c
 }
 fn pp_skip(src: str) -> i64 {
@@ -2768,11 +4808,107 @@ fn pp_skip(src: str) -> i64 {
     }
     0
 }
+# Decode one emitter-facing function-type atom (`F@N@T0;T1;...;R`) back to
+# surface syntax for the fixpoint printer. A nested fn type is recursive, so
+# the cursor is a module global (Flint has no out-parameters).
+mut PPTYPEPOS: i64 = 0
+fn pp_type_decode(ty: str) -> str {
+    ln = str_length(ty)
+    if PPTYPEPOS >= ln {
+        ""
+    } else {
+        if str_char_at(ty, PPTYPEPOS) == 70 {
+            PPTYPEPOS = PPTYPEPOS + 1
+            if PPTYPEPOS < ln {
+                if str_char_at(ty, PPTYPEPOS) == 64 {
+                    PPTYPEPOS = PPTYPEPOS + 1
+                    mut n: i64 = 0
+                    mut dg: i64 = 1
+                    while dg == 1 {
+                        if PPTYPEPOS < ln {
+                            d = str_char_at(ty, PPTYPEPOS)
+                            if d >= 48 {
+                                if d <= 57 {
+                                    n = n * 10 +(d - 48)
+                                    PPTYPEPOS = PPTYPEPOS + 1
+                                } else {
+                                    dg = 0
+                                }
+                            } else {
+                                dg = 0
+                            }
+                        } else {
+                            dg = 0
+                        }
+                    }
+                    if PPTYPEPOS < ln {
+                        if str_char_at(ty, PPTYPEPOS) == 64 {
+                            PPTYPEPOS = PPTYPEPOS + 1
+                            sb = sb_new()
+                            mut i: i64 = 0
+                            while i < n {
+                                if i > 0 {
+                                    sb_append(sb, ", ")
+                                }
+                                sb_append(sb, pp_type_decode(ty))
+                                if PPTYPEPOS < ln {
+                                    if str_char_at(ty, PPTYPEPOS) == 59 {
+                                        PPTYPEPOS = PPTYPEPOS + 1
+                                    }
+                                }
+                                i = i + 1
+                            }
+                            ps = sb_build(sb)
+                            sb_free(sb)
+                            rt = pp_type_decode(ty)
+                            "fn(" + ps + ") -> " + rt
+                        } else {
+                            ""
+                        }
+                    } else {
+                        ""
+                    }
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+        } else {
+            s0 = PPTYPEPOS
+            mut go: i64 = 1
+            while go == 1 {
+                if PPTYPEPOS >= ln {
+                    go = 0
+                } else {
+                    if str_char_at(ty, PPTYPEPOS) == 59 {
+                        go = 0
+                    } else {
+                        PPTYPEPOS = PPTYPEPOS + 1
+                    }
+                }
+            }
+            str_substring(ty, s0, PPTYPEPOS)
+        }
+    }
+}
+fn pp_type_atom(w: str) -> str {
+    if str_length(w) >= 2 {
+        if str_substring(w, 0, 2) == "F@" {
+            PPTYPEPOS = 0
+            pp_type_decode(w)
+        } else {
+            w
+        }
+    } else {
+        w
+    }
+}
 # Read one raw word (to whitespace/paren). Skips leading whitespace so
 # consecutive words need no manual skipping.
 fn pp_word(src: str) -> str {
     pp_skip(src)
-    sb = flint_sb_new()
+    sb = sb_new()
     mut go: i64 = 1
     while go == 1 {
         c = pp_peek(src)
@@ -2791,7 +4927,7 @@ fn pp_word(src: str) -> str {
                         if c == 41 {
                             go = 0
                         } else {
-                            flint_sb_append_char(sb, c)
+                            sb_append_char(sb, c)
                             pp_adv(src)
                         }
                     }
@@ -2799,19 +4935,19 @@ fn pp_word(src: str) -> str {
             }
         }
     }
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
-    r
+    r = sb_build(sb)
+    sb_free(sb)
+    pp_type_atom(r)
 }
 # Read a decimal integer (digits only).
 fn pp_number(src: str) -> str {
-    sb = flint_sb_new()
+    sb = sb_new()
     mut go: i64 = 1
     while go == 1 {
         c = pp_peek(src)
         if c >= 48 {
             if c <= 57 {
-                flint_sb_append_char(sb, c)
+                sb_append_char(sb, c)
                 pp_adv(src)
             } else {
                 go = 0
@@ -2820,8 +4956,8 @@ fn pp_number(src: str) -> str {
             go = 0
         }
     }
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 # Quote a raw string inner for Flint source. The inner is ALREADY valid
@@ -2834,6 +4970,1620 @@ fn pp_quote(raw: str) -> str {
 # `NAME::<T*, ...>(ARGS)`. `::` is two ':' tokens, so the token stream is
 # unchanged across the round trip; the explicit list re-parses to the same
 # node, which is what the fixpoint gate compares.
+# Printer inverse of p_alias: known long builtin names print in their
+# short Flint-facing spelling (keeps the fixpoint token streams equal
+# for sources written with short names).
+fn pp_unalias(name: str) -> str {
+    if name == "flint_byte_is_digit" {
+        return "byte_is_digit"
+    }
+    if name == "flint_byte_is_alpha" {
+        return "byte_is_alpha"
+    }
+    if name == "flint_byte_is_alnum" {
+        return "byte_is_alnum"
+    }
+    if name == "flint_byte_is_space" {
+        return "byte_is_space"
+    }
+    if name == "flint_byte_is_upper" {
+        return "byte_is_upper"
+    }
+    if name == "flint_byte_is_lower" {
+        return "byte_is_lower"
+    }
+    if name == "flint_byte_is_hex" {
+        return "byte_is_hex"
+    }
+    if name == "flint_abs_f64" {
+        return "abs_f64"
+    }
+    if name == "flint_abs_i64" {
+        return "abs_i64"
+    }
+    if name == "flint_accum_count" {
+        return "accum_count"
+    }
+    if name == "flint_accum_free" {
+        return "accum_free"
+    }
+    if name == "flint_accum_max" {
+        return "accum_max"
+    }
+    if name == "flint_accum_mean" {
+        return "accum_mean"
+    }
+    if name == "flint_accum_min" {
+        return "accum_min"
+    }
+    if name == "flint_accum_new" {
+        return "accum_new"
+    }
+    if name == "flint_accum_push" {
+        return "accum_push"
+    }
+    if name == "flint_accum_stdev" {
+        return "accum_stdev"
+    }
+    if name == "flint_accum_variance" {
+        return "accum_variance"
+    }
+    if name == "flint_acos" {
+        return "acos"
+    }
+    if name == "flint_aegis_alloc" {
+        return "aegis_alloc"
+    }
+    if name == "flint_aegis_borrow" {
+        return "aegis_borrow"
+    }
+    if name == "flint_aegis_check" {
+        return "aegis_check"
+    }
+    if name == "flint_aegis_free" {
+        return "aegis_free"
+    }
+    if name == "flint_aegis_len" {
+        return "aegis_len"
+    }
+    if name == "flint_aegis_move" {
+        return "aegis_move"
+    }
+    if name == "flint_aegis_read_i64" {
+        return "aegis_read_i64"
+    }
+    if name == "flint_aegis_read_i64_unchecked" {
+        return "aegis_read_i64_unchecked"
+    }
+    if name == "flint_aegis_read_u8" {
+        return "aegis_read_u8"
+    }
+    if name == "flint_aegis_read_u8_unchecked" {
+        return "aegis_read_u8_unchecked"
+    }
+    if name == "flint_aegis_unborrow" {
+        return "aegis_unborrow"
+    }
+    if name == "flint_aegis_write_i64" {
+        return "aegis_write_i64"
+    }
+    if name == "flint_aegis_write_i64_unchecked" {
+        return "aegis_write_i64_unchecked"
+    }
+    if name == "flint_aegis_write_u8" {
+        return "aegis_write_u8"
+    }
+    if name == "flint_aegis_write_u8_unchecked" {
+        return "aegis_write_u8_unchecked"
+    }
+    if name == "flint_aes256_ctr_crypt_hex" {
+        return "aes256_ctr_crypt_hex"
+    }
+    if name == "flint_aes256_gcm_decrypt_hex" {
+        return "aes256_gcm_decrypt_hex"
+    }
+    if name == "flint_aes256_gcm_encrypt_hex" {
+        return "aes256_gcm_encrypt_hex"
+    }
+    if name == "flint_append_file" {
+        return "append_file"
+    }
+    if name == "flint_arg_count" {
+        return "arg_count"
+    }
+    if name == "flint_argon2_default_memory_kib" {
+        return "argon2_default_memory_kib"
+    }
+    if name == "flint_argon2_error" {
+        return "argon2_error"
+    }
+    if name == "flint_argon2_hash" {
+        return "argon2_hash"
+    }
+    if name == "flint_argon2_hash_params" {
+        return "argon2_hash_params"
+    }
+    if name == "flint_argon2_last" {
+        return "argon2_last"
+    }
+    if name == "flint_argon2_verify" {
+        return "argon2_verify"
+    }
+    if name == "flint_array_alloc" {
+        return "array_alloc"
+    }
+    if name == "flint_array_concat" {
+        return "array_concat"
+    }
+    if name == "flint_array_data" {
+        return "array_data"
+    }
+    if name == "flint_array_data_ptr" {
+        return "array_data_ptr"
+    }
+    if name == "flint_array_free" {
+        return "array_free"
+    }
+    if name == "flint_array_get" {
+        return "array_get"
+    }
+    if name == "flint_array_get_ptr" {
+        return "array_get_ptr"
+    }
+    if name == "flint_array_len" {
+        return "array_len"
+    }
+    if name == "flint_array_len_ptr" {
+        return "array_len_ptr"
+    }
+    if name == "flint_array_read_f64" {
+        return "array_read_f64"
+    }
+    if name == "flint_array_read_i64" {
+        return "array_read_i64"
+    }
+    if name == "flint_array_read_ptr" {
+        return "array_read_ptr"
+    }
+    if name == "flint_array_set" {
+        return "array_set"
+    }
+    if name == "flint_array_set_ptr" {
+        return "array_set_ptr"
+    }
+    if name == "flint_array_slice" {
+        return "array_slice"
+    }
+    if name == "flint_array_write_i64" {
+        return "array_write_i64"
+    }
+    if name == "flint_asin" {
+        return "asin"
+    }
+    if name == "flint_assert" {
+        return "assert"
+    }
+    if name == "flint_assert_eq_f64" {
+        return "assert_eq_f64"
+    }
+    if name == "flint_assert_eq_i64" {
+        return "assert_eq_i64"
+    }
+    if name == "flint_assert_eq_str" {
+        return "assert_eq_str"
+    }
+    if name == "flint_atan" {
+        return "atan"
+    }
+    if name == "flint_atan2" {
+        return "atan2"
+    }
+    if name == "flint_atomic_add" {
+        return "atomic_add"
+    }
+    if name == "flint_atomic_cas" {
+        return "atomic_cas"
+    }
+    if name == "flint_atomic_free" {
+        return "atomic_free"
+    }
+    if name == "flint_atomic_get" {
+        return "atomic_get"
+    }
+    if name == "flint_atomic_new" {
+        return "atomic_new"
+    }
+    if name == "flint_atomic_set" {
+        return "atomic_set"
+    }
+    if name == "flint_atomic_sub" {
+        return "atomic_sub"
+    }
+    if name == "flint_base32_encode" {
+        return "base32_encode"
+    }
+    if name == "flint_base58_encode" {
+        return "base58_encode"
+    }
+    if name == "flint_base64_decode" {
+        return "base64_decode"
+    }
+    if name == "flint_base64_encode" {
+        return "base64_encode"
+    }
+    if name == "flint_blas_available" {
+        return "blas_available"
+    }
+    if name == "flint_blas_backend" {
+        return "blas_backend"
+    }
+    if name == "flint_blas_calls" {
+        return "blas_calls"
+    }
+    if name == "flint_bounds_check" {
+        return "bounds_check"
+    }
+    if name == "flint_brotli_decompress" {
+        return "brotli_decompress"
+    }
+    if name == "flint_brotli_error" {
+        return "brotli_error"
+    }
+    if name == "flint_brotli_last" {
+        return "brotli_last"
+    }
+    if name == "flint_brotli_len" {
+        return "brotli_len"
+    }
+    if name == "flint_bsearch_desc_i64" {
+        return "bsearch_desc_i64"
+    }
+    if name == "flint_bsearch_i64" {
+        return "bsearch_i64"
+    }
+    if name == "flint_bytes_alloc" {
+        return "bytes_alloc"
+    }
+    if name == "flint_bytes_data" {
+        return "bytes_data"
+    }
+    if name == "flint_bytes_free" {
+        return "bytes_free"
+    }
+    if name == "flint_bytes_get" {
+        return "bytes_get"
+    }
+    if name == "flint_bytes_len" {
+        return "bytes_len"
+    }
+    if name == "flint_bytes_set" {
+        return "bytes_set"
+    }
+    if name == "flint_cbrt" {
+        return "cbrt"
+    }
+    if name == "flint_ceil" {
+        return "ceil"
+    }
+    if name == "flint_chan_close" {
+        return "chan_close"
+    }
+    if name == "flint_chan_free" {
+        return "chan_free"
+    }
+    if name == "flint_chan_len" {
+        return "chan_len"
+    }
+    if name == "flint_chan_new" {
+        return "chan_new"
+    }
+    if name == "flint_chan_recv" {
+        return "chan_recv"
+    }
+    if name == "flint_chan_send" {
+        return "chan_send"
+    }
+    if name == "flint_chdir" {
+        return "chdir"
+    }
+    if name == "flint_cli_error" {
+        return "cli_error"
+    }
+    if name == "flint_cli_flag" {
+        return "cli_flag"
+    }
+    if name == "flint_cli_free" {
+        return "cli_free"
+    }
+    if name == "flint_cli_get_i64" {
+        return "cli_get_i64"
+    }
+    if name == "flint_cli_get_str" {
+        return "cli_get_str"
+    }
+    if name == "flint_cli_has" {
+        return "cli_has"
+    }
+    if name == "flint_cli_new" {
+        return "cli_new"
+    }
+    if name == "flint_cli_ok" {
+        return "cli_ok"
+    }
+    if name == "flint_cli_opt" {
+        return "cli_opt"
+    }
+    if name == "flint_cli_parse" {
+        return "cli_parse"
+    }
+    if name == "flint_cli_positional" {
+        return "cli_positional"
+    }
+    if name == "flint_cli_short_for" {
+        return "cli_short_for"
+    }
+    if name == "flint_cli_usage" {
+        return "cli_usage"
+    }
+    if name == "flint_comb" {
+        return "comb"
+    }
+    if name == "flint_command" {
+        return "command"
+    }
+    if name == "flint_command_output" {
+        return "command_output"
+    }
+    if name == "flint_cond_broadcast" {
+        return "cond_broadcast"
+    }
+    if name == "flint_cond_free" {
+        return "cond_free"
+    }
+    if name == "flint_cond_new" {
+        return "cond_new"
+    }
+    if name == "flint_cond_signal" {
+        return "cond_signal"
+    }
+    if name == "flint_cond_wait" {
+        return "cond_wait"
+    }
+    if name == "flint_copysign" {
+        return "copysign"
+    }
+    if name == "flint_cos" {
+        return "cos"
+    }
+    if name == "flint_cosh" {
+        return "cosh"
+    }
+    if name == "flint_crc32" {
+        return "crc32"
+    }
+    if name == "flint_crc32_str" {
+        return "crc32_str"
+    }
+    if name == "flint_crc32c" {
+        return "crc32c"
+    }
+    if name == "flint_crc32c_hex" {
+        return "crc32c_hex"
+    }
+    if name == "flint_crypto_error" {
+        return "crypto_error"
+    }
+    if name == "flint_crypto_last" {
+        return "crypto_last"
+    }
+    if name == "flint_crypto_out_bytes" {
+        return "crypto_out_bytes"
+    }
+    if name == "flint_csv_cols" {
+        return "csv_cols"
+    }
+    if name == "flint_csv_error" {
+        return "csv_error"
+    }
+    if name == "flint_csv_free" {
+        return "csv_free"
+    }
+    if name == "flint_csv_get" {
+        return "csv_get"
+    }
+    if name == "flint_csv_parse" {
+        return "csv_parse"
+    }
+    if name == "flint_csv_parse_line" {
+        return "csv_parse_line"
+    }
+    if name == "flint_csv_rows" {
+        return "csv_rows"
+    }
+    if name == "flint_cwd" {
+        return "cwd"
+    }
+    if name == "flint_datetime_make" {
+        return "datetime_make"
+    }
+    if name == "flint_days_from_civil" {
+        return "days_from_civil"
+    }
+    if name == "flint_days_in_month" {
+        return "days_in_month"
+    }
+    if name == "flint_degrees" {
+        return "degrees"
+    }
+    if name == "flint_deque_back" {
+        return "deque_back"
+    }
+    if name == "flint_deque_clear" {
+        return "deque_clear"
+    }
+    if name == "flint_deque_empty" {
+        return "deque_empty"
+    }
+    if name == "flint_deque_free" {
+        return "deque_free"
+    }
+    if name == "flint_deque_front" {
+        return "deque_front"
+    }
+    if name == "flint_deque_len" {
+        return "deque_len"
+    }
+    if name == "flint_deque_new" {
+        return "deque_new"
+    }
+    if name == "flint_deque_pop_back" {
+        return "deque_pop_back"
+    }
+    if name == "flint_deque_pop_front" {
+        return "deque_pop_front"
+    }
+    if name == "flint_deque_push_back" {
+        return "deque_push_back"
+    }
+    if name == "flint_deque_push_front" {
+        return "deque_push_front"
+    }
+    if name == "flint_deque_values" {
+        return "deque_values"
+    }
+    if name == "flint_dns_resolve" {
+        return "dns_resolve"
+    }
+    if name == "flint_dt_day" {
+        return "dt_day"
+    }
+    if name == "flint_dt_free" {
+        return "dt_free"
+    }
+    if name == "flint_dt_hour" {
+        return "dt_hour"
+    }
+    if name == "flint_dt_minute" {
+        return "dt_minute"
+    }
+    if name == "flint_dt_month" {
+        return "dt_month"
+    }
+    if name == "flint_dt_second" {
+        return "dt_second"
+    }
+    if name == "flint_dt_weekday" {
+        return "dt_weekday"
+    }
+    if name == "flint_dt_year" {
+        return "dt_year"
+    }
+    if name == "flint_dt_yearday" {
+        return "dt_yearday"
+    }
+    if name == "flint_e" {
+        return "e"
+    }
+    if name == "flint_enc_error" {
+        return "enc_error"
+    }
+    if name == "flint_enc_last" {
+        return "enc_last"
+    }
+    if name == "flint_erf" {
+        return "erf"
+    }
+    if name == "flint_erfc" {
+        return "erfc"
+    }
+    if name == "flint_err_occurred" {
+        return "err_occurred"
+    }
+    if name == "flint_exists" {
+        return "exists"
+    }
+    if name == "flint_exit" {
+        return "exit"
+    }
+    if name == "flint_exp" {
+        return "exp"
+    }
+    if name == "flint_expect" {
+        return "expect"
+    }
+    if name == "flint_expm1" {
+        return "expm1"
+    }
+    if name == "flint_f64_to_i64" {
+        return "f64_to_i64"
+    }
+    if name == "flint_f64_to_string" {
+        return "f64_to_string"
+    }
+    if name == "flint_factorial" {
+        return "factorial"
+    }
+    if name == "flint_fib" {
+        return "fib"
+    }
+    if name == "flint_file_copy" {
+        return "file_copy"
+    }
+    if name == "flint_file_move" {
+        return "file_move"
+    }
+    if name == "flint_file_read" {
+        return "file_read"
+    }
+    if name == "flint_file_size" {
+        return "file_size"
+    }
+    if name == "flint_file_write" {
+        return "file_write"
+    }
+    if name == "flint_floor" {
+        return "floor"
+    }
+    if name == "flint_fmod" {
+        return "fmod"
+    }
+    if name == "flint_format1" {
+        return "format1"
+    }
+    if name == "flint_format2" {
+        return "format2"
+    }
+    if name == "flint_format3" {
+        return "format3"
+    }
+    if name == "flint_format4" {
+        return "format4"
+    }
+    if name == "flint_formatd1" {
+        return "formatd1"
+    }
+    if name == "flint_formatd2" {
+        return "formatd2"
+    }
+    if name == "flint_formatd3" {
+        return "formatd3"
+    }
+    if name == "flint_formatd4" {
+        return "formatd4"
+    }
+    if name == "flint_formats1" {
+        return "formats1"
+    }
+    if name == "flint_formats2" {
+        return "formats2"
+    }
+    if name == "flint_formats3" {
+        return "formats3"
+    }
+    if name == "flint_free" {
+        return "free"
+    }
+    if name == "flint_frexp" {
+        return "frexp"
+    }
+    if name == "flint_gamma" {
+        return "gamma"
+    }
+    if name == "flint_gcd_i64" {
+        return "gcd_i64"
+    }
+    if name == "flint_get_arg" {
+        return "get_arg"
+    }
+    if name == "flint_get_argv" {
+        return "get_argv"
+    }
+    if name == "flint_getenv" {
+        return "getenv"
+    }
+    if name == "flint_gmtime" {
+        return "gmtime"
+    }
+    if name == "flint_heap_clear" {
+        return "heap_clear"
+    }
+    if name == "flint_heap_empty" {
+        return "heap_empty"
+    }
+    if name == "flint_heap_free" {
+        return "heap_free"
+    }
+    if name == "flint_heap_len" {
+        return "heap_len"
+    }
+    if name == "flint_heap_new" {
+        return "heap_new"
+    }
+    if name == "flint_heap_peek" {
+        return "heap_peek"
+    }
+    if name == "flint_heap_pop" {
+        return "heap_pop"
+    }
+    if name == "flint_heap_push" {
+        return "heap_push"
+    }
+    if name == "flint_heap_sorted" {
+        return "heap_sorted"
+    }
+    if name == "flint_hex_decode" {
+        return "hex_decode"
+    }
+    if name == "flint_hex_encode" {
+        return "hex_encode"
+    }
+    if name == "flint_hmac_sha256_hex" {
+        return "hmac_sha256_hex"
+    }
+    if name == "flint_http_get" {
+        return "http_get"
+    }
+    if name == "flint_http_post" {
+        return "http_post"
+    }
+    if name == "flint_http_status" {
+        return "http_status"
+    }
+    if name == "flint_hypot2" {
+        return "hypot2"
+    }
+    if name == "flint_hypot3" {
+        return "hypot3"
+    }
+    if name == "flint_i64_in_range" {
+        return "i64_in_range"
+    }
+    if name == "flint_i64_to_f64" {
+        return "i64_to_f64"
+    }
+    if name == "flint_i64_to_string" {
+        return "i64_to_string"
+    }
+    if name == "flint_inf" {
+        return "inf"
+    }
+    if name == "flint_input" {
+        return "input"
+    }
+    if name == "flint_input_f64" {
+        return "input_f64"
+    }
+    if name == "flint_input_i64" {
+        return "input_i64"
+    }
+    if name == "flint_input_status" {
+        return "input_status"
+    }
+    if name == "flint_int_to_ptr" {
+        return "int_to_ptr"
+    }
+    if name == "flint_is_close" {
+        return "is_close"
+    }
+    if name == "flint_is_dir" {
+        return "is_dir"
+    }
+    if name == "flint_is_file" {
+        return "is_file"
+    }
+    if name == "flint_is_finite" {
+        return "is_finite"
+    }
+    if name == "flint_is_in_range" {
+        return "is_in_range"
+    }
+    if name == "flint_is_inf" {
+        return "is_inf"
+    }
+    if name == "flint_is_leap" {
+        return "is_leap"
+    }
+    if name == "flint_is_nan" {
+        return "is_nan"
+    }
+    if name == "flint_isqrt" {
+        return "isqrt"
+    }
+    if name == "flint_json_build_object" {
+        return "json_build_object"
+    }
+    if name == "flint_json_decode" {
+        return "json_decode"
+    }
+    if name == "flint_lcm_i64" {
+        return "lcm_i64"
+    }
+    if name == "flint_ldexp" {
+        return "ldexp"
+    }
+    if name == "flint_lgamma" {
+        return "lgamma"
+    }
+    if name == "flint_listdir" {
+        return "listdir"
+    }
+    if name == "flint_log" {
+        return "log"
+    }
+    if name == "flint_log10" {
+        return "log10"
+    }
+    if name == "flint_log1p" {
+        return "log1p"
+    }
+    if name == "flint_log2" {
+        return "log2"
+    }
+    if name == "flint_malloc" {
+        return "malloc"
+    }
+    if name == "flint_map_free" {
+        return "map_free"
+    }
+    if name == "flint_map_get" {
+        return "map_get"
+    }
+    if name == "flint_map_has" {
+        return "map_has"
+    }
+    if name == "flint_map_keys" {
+        return "map_keys"
+    }
+    if name == "flint_map_len" {
+        return "map_len"
+    }
+    if name == "flint_map_new" {
+        return "map_new"
+    }
+    if name == "flint_map_set" {
+        return "map_set"
+    }
+    if name == "flint_max_f64" {
+        return "max_f64"
+    }
+    if name == "flint_max_i64" {
+        return "max_i64"
+    }
+    if name == "flint_md5" {
+        return "md5"
+    }
+    if name == "flint_md5_str" {
+        return "md5_str"
+    }
+    if name == "flint_min_f64" {
+        return "min_f64"
+    }
+    if name == "flint_min_i64" {
+        return "min_i64"
+    }
+    if name == "flint_mkdir" {
+        return "mkdir"
+    }
+    if name == "flint_mutex_free" {
+        return "mutex_free"
+    }
+    if name == "flint_mutex_lock" {
+        return "mutex_lock"
+    }
+    if name == "flint_mutex_new" {
+        return "mutex_new"
+    }
+    if name == "flint_mutex_trylock" {
+        return "mutex_trylock"
+    }
+    if name == "flint_mutex_unlock" {
+        return "mutex_unlock"
+    }
+    if name == "flint_nan" {
+        return "nan"
+    }
+    if name == "flint_nextafter" {
+        return "nextafter"
+    }
+    if name == "flint_null_check" {
+        return "null_check"
+    }
+    if name == "flint_panic" {
+        return "panic"
+    }
+    if name == "flint_parallel_for" {
+        return "parallel_for"
+    }
+    if name == "flint_perm" {
+        return "perm"
+    }
+    if name == "flint_pi" {
+        return "pi"
+    }
+    if name == "flint_png_channels" {
+        return "png_channels"
+    }
+    if name == "flint_png_decode" {
+        return "png_decode"
+    }
+    if name == "flint_png_encode" {
+        return "png_encode"
+    }
+    if name == "flint_png_encoded" {
+        return "png_encoded"
+    }
+    if name == "flint_png_error" {
+        return "png_error"
+    }
+    if name == "flint_png_height" {
+        return "png_height"
+    }
+    if name == "flint_png_mean_luma" {
+        return "png_mean_luma"
+    }
+    if name == "flint_png_pixel" {
+        return "png_pixel"
+    }
+    if name == "flint_png_width" {
+        return "png_width"
+    }
+    if name == "flint_pow" {
+        return "pow"
+    }
+    if name == "flint_print" {
+        return "print"
+    }
+    if name == "flint_println" {
+        return "println"
+    }
+    if name == "flint_println_f64" {
+        return "println_f64"
+    }
+    if name == "flint_println_i64" {
+        return "println_i64"
+    }
+    if name == "flint_println_str" {
+        return "println_str"
+    }
+    if name == "flint_ptr_to_int" {
+        return "ptr_to_int"
+    }
+    if name == "flint_py_eval" {
+        return "py_eval"
+    }
+    if name == "flint_py_eval_float" {
+        return "py_eval_float"
+    }
+    if name == "flint_py_eval_int" {
+        return "py_eval_int"
+    }
+    if name == "flint_py_exec" {
+        return "py_exec"
+    }
+    if name == "flint_py_fini" {
+        return "py_fini"
+    }
+    if name == "flint_py_init" {
+        return "py_init"
+    }
+    if name == "flint_py_run" {
+        return "py_run"
+    }
+    if name == "flint_radians" {
+        return "radians"
+    }
+    if name == "flint_rand_f64" {
+        return "rand_f64"
+    }
+    if name == "flint_rand_i64_range" {
+        return "rand_i64_range"
+    }
+    if name == "flint_read_file" {
+        return "read_file"
+    }
+    if name == "flint_read_lines" {
+        return "read_lines"
+    }
+    if name == "flint_regex_match" {
+        return "regex_match"
+    }
+    if name == "flint_regex_replace" {
+        return "regex_replace"
+    }
+    if name == "flint_remove" {
+        return "remove"
+    }
+    if name == "flint_rmdir" {
+        return "rmdir"
+    }
+    if name == "flint_rng_below" {
+        return "rng_below"
+    }
+    if name == "flint_rng_free" {
+        return "rng_free"
+    }
+    if name == "flint_rng_i64_range" {
+        return "rng_i64_range"
+    }
+    if name == "flint_rng_seed_from_os" {
+        return "rng_seed_from_os"
+    }
+    if name == "flint_round" {
+        return "round"
+    }
+    if name == "flint_rwlock_free" {
+        return "rwlock_free"
+    }
+    if name == "flint_rwlock_new" {
+        return "rwlock_new"
+    }
+    if name == "flint_rwlock_rdlock" {
+        return "rwlock_rdlock"
+    }
+    if name == "flint_rwlock_unlock" {
+        return "rwlock_unlock"
+    }
+    if name == "flint_rwlock_wrlock" {
+        return "rwlock_wrlock"
+    }
+    if name == "flint_sb_append" {
+        return "sb_append"
+    }
+    if name == "flint_sb_append_char" {
+        return "sb_append_char"
+    }
+    if name == "flint_sb_append_f64" {
+        return "sb_append_f64"
+    }
+    if name == "flint_sb_append_i64" {
+        return "sb_append_i64"
+    }
+    if name == "flint_sb_build" {
+        return "sb_build"
+    }
+    if name == "flint_sb_free" {
+        return "sb_free"
+    }
+    if name == "flint_sb_len" {
+        return "sb_len"
+    }
+    if name == "flint_sb_new" {
+        return "sb_new"
+    }
+    if name == "flint_set_add" {
+        return "set_add"
+    }
+    if name == "flint_set_clear" {
+        return "set_clear"
+    }
+    if name == "flint_set_free" {
+        return "set_free"
+    }
+    if name == "flint_set_has" {
+        return "set_has"
+    }
+    if name == "flint_set_len" {
+        return "set_len"
+    }
+    if name == "flint_set_new" {
+        return "set_new"
+    }
+    if name == "flint_set_remove" {
+        return "set_remove"
+    }
+    if name == "flint_set_values" {
+        return "set_values"
+    }
+    if name == "flint_sha256" {
+        return "sha256"
+    }
+    if name == "flint_sha256_hex" {
+        return "sha256_hex"
+    }
+    if name == "flint_sha256_str" {
+        return "sha256_str"
+    }
+    if name == "flint_sign_i64" {
+        return "sign_i64"
+    }
+    if name == "flint_signum" {
+        return "signum"
+    }
+    if name == "flint_sin" {
+        return "sin"
+    }
+    if name == "flint_sinh" {
+        return "sinh"
+    }
+    if name == "flint_sleep_ms" {
+        return "sleep_ms"
+    }
+    if name == "flint_sort_desc_i64" {
+        return "sort_desc_i64"
+    }
+    if name == "flint_sort_i64" {
+        return "sort_i64"
+    }
+    if name == "flint_sqlite_close" {
+        return "sqlite_close"
+    }
+    if name == "flint_sqlite_cols" {
+        return "sqlite_cols"
+    }
+    if name == "flint_sqlite_error" {
+        return "sqlite_error"
+    }
+    if name == "flint_sqlite_exec" {
+        return "sqlite_exec"
+    }
+    if name == "flint_sqlite_get" {
+        return "sqlite_get"
+    }
+    if name == "flint_sqlite_open" {
+        return "sqlite_open"
+    }
+    if name == "flint_sqlite_query" {
+        return "sqlite_query"
+    }
+    if name == "flint_sqlite_rows" {
+        return "sqlite_rows"
+    }
+    if name == "flint_sqlite_version" {
+        return "sqlite_version"
+    }
+    if name == "flint_sqrt" {
+        return "sqrt"
+    }
+    if name == "flint_srand" {
+        return "srand"
+    }
+    if name == "flint_stat_correlation" {
+        return "stat_correlation"
+    }
+    if name == "flint_stat_count" {
+        return "stat_count"
+    }
+    if name == "flint_stat_covariance" {
+        return "stat_covariance"
+    }
+    if name == "flint_stat_geometric_mean" {
+        return "stat_geometric_mean"
+    }
+    if name == "flint_stat_harmonic_mean" {
+        return "stat_harmonic_mean"
+    }
+    if name == "flint_stat_kurtosis" {
+        return "stat_kurtosis"
+    }
+    if name == "flint_stat_linear_regression" {
+        return "stat_linear_regression"
+    }
+    if name == "flint_stat_max" {
+        return "stat_max"
+    }
+    if name == "flint_stat_mean" {
+        return "stat_mean"
+    }
+    if name == "flint_stat_median" {
+        return "stat_median"
+    }
+    if name == "flint_stat_median_f" {
+        return "stat_median_f"
+    }
+    if name == "flint_stat_min" {
+        return "stat_min"
+    }
+    if name == "flint_stat_mode" {
+        return "stat_mode"
+    }
+    if name == "flint_stat_percentile" {
+        return "stat_percentile"
+    }
+    if name == "flint_stat_pstdev" {
+        return "stat_pstdev"
+    }
+    if name == "flint_stat_pvariance" {
+        return "stat_pvariance"
+    }
+    if name == "flint_stat_skewness" {
+        return "stat_skewness"
+    }
+    if name == "flint_stat_stdev" {
+        return "stat_stdev"
+    }
+    if name == "flint_stat_variance" {
+        return "stat_variance"
+    }
+    if name == "flint_stderr" {
+        return "stderr"
+    }
+    if name == "flint_stdin" {
+        return "stdin"
+    }
+    if name == "flint_stdout" {
+        return "stdout"
+    }
+    if name == "flint_str_capitalize" {
+        return "str_capitalize"
+    }
+    if name == "flint_str_char_at" {
+        return "str_char_at"
+    }
+    if name == "flint_str_classify_range" {
+        return "str_classify_range"
+    }
+    if name == "flint_str_codepoint_at" {
+        return "str_codepoint_at"
+    }
+    if name == "flint_str_compare" {
+        return "str_compare"
+    }
+    if name == "flint_str_concat" {
+        return "str_concat"
+    }
+    if name == "flint_str_contains" {
+        return "str_contains"
+    }
+    if name == "flint_str_count" {
+        return "str_count"
+    }
+    if name == "flint_str_ends_with" {
+        return "str_ends_with"
+    }
+    if name == "flint_str_find_any" {
+        return "str_find_any"
+    }
+    if name == "flint_str_free" {
+        return "str_free"
+    }
+    if name == "flint_str_index_of" {
+        return "str_index_of"
+    }
+    if name == "flint_str_is_ascii" {
+        return "str_is_ascii"
+    }
+    if name == "flint_str_is_empty" {
+        return "str_is_empty"
+    }
+    if name == "flint_str_join" {
+        return "str_join"
+    }
+    if name == "flint_str_last_index_of" {
+        return "str_last_index_of"
+    }
+    if name == "flint_str_length" {
+        return "str_length"
+    }
+    if name == "flint_str_lstrip" {
+        return "str_lstrip"
+    }
+    if name == "flint_str_parse_f64_range" {
+        return "str_parse_f64_range"
+    }
+    if name == "flint_str_parse_i64_range" {
+        return "str_parse_i64_range"
+    }
+    if name == "flint_str_repeat" {
+        return "str_repeat"
+    }
+    if name == "flint_str_replace" {
+        return "str_replace"
+    }
+    if name == "flint_str_reverse" {
+        return "str_reverse"
+    }
+    if name == "flint_str_rstrip" {
+        return "str_rstrip"
+    }
+    if name == "flint_str_skip_ws" {
+        return "str_skip_ws"
+    }
+    if name == "flint_str_starts_with" {
+        return "str_starts_with"
+    }
+    if name == "flint_str_substring" {
+        return "str_substring"
+    }
+    if name == "flint_str_title" {
+        return "str_title"
+    }
+    if name == "flint_str_to_bool" {
+        return "str_to_bool"
+    }
+    if name == "flint_str_to_f64" {
+        return "str_to_f64"
+    }
+    if name == "flint_str_to_i64" {
+        return "str_to_i64"
+    }
+    if name == "flint_str_to_lower" {
+        return "str_to_lower"
+    }
+    if name == "flint_str_to_upper" {
+        return "str_to_upper"
+    }
+    if name == "flint_str_trim" {
+        return "str_trim"
+    }
+    if name == "flint_str_word_end" {
+        return "str_word_end"
+    }
+    if name == "flint_system_cpu_count" {
+        return "system_cpu_count"
+    }
+    if name == "flint_system_error" {
+        return "system_error"
+    }
+    if name == "flint_system_last" {
+        return "system_last"
+    }
+    if name == "flint_system_memory_free" {
+        return "system_memory_free"
+    }
+    if name == "flint_system_memory_total" {
+        return "system_memory_total"
+    }
+    if name == "flint_system_os_version" {
+        return "system_os_version"
+    }
+    if name == "flint_system_platform" {
+        return "system_platform"
+    }
+    if name == "flint_system_supported" {
+        return "system_supported"
+    }
+    if name == "flint_system_temp_dir" {
+        return "system_temp_dir"
+    }
+    if name == "flint_system_uptime" {
+        return "system_uptime"
+    }
+    if name == "flint_tan" {
+        return "tan"
+    }
+    if name == "flint_tanh" {
+        return "tanh"
+    }
+    if name == "flint_tau" {
+        return "tau"
+    }
+    if name == "flint_tcp_accept" {
+        return "tcp_accept"
+    }
+    if name == "flint_tcp_close" {
+        return "tcp_close"
+    }
+    if name == "flint_tcp_connect" {
+        return "tcp_connect"
+    }
+    if name == "flint_tcp_listen" {
+        return "tcp_listen"
+    }
+    if name == "flint_tcp_recv" {
+        return "tcp_recv"
+    }
+    if name == "flint_tcp_recv_all" {
+        return "tcp_recv_all"
+    }
+    if name == "flint_tcp_send" {
+        return "tcp_send"
+    }
+    if name == "flint_tcp_set_timeout" {
+        return "tcp_set_timeout"
+    }
+    if name == "flint_temp_dir" {
+        return "temp_dir"
+    }
+    if name == "flint_test_run" {
+        return "test_run"
+    }
+    if name == "flint_thread_create" {
+        return "thread_create"
+    }
+    if name == "flint_thread_join" {
+        return "thread_join"
+    }
+    if name == "flint_thread_spawn" {
+        return "thread_spawn"
+    }
+    if name == "flint_time_diff" {
+        return "time_diff"
+    }
+    if name == "flint_time_duration" {
+        return "time_duration"
+    }
+    if name == "flint_time_format" {
+        return "time_format"
+    }
+    if name == "flint_time_free" {
+        return "time_free"
+    }
+    if name == "flint_time_now" {
+        return "time_now"
+    }
+    if name == "flint_time_ns" {
+        return "time_ns"
+    }
+    if name == "flint_time_ns_monotonic" {
+        return "time_ns_monotonic"
+    }
+    if name == "flint_time_parse" {
+        return "time_parse"
+    }
+    if name == "flint_timegm" {
+        return "timegm"
+    }
+    if name == "flint_toml_parse" {
+        return "toml_parse"
+    }
+    if name == "flint_trunc" {
+        return "trunc"
+    }
+    if name == "flint_tz_abbrev_at" {
+        return "tz_abbrev_at"
+    }
+    if name == "flint_tz_convert" {
+        return "tz_convert"
+    }
+    if name == "flint_tz_free" {
+        return "tz_free"
+    }
+    if name == "flint_tz_is_dst_at" {
+        return "tz_is_dst_at"
+    }
+    if name == "flint_tz_known" {
+        return "tz_known"
+    }
+    if name == "flint_tz_lookup" {
+        return "tz_lookup"
+    }
+    if name == "flint_tz_offset_at" {
+        return "tz_offset_at"
+    }
+    if name == "flint_tzdata_loaded" {
+        return "tzdata_loaded"
+    }
+    if name == "flint_ulp" {
+        return "ulp"
+    }
+    if name == "flint_unwrap" {
+        return "unwrap"
+    }
+    if name == "flint_unwrap_str" {
+        return "unwrap_str"
+    }
+    if name == "flint_url_decode" {
+        return "url_decode"
+    }
+    if name == "flint_url_encode" {
+        return "url_encode"
+    }
+    if name == "flint_uuid_v4" {
+        return "uuid_v4"
+    }
+    if name == "flint_uuid_v7" {
+        return "uuid_v7"
+    }
+    if name == "flint_value_arr" {
+        return "value_arr"
+    }
+    if name == "flint_value_arr_add" {
+        return "value_arr_add"
+    }
+    if name == "flint_value_arr_set" {
+        return "value_arr_set"
+    }
+    if name == "flint_value_as_bool" {
+        return "value_as_bool"
+    }
+    if name == "flint_value_as_f64" {
+        return "value_as_f64"
+    }
+    if name == "flint_value_as_i64" {
+        return "value_as_i64"
+    }
+    if name == "flint_value_as_str" {
+        return "value_as_str"
+    }
+    if name == "flint_value_at" {
+        return "value_at"
+    }
+    if name == "flint_value_bool" {
+        return "value_bool"
+    }
+    if name == "flint_value_clone" {
+        return "value_clone"
+    }
+    if name == "flint_value_encode" {
+        return "value_encode"
+    }
+    if name == "flint_value_f64" {
+        return "value_f64"
+    }
+    if name == "flint_value_free" {
+        return "value_free"
+    }
+    if name == "flint_value_free_string" {
+        return "value_free_string"
+    }
+    if name == "flint_value_i64" {
+        return "value_i64"
+    }
+    if name == "flint_value_key_at" {
+        return "value_key_at"
+    }
+    if name == "flint_value_len" {
+        return "value_len"
+    }
+    if name == "flint_value_null" {
+        return "value_null"
+    }
+    if name == "flint_value_obj" {
+        return "value_obj"
+    }
+    if name == "flint_value_obj_get" {
+        return "value_obj_get"
+    }
+    if name == "flint_value_obj_has" {
+        return "value_obj_has"
+    }
+    if name == "flint_value_obj_set" {
+        return "value_obj_set"
+    }
+    if name == "flint_value_path" {
+        return "value_path"
+    }
+    if name == "flint_value_path_i64" {
+        return "value_path_i64"
+    }
+    if name == "flint_value_path_str" {
+        return "value_path_str"
+    }
+    if name == "flint_value_str" {
+        return "value_str"
+    }
+    if name == "flint_value_to_string" {
+        return "value_to_string"
+    }
+    if name == "flint_value_type" {
+        return "value_type"
+    }
+    if name == "flint_value_value_at" {
+        return "value_value_at"
+    }
+    if name == "flint_vec_cap" {
+        return "vec_cap"
+    }
+    if name == "flint_vec_clear" {
+        return "vec_clear"
+    }
+    if name == "flint_vec_free" {
+        return "vec_free"
+    }
+    if name == "flint_vec_get" {
+        return "vec_get"
+    }
+    if name == "flint_vec_len" {
+        return "vec_len"
+    }
+    if name == "flint_vec_new" {
+        return "vec_new"
+    }
+    if name == "flint_vec_pop" {
+        return "vec_pop"
+    }
+    if name == "flint_vec_push" {
+        return "vec_push"
+    }
+    if name == "flint_vec_set" {
+        return "vec_set"
+    }
+    if name == "flint_vecf_cap" {
+        return "vecf_cap"
+    }
+    if name == "flint_vecf_clear" {
+        return "vecf_clear"
+    }
+    if name == "flint_vecf_data" {
+        return "vecf_data"
+    }
+    if name == "flint_vecf_free" {
+        return "vecf_free"
+    }
+    if name == "flint_vecf_get" {
+        return "vecf_get"
+    }
+    if name == "flint_vecf_len" {
+        return "vecf_len"
+    }
+    if name == "flint_vecf_new" {
+        return "vecf_new"
+    }
+    if name == "flint_vecf_pop" {
+        return "vecf_pop"
+    }
+    if name == "flint_vecf_push" {
+        return "vecf_push"
+    }
+    if name == "flint_vecf_set" {
+        return "vecf_set"
+    }
+    if name == "flint_vecp_cap" {
+        return "vecp_cap"
+    }
+    if name == "flint_vecp_clear" {
+        return "vecp_clear"
+    }
+    if name == "flint_vecp_data" {
+        return "vecp_data"
+    }
+    if name == "flint_vecp_free" {
+        return "vecp_free"
+    }
+    if name == "flint_vecp_get" {
+        return "vecp_get"
+    }
+    if name == "flint_vecp_len" {
+        return "vecp_len"
+    }
+    if name == "flint_vecp_new" {
+        return "vecp_new"
+    }
+    if name == "flint_vecp_pop" {
+        return "vecp_pop"
+    }
+    if name == "flint_vecp_push" {
+        return "vecp_push"
+    }
+    if name == "flint_vecp_set" {
+        return "vecp_set"
+    }
+    if name == "flint_weekday_from_days" {
+        return "weekday_from_days"
+    }
+    if name == "flint_write_file" {
+        return "write_file"
+    }
+    if name == "flint_yaml_parse" {
+        return "yaml_parse"
+    }
+    if name == "flint_zstd_capacity" {
+        return "zstd_capacity"
+    }
+    if name == "flint_zstd_decompress" {
+        return "zstd_decompress"
+    }
+    if name == "flint_zstd_error" {
+        return "zstd_error"
+    }
+    if name == "flint_zstd_last" {
+        return "zstd_last"
+    }
+    if name == "flint_zstd_len" {
+        return "zstd_len"
+    }
+    name
+}
 fn pp_call_t(src: str) -> str {
     pp_skip(src)
     nm = pp_word(src)
@@ -2841,12 +6591,12 @@ fn pp_call_t(src: str) -> str {
     pp_pexpect(src, 40)
     pp_skip(src)
     tw = pp_word(src)
-    if flint_str_compare(tw, "targs") == 0 {
+    if str_compare(tw, "targs") == 0 {
         pp_skip(src)
     } else {
         PERR = PERR + 1
     }
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -2862,21 +6612,21 @@ fn pp_call_t(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, ", ")
+                    sb_append(sb, ", ")
                 }
-                flint_sb_append(sb, t)
+                sb_append(sb, t)
             }
         }
     }
-    ts = flint_sb_build(sb)
-    flint_sb_free(sb)
+    ts = sb_build(sb)
+    sb_free(sb)
     if pp_pexpect(src, 41) == 1 {
         a = pp_comma_list(src)
         PPPREC = 100
-        nm + "::<" + ts + ">(" + a + ")"
+        pp_unalias(nm) + "::<" + ts + ">(" + a + ")"
     } else {
         PPPREC = 100
-        nm + "::<" + ts + ">()"
+        pp_unalias(nm) + "::<" + ts + ">()"
     }
 }
 fn pp_node(src: str) -> str {
@@ -2901,6 +6651,11 @@ fn pp_node(src: str) -> str {
     }
 }
 fn pp_tagged(src: str, tag: str) -> str {
+    if tag == "bnot" {
+        e = pp_node(src)
+        PPPREC = 0
+        return "~" + pp_paren_if_low(e)
+    }
     if tag == "call-t" {
         pp_call_t(src)
     } else {
@@ -2917,11 +6672,11 @@ fn pp_tagged(src: str, tag: str) -> str {
                     w = pp_word(src)
                     PPPREC = 100
                     # Strip the float `d` marker the parser adds (re-lex restores it).
-                    if flint_str_length(w) == 0 {
+                    if str_length(w) == 0 {
                         w
                     } else {
-                        if flint_str_char_at(w, flint_str_length(w) - 1) == 100 {
-                            flint_str_substring(w, 0, flint_str_length(w) - 1)
+                        if str_char_at(w, str_length(w) - 1) == 100 {
+                            str_substring(w, 0, str_length(w) - 1)
                         } else {
                             w
                         }
@@ -2949,7 +6704,7 @@ fn pp_tagged(src: str, tag: str) -> str {
 fn pp_str_node(src: str) -> str {
     pp_skip(src)
     ln = pp_number(src)
-    n = flint_str_to_i64(ln)
+    n = str_to_i64(ln)
     if pp_peek(src) == 32 {
         pp_adv(src)
     } else {
@@ -2965,7 +6720,7 @@ fn pp_str_node(src: str) -> str {
     pp_skip(src)
     if pp_peek(src) == 41 {
         PPPREC = 100
-        pp_quote(flint_str_substring(src, st, st + n))
+        pp_quote(str_substring(src, st, st + n))
     } else {
         PERR = PERR + 1
         ""
@@ -2987,31 +6742,51 @@ fn pp_op_prec(op: str) -> i64 {
                     if op == "-" {
                         50
                     } else {
-                        if op == "==" {
-                            40
+                        if op == "<<" {
+                            45
                         } else {
-                            if op == "!=" {
-                                40
+                            if op == ">>" {
+                                45
                             } else {
-                                if op == "<" {
+                                if op == "==" {
                                     40
                                 } else {
-                                    if op == ">" {
+                                    if op == "!=" {
                                         40
                                     } else {
-                                        if op == "<=" {
+                                        if op == "<" {
                                             40
                                         } else {
-                                            if op == ">=" {
+                                            if op == ">" {
                                                 40
                                             } else {
-                                                if op == "||" {
-                                                    30
+                                                if op == "<=" {
+                                                    40
                                                 } else {
-                                                    if op == "&&" {
-                                                        30
+                                                    if op == ">=" {
+                                                        40
                                                     } else {
-                                                        20
+                                                        if op == "&" {
+                                                            38
+                                                        } else {
+                                                            if op == "^" {
+                                                                37
+                                                            } else {
+                                                                if op == "|" {
+                                                                    36
+                                                                } else {
+                                                                    if op == "||" {
+                                                                        30
+                                                                    } else {
+                                                                        if op == "&&" {
+                                                                            30
+                                                                        } else {
+                                                                            20
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -3031,7 +6806,7 @@ fn pp_paren(s: str) -> str {
 }
 # Block statements joined with newlines (also used for prog/extern lists).
 fn pp_seq(src: str) -> str {
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -3046,18 +6821,18 @@ fn pp_seq(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, "\n")
+                    sb_append(sb, "\n")
                 }
-                flint_sb_append(sb, e)
+                sb_append(sb, e)
             }
         }
     }
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 fn pp_comma_list(src: str) -> str {
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -3072,14 +6847,14 @@ fn pp_comma_list(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, ", ")
+                    sb_append(sb, ", ")
                 }
-                flint_sb_append(sb, e)
+                sb_append(sb, e)
             }
         }
     }
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 # if/elif chain reader (cursor after `(if` tag). kw = "if" or "elif".
@@ -3098,12 +6873,12 @@ fn pp_if_chain(src: str, kw: str) -> str {
 # Lookahead: word after `(` (or "" if not a paren/word there). Pure lookahead,
 # cursor untouched (replaces the old rewind approach).
 fn pp_peek_word(src: str) -> str {
-    n = flint_str_length(src)
+    n = str_length(src)
     mut p: i64 = pp_pos()
     mut go: i64 = 1
     while go == 1 {
         if p < n {
-            c = flint_str_char_at(src, p)
+            c = str_char_at(src, p)
             if c == 32 {
                 p = p + 1
             } else {
@@ -3126,12 +6901,12 @@ fn pp_peek_word(src: str) -> str {
         }
     }
     if p < n {
-        if flint_str_char_at(src, p) == 40 {
+        if str_char_at(src, p) == 40 {
             p = p + 1
             mut go2: i64 = 1
             while go2 == 1 {
                 if p < n {
-                    c = flint_str_char_at(src, p)
+                    c = str_char_at(src, p)
                     if c == 32 {
                         p = p + 1
                     } else {
@@ -3153,11 +6928,11 @@ fn pp_peek_word(src: str) -> str {
                     go2 = 0
                 }
             }
-            sb = flint_sb_new()
+            sb = sb_new()
             mut go3: i64 = 1
             while go3 == 1 {
                 if p < n {
-                    c = flint_str_char_at(src, p)
+                    c = str_char_at(src, p)
                     if c == 32 {
                         go3 = 0
                     } else {
@@ -3170,7 +6945,7 @@ fn pp_peek_word(src: str) -> str {
                                 if c == 41 {
                                     go3 = 0
                                 } else {
-                                    flint_sb_append_char(sb, c)
+                                    sb_append_char(sb, c)
                                     p = p + 1
                                 }
                             }
@@ -3180,8 +6955,8 @@ fn pp_peek_word(src: str) -> str {
                     go3 = 0
                 }
             }
-            r = flint_sb_build(sb)
-            flint_sb_free(sb)
+            r = sb_build(sb)
+            sb_free(sb)
             r
         } else {
             ""
@@ -3193,7 +6968,7 @@ fn pp_peek_word(src: str) -> str {
 # Else-part: a bare if-node becomes `elif ...` (chains nest), else `else X`.
 fn pp_if_else(src: str) -> str {
     w = pp_peek_word(src)
-    if flint_str_compare(w, "if") == 0 {
+    if str_compare(w, "if") == 0 {
         pp_skip(src)
         pp_pexpect(src, 40)
         pp_skip(src)
@@ -3219,11 +6994,11 @@ fn pp_tagged2(src: str, tag: str) -> str {
         rp = PPPREC
         p = pp_op_prec(op)
         PPPREC = p
-        mut ls: str = flint_str_concat(l, "")
+        mut ls: str = str_concat(l, "")
         if lp < p {
             ls = pp_paren(ls)
         }
-        mut rs: str = flint_str_concat(r, "")
+        mut rs: str = str_concat(r, "")
         if rp < p {
             rs = pp_paren(rs)
         } else {
@@ -3250,7 +7025,7 @@ fn pp_tagged2(src: str, tag: str) -> str {
                 nm = pp_word(src)
                 a = pp_comma_list(src)
                 PPPREC = 100
-                nm + "(" + a + ")"
+                pp_unalias(nm) + "(" + a + ")"
             } else {
                 if tag == "method" {
                     b = pp_node(src)
@@ -3279,6 +7054,12 @@ fn pp_tagged3(src: str, tag: str) -> str {
         i = pp_node(src)
         PPPREC = 100
         b + "[" + i + "]"
+    } else {
+        if tag == "index-u" {
+            b = pp_node(src)
+            i = pp_node(src)
+            PPPREC = 100
+            b + "[" + i + "]!"
     } else {
         if tag == "slice" {
             b = pp_node(src)
@@ -3348,6 +7129,7 @@ fn pp_tagged3(src: str, tag: str) -> str {
                     }
                 }
             }
+        }
         }
     }
 }
@@ -3427,10 +7209,10 @@ fn pp_tagged5(src: str, tag: str) -> str {
         ty = pp_word(src)
         init = pp_node(src)
         PPPREC = 100
-        mut head: str = flint_str_concat(nm, "")
+        mut head: str = str_concat(nm, "")
         mut op: str = "="
         if k == "mut" {
-            head = "mut " + flint_str_concat(nm, "")
+            head = "mut " + str_concat(nm, "")
         } else {
             if k == "let" {
                 head = "let " + nm
@@ -3471,6 +7253,15 @@ fn pp_tagged5(src: str, tag: str) -> str {
                     PPPREC = 100
                     b + "[" + i + "] = " + v
                 } else {
+                    if tag == "idx-compound" {
+                        pp_skip(src)
+                        op = pp_word(src)
+                        b = pp_node(src)
+                        i = pp_node(src)
+                        v = pp_node(src)
+                        PPPREC = 100
+                        b + "[" + i + "] " + op + "= " + v
+                    } else {
                     if tag == "destruct" {
                         pp_skip(src)
                         m = pp_word(src)
@@ -3496,7 +7287,23 @@ fn pp_tagged5(src: str, tag: str) -> str {
                             lk + " [" + names + "] = " + init
                         }
                     } else {
-                        pp_tagged6(src, tag)
+                        if tag == "field-set" {
+                            pp_skip(src)
+                            op = pp_word(src)
+                            b = pp_node(src)
+                            pp_skip(src)
+                            fn2 = pp_word(src)
+                            v = pp_node(src)
+                            PPPREC = 100
+                            if op == "=" {
+                                b + "." + fn2 + " = " + v
+                            } else {
+                                b + "." + fn2 + " " + op + "= " + v
+                            }
+                        } else {
+                            pp_tagged6(src, tag)
+                        }
+                    }
                     }
                 }
             }
@@ -3574,7 +7381,7 @@ fn pp_read_tparams(src: str) -> str {
     if w != "tparams" {
         PERR = PERR + 1
     }
-    sb = flint_sb_new()
+    sb = sb_new()
     mut go: i64 = 1
     while go == 1 {
         pp_skip(src)
@@ -3585,14 +7392,14 @@ fn pp_read_tparams(src: str) -> str {
                 go = 0
             } else {
                 t = pp_word(src)
-                if flint_str_length(t) == 0 {
+                if str_length(t) == 0 {
                     PERR = PERR + 1
                     go = 0
                 } else {
-                    if flint_sb_len(sb) == 0 {
-                        flint_sb_append(sb, t)
+                    if sb_len(sb) == 0 {
+                        sb_append(sb, t)
                     } else {
-                        flint_sb_append(sb, ", " + t)
+                        sb_append(sb, ", " + t)
                     }
                 }
             }
@@ -3600,8 +7407,8 @@ fn pp_read_tparams(src: str) -> str {
     }
     pp_skip(src)
     pp_pexpect(src, 41)
-    inner = flint_sb_build(sb)
-    flint_sb_free(sb)
+    inner = sb_build(sb)
+    sb_free(sb)
     if inner == "" {
         ""
     } else {
@@ -3620,8 +7427,8 @@ fn pp_trait_text(src: str) -> str {
         return "trait " + nm
     }
     pp_adv(src)
-    sb = flint_sb_new()
-    flint_sb_append(sb, "trait " + nm + " {")
+    sb = sb_new()
+    sb_append(sb, "trait " + nm + " {")
     mut go: i64 = 1
     while go == 1 {
         pp_skip(src)
@@ -3645,7 +7452,7 @@ fn pp_trait_text(src: str) -> str {
                 if ret != "-" {
                     h = h + " -> " + ret
                 }
-                flint_sb_append(sb, "\n " + h)
+                sb_append(sb, "\n " + h)
             } else {
                 go = 0
             }
@@ -3657,9 +7464,9 @@ fn pp_trait_text(src: str) -> str {
     if pp_peek(src) == 41 {
         pp_adv(src)
     }
-    flint_sb_append(sb, "\n}")
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    sb_append(sb, "\n}")
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 fn pp_fn_text(nm: str, tp: str, src: str) -> str {
@@ -3687,7 +7494,7 @@ fn pp_fn_text(nm: str, tp: str, src: str) -> str {
 fn pp_params_text(src: str) -> str {
     pp_skip(src)
     pp_pexpect(src, 40)
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -3713,14 +7520,14 @@ fn pp_params_text(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, ", ")
+                    sb_append(sb, ", ")
                 }
-                flint_sb_append(sb, pn)
+                sb_append(sb, pn)
                 if pt != "-" {
-                    flint_sb_append(sb, ": " + pt)
+                    sb_append(sb, ": " + pt)
                 }
                 if df != "-" {
-                    flint_sb_append(sb, " = " + df)
+                    sb_append(sb, " = " + df)
                 }
             } else {
                 PERR = PERR + 1
@@ -3730,14 +7537,14 @@ fn pp_params_text(src: str) -> str {
     }
     pp_skip(src)
     pp_pexpect(src, 41)
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 fn pp_struct_fields(src: str) -> str {
     pp_skip(src)
     pp_pexpect(src, 40)
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -3756,9 +7563,9 @@ fn pp_struct_fields(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, ", ")
+                    sb_append(sb, ", ")
                 }
-                flint_sb_append(sb, fn4 + ": " + ft)
+                sb_append(sb, fn4 + ": " + ft)
             } else {
                 PERR = PERR + 1
                 go = 0
@@ -3767,14 +7574,14 @@ fn pp_struct_fields(src: str) -> str {
     }
     pp_skip(src)
     pp_pexpect(src, 41)
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 fn pp_lit_fields(src: str) -> str {
     pp_skip(src)
     pp_pexpect(src, 40)
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -3792,9 +7599,9 @@ fn pp_lit_fields(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, ", ")
+                    sb_append(sb, ", ")
                 }
-                flint_sb_append(sb, fn5 + ": " + e)
+                sb_append(sb, fn5 + ": " + e)
             } else {
                 PERR = PERR + 1
                 go = 0
@@ -3803,14 +7610,14 @@ fn pp_lit_fields(src: str) -> str {
     }
     pp_skip(src)
     pp_pexpect(src, 41)
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 fn pp_enum_vars(src: str) -> str {
     pp_skip(src)
     pp_pexpect(src, 40)
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -3828,12 +7635,12 @@ fn pp_enum_vars(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, ", ")
+                    sb_append(sb, ", ")
                 }
                 if pay == "" {
-                    flint_sb_append(sb, vn)
+                    sb_append(sb, vn)
                 } else {
-                    flint_sb_append(sb, vn + "(" + pay + ")")
+                    sb_append(sb, vn + "(" + pay + ")")
                 }
             } else {
                 PERR = PERR + 1
@@ -3843,13 +7650,13 @@ fn pp_enum_vars(src: str) -> str {
     }
     pp_skip(src)
     pp_pexpect(src, 41)
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 # Remaining words of a list node, comma-joined (payload types etc).
 fn pp_rest_words(src: str) -> str {
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -3864,19 +7671,19 @@ fn pp_rest_words(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, ", ")
+                    sb_append(sb, ", ")
                 }
-                flint_sb_append(sb, w)
+                sb_append(sb, w)
             }
         }
     }
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 # Call-tail args for enum-lit: "" or "(a, b)".
 fn pp_call_tail(src: str) -> str {
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -3891,14 +7698,14 @@ fn pp_call_tail(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, ", ")
+                    sb_append(sb, ", ")
                 }
-                flint_sb_append(sb, e)
+                sb_append(sb, e)
             }
         }
     }
-    inner = flint_sb_build(sb)
-    flint_sb_free(sb)
+    inner = sb_build(sb)
+    sb_free(sb)
     if inner == "" {
         ""
     } else {
@@ -3908,13 +7715,13 @@ fn pp_call_tail(src: str) -> str {
 fn pp_tagged7(src: str, tag: str) -> str {
     if tag == "match" {
         s = pp_node(src)
-        sb = flint_sb_new()
-        flint_sb_append(sb, "match " + s + " {{ ")
+        sb = sb_new()
+        sb_append(sb, "match " + s + " {{ ")
         pp_skip(src)
         pp_pexpect(src, 40)
         pp_skip(src)
         aw = pp_word(src)
-        if flint_str_compare(aw, "arms") == 0 {
+        if str_compare(aw, "arms") == 0 {
             pp_skip(src)
         } else {
             PERR = PERR + 1
@@ -3939,9 +7746,9 @@ fn pp_tagged7(src: str, tag: str) -> str {
                     if first == 1 {
                         first = 0
                     } else {
-                        flint_sb_append(sb, ", ")
+                        sb_append(sb, ", ")
                     }
-                    flint_sb_append(sb, pat + " => " + body)
+                    sb_append(sb, pat + " => " + body)
                 } else {
                     PERR = PERR + 1
                     go = 0
@@ -3950,17 +7757,17 @@ fn pp_tagged7(src: str, tag: str) -> str {
         }
         pp_skip(src)
         pp_pexpect(src, 41)
-        flint_sb_append(sb, " }")
+        sb_append(sb, " }")
         PPPREC = 100
-        r = flint_sb_build(sb)
-        flint_sb_free(sb)
+        r = sb_build(sb)
+        sb_free(sb)
         r
     } else {
         if tag == "lambda" {
             pp_skip(src)
             pp_pexpect(src, 40)
-            sb = flint_sb_new()
-            flint_sb_append(sb, "|")
+            sb = sb_new()
+            sb_append(sb, "|")
             mut first: i64 = 1
             mut go: i64 = 1
             while go == 1 {
@@ -3979,11 +7786,11 @@ fn pp_tagged7(src: str, tag: str) -> str {
                         if first == 1 {
                             first = 0
                         } else {
-                            flint_sb_append(sb, ", ")
+                            sb_append(sb, ", ")
                         }
-                        flint_sb_append(sb, pn)
+                        sb_append(sb, pn)
                         if pt != "-" {
-                            flint_sb_append(sb, ": " + pt)
+                            sb_append(sb, ": " + pt)
                         }
                     } else {
                         PERR = PERR + 1
@@ -3993,12 +7800,12 @@ fn pp_tagged7(src: str, tag: str) -> str {
             }
             pp_skip(src)
             pp_pexpect(src, 41)
-            flint_sb_append(sb, "| ")
+            sb_append(sb, "| ")
             body = pp_node(src)
-            flint_sb_append(sb, body)
+            sb_append(sb, body)
             PPPREC = 0
-            r = flint_sb_build(sb)
-            flint_sb_free(sb)
+            r = sb_build(sb)
+            sb_free(sb)
             r
         } else {
             if tag == "array" {
@@ -4085,8 +7892,8 @@ fn pp_match_pat(src: str) -> str {
                 # One or more payload bindings, space-separated in the IR:
                 # stop at the arm node's closing parens and render the list
                 # back to Enum.Var(n1, n2, ...).
-                sb = flint_sb_new()
-                flint_sb_append(sb, en + "." + va + "(" + bind)
+                sb = sb_new()
+                sb_append(sb, en + "." + va + "(" + bind)
                 mut go: i64 = 1
                 while go == 1 {
                     pp_skip(src)
@@ -4094,19 +7901,19 @@ fn pp_match_pat(src: str) -> str {
                         go = 0
                     } else {
                         extra = pp_word(src)
-                        flint_sb_append(sb, ", " + extra)
+                        sb_append(sb, ", " + extra)
                     }
                 }
-                flint_sb_append(sb, ")")
-                r = flint_sb_build(sb)
-                flint_sb_free(sb)
+                sb_append(sb, ")")
+                r = sb_build(sb)
+                sb_free(sb)
                 r
             }
         }
     }
 }
 fn pp_map_pairs(src: str) -> str {
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -4122,18 +7929,18 @@ fn pp_map_pairs(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, ", ")
+                    sb_append(sb, ", ")
                 }
-                flint_sb_append(sb, k + ": " + v)
+                sb_append(sb, k + ": " + v)
             }
         }
     }
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 fn pp_python_strs(src: str) -> str {
-    sb = flint_sb_new()
+    sb = sb_new()
     mut first: i64 = 1
     mut go: i64 = 1
     while go == 1 {
@@ -4148,26 +7955,36 @@ fn pp_python_strs(src: str) -> str {
                 if first == 1 {
                     first = 0
                 } else {
-                    flint_sb_append(sb, " ")
+                    sb_append(sb, " ")
                 }
-                flint_sb_append(sb, e)
+                sb_append(sb, e)
             }
         }
     }
-    r = flint_sb_build(sb)
-    flint_sb_free(sb)
+    r = sb_build(sb)
+    sb_free(sb)
     r
 }
 # ---- driver ----
 fn parse_program(out) -> i64 {
-    if flint_vec_len(PC) == 0 {
-        flint_vec_push(PC, 0)
+    if vec_len(PC) == 0 {
+        vec_push(PC, 0)
     } else {
-        flint_vec_set(PC, 0, 0)
+        vec_set(PC, 0, 0)
     }
     PERR = 0
     PSTEPS = 0
     PSCOPE = 1
+    PDECL = map_new()
+    PTOP = map_new()
+    PTYPE = map_new()
+    PFNNAMES = map_new()
+    PSCSTK = vec_new()
+    PSC_MARKS = vec_new()
+    PSC_LOGN = vecp_new()
+    PSC_LOGD = vec_new()
+    PSC_LOGT = vec_new()
+    p_scope_push(1)
     p_emit(out, "(prog ")
     while p_at_end() == 0 {
         if PERR > 25 {
@@ -4187,8 +8004,8 @@ fn parse_program(out) -> i64 {
 # token streams by kind+value (positions legitimately shift: the printer
 # normalizes layout with newlines, which are not tokens).
 fn fixpoint_run(path: str) -> i64 {
-    GSRC = flint_read_file(path)
-    if flint_err_occurred() == 1 {
+    GSRC = read_file(path)
+    if err_occurred() == 1 {
         print("cannot read file")
         return 1
     }
@@ -4196,17 +8013,17 @@ fn fixpoint_run(path: str) -> i64 {
         print("lex error")
         return 1
     }
-    out = flint_sb_new()
+    out = sb_new()
     if parse_program(out) == 1 {
         print("parse error")
         return 1
     }
-    sexpr = flint_sb_build(out)
-    flint_sb_free(out)
-    if flint_vec_len(PP) == 0 {
-        flint_vec_push(PP, 0)
+    sexpr = sb_build(out)
+    sb_free(out)
+    if vec_len(PP) == 0 {
+        vec_push(PP, 0)
     } else {
-        flint_vec_set(PP, 0, 0)
+        vec_set(PP, 0, 0)
     }
     PERR = 0
     pretty = pp_node(sexpr)
@@ -4215,11 +8032,11 @@ fn fixpoint_run(path: str) -> i64 {
     # (wrong/missing/extra tokens). PERR misfires spuriously on some nested
     # shapes while emitting correct text, so gating on it causes false
     # failures. See memory.md Stage 2 notes.
-    k2 = flint_vec_new()
-    s2 = flint_vec_new()
-    l2 = flint_vec_new()
-    n2 = flint_vec_new()
-    c2 = flint_vec_new()
+    k2 = vec_new()
+    s2 = vec_new()
+    l2 = vec_new()
+    n2 = vec_new()
+    c2 = vec_new()
     if lex_into(pretty, k2, s2, l2, n2, c2) == 1 {
         print("re-lex error")
         return 1
@@ -4230,21 +8047,21 @@ fn fixpoint_run(path: str) -> i64 {
     # pretty output is checked separately by re-parsing it below.
     mut i: i64 = 0
     mut j: i64 = 0
-    n1 = flint_vec_len(TK)
-    n3 = flint_vec_len(k2)
+    n1 = vec_len(TK)
+    n3 = vec_len(k2)
     mut go: i64 = 1
     while go == 1 {
         while i < n1 {
-            if flint_vec_get(TK, i) == 50 {
+            if vec_get(TK, i) == 50 {
                 i = i + 1
             } else {
-                if flint_vec_get(TK, i) == 51 {
+                if vec_get(TK, i) == 51 {
                     i = i + 1
                 } else {
-                    if flint_vec_get(TK, i) == 56 {
+                    if vec_get(TK, i) == 56 {
                         i = i + 1
                     } else {
-                        if flint_vec_get(TK, i) == 57 {
+                        if vec_get(TK, i) == 57 {
                             i = i + 1
                         } else {
                             break
@@ -4254,16 +8071,16 @@ fn fixpoint_run(path: str) -> i64 {
             }
         }
         while j < n3 {
-            if flint_vec_get(k2, j) == 50 {
+            if vec_get(k2, j) == 50 {
                 j = j + 1
             } else {
-                if flint_vec_get(k2, j) == 51 {
+                if vec_get(k2, j) == 51 {
                     j = j + 1
                 } else {
-                    if flint_vec_get(k2, j) == 56 {
+                    if vec_get(k2, j) == 56 {
                         j = j + 1
                     } else {
-                        if flint_vec_get(k2, j) == 57 {
+                        if vec_get(k2, j) == 57 {
                             j = j + 1
                         } else {
                             break
@@ -4284,21 +8101,21 @@ fn fixpoint_run(path: str) -> i64 {
                 print("DIFF: length")
                 return 1
             } else {
-                a = flint_vec_get(TK, i)
-                b = flint_vec_get(k2, j)
+                a = vec_get(TK, i)
+                b = vec_get(k2, j)
                 if a != b {
                     print("DIFF: kind")
-                    print(flint_i64_to_string(i))
+                    print(i64_to_string(i))
                     return 1
                 }
-                va = flint_str_substring(GSRC, flint_vec_get(TS, i), flint_vec_get(TS, i) + flint_vec_get(TL, i))
-                vb = flint_str_substring(pretty, flint_vec_get(s2, j), flint_vec_get(s2, j) + flint_vec_get(l2, j))
-                if flint_str_compare(va, vb) == 0 {
+                va = str_substring(GSRC, vec_get(TS, i), vec_get(TS, i) + vec_get(TL, i))
+                vb = str_substring(pretty, vec_get(s2, j), vec_get(s2, j) + vec_get(l2, j))
+                if str_compare(va, vb) == 0 {
                     i = i + 1
                     j = j + 1
                 } else {
                     print("DIFF: value")
-                    print(flint_i64_to_string(i))
+                    print(i64_to_string(i))
                     print(va)
                     print(vb)
                     return 1
@@ -4308,18 +8125,18 @@ fn fixpoint_run(path: str) -> i64 {
     }
     # Validity gate: the pretty output must itself parse cleanly (catches
     # dropped REQUIRED separators that the token compare above ignores).
-    flint_vec_clear(TK)
-    flint_vec_clear(TS)
-    flint_vec_clear(TL)
-    flint_vec_clear(TLINE)
-    flint_vec_clear(TCOL)
+    vec_clear(TK)
+    vec_clear(TS)
+    vec_clear(TL)
+    vec_clear(TLINE)
+    vec_clear(TCOL)
     GSRC = pretty
     PERR = 0
     if lex_into(GSRC, TK, TS, TL, TLINE, TCOL) == 1 {
         print("DIFF: pretty re-lex")
         return 1
     }
-    out2 = flint_sb_new()
+    out2 = sb_new()
     if parse_program(out2) == 1 {
         print("DIFF: pretty re-parse")
         return 1
@@ -4327,16 +8144,16 @@ fn fixpoint_run(path: str) -> i64 {
     # Idempotence gate (research-backed): print(parse(print(x))) must equal
     # print(x) byte-exactly. Catches unstable printer (extra parens, alias
     # oscillation, trailing-comma flip-flop).
-    sexpr2 = flint_sb_build(out2)
-    flint_sb_free(out2)
-    if flint_vec_len(PP) == 0 {
-        flint_vec_push(PP, 0)
+    sexpr2 = sb_build(out2)
+    sb_free(out2)
+    if vec_len(PP) == 0 {
+        vec_push(PP, 0)
     } else {
-        flint_vec_set(PP, 0, 0)
+        vec_set(PP, 0, 0)
     }
     PERR = 0
     pretty2 = pp_node(sexpr2)
-    if flint_str_compare(pretty, pretty2) == 0 {
+    if str_compare(pretty, pretty2) == 0 {
         0
     } else {
         print("DIFF: not-idempotent")
@@ -4344,23 +8161,23 @@ fn fixpoint_run(path: str) -> i64 {
     }
 }
 fn main() -> i64 {
-    if flint_arg_count() < 2 {
+    if arg_count() < 2 {
         print("usage: parser <file.fl> | parser --fixpoint <file.fl>")
         return 1
     }
-    if flint_str_compare(flint_get_arg(1), "--fixpoint") == 0 {
-        if flint_arg_count() < 3 {
+    if str_compare(get_arg(1), "--fixpoint") == 0 {
+        if arg_count() < 3 {
             print("usage: parser --fixpoint <file.fl> [...]")
             return 1
         }
         mut fails: i64 = 0
         mut i: i64 = 2
-        while i < flint_arg_count() {
-            r = fixpoint_run(flint_get_arg(i))
+        while i < arg_count() {
+            r = fixpoint_run(get_arg(i))
             if r == 0 {
-                print("MATCH " + flint_get_arg(i))
+                print("MATCH " + get_arg(i))
             } else {
-                print("DIFF " + flint_get_arg(i))
+                print("DIFF " + get_arg(i))
                 fails = fails + 1
             }
             i = i + 1
@@ -4371,9 +8188,9 @@ fn main() -> i64 {
             return 1
         }
     }
-    path = flint_get_arg(1)
-    GSRC = flint_read_file(path)
-    if flint_err_occurred() == 1 {
+    path = get_arg(1)
+    GSRC = read_file(path)
+    if err_occurred() == 1 {
         print("cannot read file")
         return 1
     }
@@ -4384,11 +8201,11 @@ fn main() -> i64 {
         print("lex error")
         return 1
     }
-    out = flint_sb_new()
+    out = sb_new()
     rc = parse_program(out)
-    print(flint_sb_build(out))
+    print(sb_build(out))
     if rc == 1 {
-        print("parse error at " + flint_i64_to_string(PELINE) + ":" + flint_i64_to_string(PECOL) + " (kind " + flint_i64_to_string(PEKIND) + ")")
+        print("parse error at " + i64_to_string(PELINE) + ":" + i64_to_string(PECOL) + " (kind " + i64_to_string(PEKIND) + ")")
     }
     rc
 }

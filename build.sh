@@ -22,7 +22,7 @@ CC=${CC:-clang}
 # (-D_FORTIFY_SOURCE needs -O; -z relro/now/noexecstack are ELF-only, so the
 # linker extras apply on Linux and are skipped elsewhere.)
 OPT="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE"
-CXXFLAGS="$(llvm-config --cxxflags | sed 's/-Werror//g') $OPT"
+CXXFLAGS="$(llvm-config --cxxflags | sed 's/-Werror//g') $OPT -Werror"
 # A1: bake VERSION into the binary so the module cache can salt its keys
 # (a rebuilt/upgraded flintc must never reuse stale cached artifacts).
 FLINT_VERSION="$(cat VERSION 2>/dev/null || echo dev)"
@@ -42,7 +42,7 @@ esac
 # exist only as LOCAL symbols inside flintc's static compiler-rt copy — the
 # JIT dlsym can't see them (item 17). Inline ldaxr/stlxr needs nothing, and
 # these same .o files are what the JIT loads via addObjectFile.
-CFLAGS_RT="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE -ffunction-sections -fdata-sections -mno-outline-atomics"
+CFLAGS_RT="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE -ffunction-sections -fdata-sections -mno-outline-atomics -Werror"
 
 # Incremental helper: skip rebuild when $1 (output) is newer than all $2... inputs.
 needs_rebuild() {
@@ -228,6 +228,7 @@ if command -v cargo >/dev/null 2>&1; then
     FLINT_RUST_Syms="$FLINT_RUST_Syms -u flint_sha256_hex -u flint_hmac_sha256_hex -u flint_aes256_ctr_crypt_hex -u flint_aes256_gcm_encrypt_hex -u flint_aes256_gcm_decrypt_hex -u flint_crypto_error -u flint_crypto_out_bytes -u flint_crypto_last"
     FLINT_RUST_Syms="$FLINT_RUST_Syms -u flint_sqlite_open -u flint_sqlite_close -u flint_sqlite_exec -u flint_sqlite_query -u flint_sqlite_rows -u flint_sqlite_cols -u flint_sqlite_get -u flint_sqlite_error -u flint_sqlite_version"
     FLINT_RUST_Syms="$FLINT_RUST_Syms -u flint_crc32c -u flint_crc32c_hex -u flint_base32_encode -u flint_base58_encode -u flint_url_encode -u flint_url_decode -u flint_uuid_v4 -u flint_uuid_v7 -u flint_enc_last -u flint_enc_error -u flint_argon2_hash -u flint_argon2_hash_params -u flint_argon2_verify -u flint_argon2_last -u flint_argon2_error -u flint_argon2_default_memory_kib -u flint_zstd_decompress -u flint_zstd_last -u flint_zstd_len -u flint_zstd_capacity -u flint_zstd_error -u flint_system_platform -u flint_system_supported -u flint_system_cpu_count -u flint_system_memory_total -u flint_system_memory_free -u flint_system_uptime -u flint_system_os_version -u flint_system_temp_dir -u flint_system_last -u flint_system_error -u next_random_public -u flint_png_decode -u flint_png_encode -u flint_png_width -u flint_png_height -u flint_png_channels -u flint_png_pixel -u flint_png_mean_luma -u flint_png_error -u flint_png_encoded -u flint_brotli_decompress -u flint_brotli_last -u flint_brotli_len -u flint_brotli_error"
+    FLINT_RUST_Syms="$FLINT_RUST_Syms -u flint_array_read_i64 -u flint_array_write_i64 -u flint_array_read_f64 -u flint_array_read_ptr -u flint_array_alloc -u flint_array_free -u flint_array_get -u flint_array_set -u flint_array_len -u flint_array_len_ptr -u flint_array_data_ptr"
     if cargo build --release --manifest-path runtime/rust/Cargo.toml >/dev/null 2>&1 \
        && ld -r $FLINT_RUST_Syms runtime/rust/target/release/libflint_std.a -o flint_std.o; then
         echo "  flint_std:    ./flint_std.o (Rust stdlib, both paths)"

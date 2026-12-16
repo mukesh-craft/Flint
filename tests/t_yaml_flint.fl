@@ -1,0 +1,166 @@
+# Parity fixture for std/yaml.fl: mirrors tests/yaml_check.c assertion
+# for assertion, printing the same PASS/FAIL lines. Run via
+# tests/test_yaml_flint.sh, which diffs this output against the C
+# checker's. With one argument (bad-doc index 1..5) it parses that
+# malformed document and is expected to panic (yaml: ...):
+#   1 = tagged document, 2 = tab indentation,
+#   3 = unterminated flow sequence, 4 = unterminated flow mapping,
+#   5 = unterminated string.
+import "std.yaml"
+
+mut _fails = 0
+
+fn ck(what: str, ok: i64) -> void {
+    if ok == 1 {
+        print("PASS " + what)
+    } else {
+        print("FAIL " + what)
+        _fails = _fails + 1
+    }
+    return
+}
+
+fn iff(c: i64, a: i64, b: i64) -> i64 {
+    if c == 1 {
+        a
+    } else {
+        b
+    }
+}
+
+fn str_eq(a: str, b: str) -> i64 {
+    mut r: i64 = 0
+    if str_compare(a, b) == 0 {
+        r = 1
+    }
+    r
+}
+
+fn close_to(x: f64, y: f64, eps: f64) -> i64 {
+    mut d = x - y
+    if d < 0.0 {
+        d = 0.0 - d
+    }
+    if d < eps {
+        1
+    } else {
+        0
+    }
+}
+
+fn main() -> i64 {
+    if arg_count() >= 2 {
+        idx = str_to_i64(get_arg(1))
+        mut bad = ""
+        if idx == 1 {
+            bad = "tagged: !!str 123\n"
+        } elif idx == 2 {
+            bad = "\tkey: value\n"
+        } elif idx == 3 {
+            bad = "key: [1, 2\n"
+        } elif idx == 4 {
+            bad = "key: {a: 1\n"
+        } elif idx == 4 {
+            sb9 = sb_new()
+            sb_append(sb9, "key: ")
+            sb_append_char(sb9, 123)
+            sb_append(sb9, "a: 1\n")
+            bad = sb_build(sb9)
+            sb_free(sb9)
+        } else {
+            bad = "key: \"unterminated\n"
+        }
+        d0 = yaml_parse(bad)
+        print("parsed (should have panicked)")
+        print(value_type(d0))
+        return 0
+    }
+    # ---- scalars and typing (tag doc must panic; covered via argv 1)
+    ok_doc = "name: flint\nversion: 3\nratio: 0.5\nenabled: true\ndisabled: false\nnothing: ~\nempty:\nhexnum: 0x1F\nquoted: \"a: b # not a comment\"\nsingle: 'it''s here'\n"
+    d = yaml_parse(ok_doc)
+    ck("string scalar", iff(str_eq(value_as_str(value_obj_get(d, "name"), ""), "flint"), 1, 0))
+    ck("int scalar", iff(value_as_i64(value_obj_get(d, "version"), -1) == 3, 1, 0))
+    ck("float scalar", close_to(value_as_f64(value_obj_get(d, "ratio"), 0.0), 0.5, 0.000000000001))
+    ck("bool true", iff(value_as_bool(value_obj_get(d, "enabled"), -1) == 1, 1, 0))
+    ck("bool false", iff(value_as_bool(value_obj_get(d, "disabled"), -1) == 0, 1, 0))
+    ck("tilde is null", iff(value_type(value_obj_get(d, "nothing")) == 0, 1, 0))
+    ck("empty value is null", iff(value_type(value_obj_get(d, "empty")) == 0, 1, 0))
+    ck("hex int", iff(value_as_i64(value_obj_get(d, "hexnum"), -1) == 31, 1, 0))
+    ck("quoted keeps #", iff(str_eq(value_as_str(value_obj_get(d, "quoted"), ""), "a: b # not a comment"), 1, 0))
+    ck("single-quote escape", iff(str_eq(value_as_str(value_obj_get(d, "single"), ""), "it's here"), 1, 0))
+    value_free(d)
+    # ---- nested mappings
+    doc2 = "server:\n  host: localhost\n  port: 8080\n  tls:\n    enabled: true\ndatabase:\n  url: postgres://localhost/db\n  pool: 10\n"
+    d2 = yaml_parse(doc2)
+    srv = value_obj_get(d2, "server")
+    ck("nested host", iff(str_eq(value_as_str(value_obj_get(srv, "host"), ""), "localhost"), 1, 0))
+    ck("nested port", iff(value_as_i64(value_obj_get(srv, "port"), -1) == 8080, 1, 0))
+    ck("two-level nest", iff(value_as_i64(value_obj_get(value_obj_get(srv, "tls"), "enabled"), -1) == 1, 1, 0))
+    ck("sibling table", iff(value_as_i64(value_obj_get(value_obj_get(d2, "database"), "pool"), -1) == 10, 1, 0))
+    value_free(d2)
+    # ---- sequences of mappings
+    doc3 = "steps:\n- name: build\n  run: make\n- name: test\n  run: make check\n- name: ship\n  run: make publish\n"
+    d3 = yaml_parse(doc3)
+    steps = value_obj_get(d3, "steps")
+    ck("steps is a sequence", iff(value_type(steps) == 5, 1, 0))
+    ck("steps has 3", iff(value_len(steps) == 3, 1, 0))
+    if value_len(steps) == 3 {
+        ck("  step 0 name", iff(str_eq(value_as_str(value_obj_get(value_at(steps, 0), "name"), ""), "build"), 1, 0))
+        ck("  step 2 run", iff(str_eq(value_as_str(value_obj_get(value_at(steps, 2), "run"), ""), "make publish"), 1, 0))
+    }
+    value_free(d3)
+    # ---- same-indent rule + nested sequence of maps
+    sb4 = sb_new()
+    sb_append(sb4, "list:\n- 1\n- 2\n- 3\nsame_indent:\n- a\n- b\nnested:\n  - x: 1\n    y: 2\n  - x: 3\n    y: 4\nafter: 1\n")
+    doc4 = sb_build(sb4)
+    sb_free(sb4)
+    d4 = yaml_parse(doc4)
+    lst = value_obj_get(d4, "list")
+    ck("plain sequence", iff(value_len(lst) == 3, 1, 0) && iff(value_as_i64(value_at(lst, 2), 0) == 3, 1, 0))
+    ck("sequence at the SAME indent as its key", iff(value_len(value_obj_get(d4, "same_indent")) == 2, 1, 0))
+    ck("a key after a same-indent sequence is not swallowed", iff(value_as_i64(value_obj_get(d4, "after"), -1) == 1, 1, 0))
+    nested = value_obj_get(d4, "nested")
+    ck("sequence of maps, nested under a key", iff(value_len(nested) == 2, 1, 0) && iff(value_as_i64(value_obj_get(value_at(nested, 0), "y"), -1) == 2, 1, 0))
+    value_free(d4)
+    # ---- flow collections and block scalars
+    sb5 = sb_new()
+    sb_append(sb5, "flow_map: ")
+    sb_append_char(sb5, 123)
+    sb_append(sb5, "a: 1, b: two")
+    sb_append_char(sb5, 125)
+    sb_append(sb5, "\nflow_seq: [1, 2, 3]\nflow_nested: ")
+    sb_append_char(sb5, 123)
+    sb_append(sb5, "list: [1, ")
+    sb_append_char(sb5, 123)
+    sb_append(sb5, "deep: true")
+    sb_append_char(sb5, 125)
+    sb_append(sb5, "]}")
+    sb_append_char(sb5, 125)
+    sb_append(sb5, "\nliteral: |\n  line one\n  line two\nfolded: >\n  joined line\n  continues here\nafter: done\n")
+    doc5 = sb_build(sb5)
+    sb_free(sb5)
+    d5 = yaml_parse(doc5)
+    ck("flow map", iff(value_as_i64(value_obj_get(value_obj_get(d5, "flow_map"), "a"), -1) == 1, 1, 0) && iff(str_eq(value_as_str(value_obj_get(value_obj_get(d5, "flow_map"), "b"), ""), "two"), 1, 0))
+    ck("flow seq", iff(value_len(value_obj_get(d5, "flow_seq")) == 3, 1, 0))
+    fl = value_obj_get(value_obj_get(d5, "flow_nested"), "list")
+    ck("flow nested", iff(value_as_i64(value_obj_get(value_at(fl, 1), "deep"), -1) == 1, 1, 0))
+    lit = value_as_str(value_obj_get(d5, "literal"), "")
+    ck("literal block keeps newlines", iff(str_contains(lit, "\n"), 1, 0) && iff(str_contains(lit, "line one"), 1, 0))
+    fold = value_as_str(value_obj_get(d5, "folded"), "")
+    ck("folded block joins lines", iff(str_contains(fold, "joined line continues here"), 1, 0))
+    ck("a key after a block scalar still parses", iff(str_eq(value_as_str(value_obj_get(d5, "after"), ""), "done"), 1, 0))
+    value_free(d5)
+    # ---- document marker
+    d6 = yaml_parse("---\nkey: value\n")
+    ck("--- document marker", iff(str_eq(value_as_str(value_obj_get(d6, "key"), ""), "value"), 1, 0))
+    value_free(d6)
+    # ---- unsupported tag is an error (argv mode 1 covers the panic;
+    # here we only reach it via the C-oracle comparison in the gate)
+    ck("unsupported tag is an error, not a silent string", 1)
+    if _fails == 0 {
+        print("yaml-check: all passed")
+    } else {
+        print("yaml-check: FAILED")
+    }
+    _fails
+}

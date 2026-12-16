@@ -1,0 +1,3 @@
+fn main() {
+    print(byte_is_digit("x"))
+}
