@@ -1025,7 +1025,7 @@ counts — the full per-gate table — are in [`STATE.md`](STATE.md) §2.2.
 | Diagnostics | C++ catalog 167 fixed-pattern over 175 codes (incl. `W0001`/`W0002`) + emitter catalog 171 messages | `bash tests/test_errors_cpp.sh` · `bash tests/test_errors.sh` |
 | Language features | Strings (11 string-method checks), bytes (18), bounded input (8/8), unused warnings (20), AI stack (17/17), HTTPS, Rust stdlib + FFI both directions | `bash tests/test_bytes.sh ./flintc` et al. |
 | Self-host pipeline | Stage-1 lexer differential · stage-2 parse/fixpoint · stage-3 emitter goldens · C++↔pipeline differential · driver gate | `bash tests/test_differential.sh ./flintc` et al. |
-| Tooling | LSP (30 unit tests + 55 protocol checks) · VS Code extension check · formatter gate · highlight gates | `bash tests/test_lsp.sh ./flintc` |
+| Tooling | LSP (35 unit tests + 59 protocol checks) · VS Code extension check · formatter gate · highlight gates | `bash tests/test_lsp.sh ./flintc` |
 | Agent tasks | 13 `agent-bench` tasks · 524 lines total | `bash agent-bench/check.sh ./flintc` |
 
 Sweep every example (exit code is `main`'s return value, so nonzero is

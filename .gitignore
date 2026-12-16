@@ -4,7 +4,7 @@
 *.bin
 flintc
 /flint
-/.flint/
+.flint/
 flintc_prof
 flintc_prof*
 flintc_bincache

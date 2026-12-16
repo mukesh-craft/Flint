@@ -370,35 +370,260 @@ pub fn location(
     })
 }
 
-/// Completion items: keywords, literals, declarations in the buffer, then
-/// registered builtins. Sorted by kind so the list is stable across keystrokes.
-pub fn completion_items(text: &str) -> Vec<Value> {
-    let mut items: Vec<Value> = Vec::new();
+/// Where the cursor sits, for completion filtering. A completion list that
+/// ignores context suggests functions where types belong (the classic
+/// "abs_f64 offered as a datatype" bug) — clients fuzzy-filter by prefix,
+/// so wrong-context items are exactly the ones that surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionCtx {
+    /// Inside a comment: offer nothing.
+    None,
+    /// Type position (`-> T`, `x: T`, param/struct-field types, `::<T>`):
+    /// types and type declarations only.
+    Type,
+    /// After `.`: method names only.
+    Member,
+    /// Inside an `import "..."` string: module names.
+    Import,
+    /// Ordinary expression/statement position.
+    General,
+}
 
-    for (kw, role) in KEYWORDS {
-        items.push(
-            json!({"label": kw, "kind": super::protocol::completion_kind::KEYWORD, "detail": role}),
-        );
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanState {
+    Code,
+    Str,
+    LineComment,
+    BlockComment,
+}
+
+/// Lexical state at byte offset `end` in `text` (comments/strings aware).
+fn scan_state_at(text: &str, end: usize) -> ScanState {
+    let mut state = ScanState::Code;
+    let mut chars = text[..end].chars().peekable();
+    while let Some(c) = chars.next() {
+        match state {
+            ScanState::LineComment => {
+                if c == '\n' {
+                    state = ScanState::Code;
+                }
+            }
+            ScanState::BlockComment => {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    state = ScanState::Code;
+                }
+            }
+            ScanState::Str => {
+                if c == '\\' {
+                    chars.next();
+                } else if c == '"' {
+                    state = ScanState::Code;
+                }
+            }
+            ScanState::Code => {
+                if c == '#' || (c == '/' && chars.peek() == Some(&'/')) {
+                    state = ScanState::LineComment;
+                } else if c == '/' && chars.peek() == Some(&'*') {
+                    state = ScanState::BlockComment;
+                } else if c == '"' {
+                    state = ScanState::Str;
+                }
+            }
+        }
     }
-    for (lit, role) in LITERALS {
-        items.push(json!({"label": lit, "kind": super::protocol::completion_kind::KEYWORD, "detail": role}));
+    state
+}
+
+/// Is the colon at byte `colon` in masked `prefix` (within one line) a type
+/// colon? Covers fn parameters, variable declarations, struct fields and
+/// top-level globals. Literal colons (`map{"k": v}`, `Pt { x: v }`) are
+/// excluded by the brace-before-colon rule.
+fn is_type_colon(prefix: &str, colon: usize) -> bool {
+    let bytes = prefix.as_bytes();
+    if colon > 0 && bytes[colon - 1] == b':' {
+        return false;
     }
-    for decl in declarations(text) {
-        let mut item = json!({
-            "label": decl.name,
-            "kind": decl.kind.completion_kind(),
-            "detail": format!("{} declared at line {}", decl.kind.label(), decl.line + 1),
-        });
-        item["documentation"] = json!(decl.signature);
-        items.push(item);
+    if bytes.get(colon + 1) == Some(&b'=') {
+        return false;
     }
-    for b in crate::builtins::BUILTINS {
-        items.push(json!({"label": b, "kind": super::protocol::completion_kind::FUNCTION, "detail": "builtin"}));
+    let before = &prefix[..colon];
+    let trimmed = before.trim_start();
+    if trimmed.starts_with("fn ") {
+        let mut depth = 0i32;
+        for c in before.chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        if depth > 0 {
+            return true;
+        }
     }
-    // The short AI/tensor families (ag_*, adam_*, ...) are registered without
-    // a prefix, so they are completed as externals with their own detail.
-    for b in crate::builtins::RAW_EXTERNALS {
-        items.push(json!({"label": b, "kind": super::protocol::completion_kind::FUNCTION, "detail": "C-ABI external"}));
+    if before.contains('{') {
+        return false;
+    }
+    // Declaration pattern: [mut|let|var] name <spaces> :
+    let mut s = trimmed;
+    for kw in ["mut ", "let ", "var "] {
+        if let Some(rest) = s.strip_prefix(kw) {
+            s = rest.trim_start();
+            break;
+        }
+    }
+    let name_len_chars = s.chars().take_while(|c| is_ident_char(*c)).count();
+    let name_bytes = s
+        .char_indices()
+        .nth(name_len_chars)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len());
+    if name_bytes == 0 {
+        return false;
+    }
+    let after_name = &s[name_bytes..];
+    if !after_name.trim_start().starts_with(':') {
+        return false;
+    }
+    // The colon we found is the one right after the name.
+    let colon_in_trimmed = (before.len() - before.trim_start().len())
+        + (trimmed.len() - s.len())
+        + name_bytes
+        + (after_name.len() - after_name.trim_start().len());
+    colon_in_trimmed == colon
+}
+
+/// Classifies the completion context at (line, character).
+pub fn completion_context(text: &str, line: usize, character: usize) -> CompletionCtx {
+    let Some((byte_col, _)) = split_position(text, line, character) else {
+        return CompletionCtx::General;
+    };
+    let mut offset = 0usize;
+    for l in text.lines().take(line) {
+        offset += l.len() + 1;
+    }
+    offset = offset.saturating_add(byte_col).min(text.len());
+    match scan_state_at(text, offset) {
+        ScanState::LineComment | ScanState::BlockComment => return CompletionCtx::None,
+        ScanState::Str => {
+            let raw = text.lines().nth(line).unwrap_or("");
+            let upto = &raw[..byte_col.min(raw.len())];
+            return if upto.trim_start().starts_with("import") {
+                CompletionCtx::Import
+            } else {
+                CompletionCtx::None
+            };
+        }
+        ScanState::Code => {}
+    }
+    let raw = text.lines().nth(line).unwrap_or("");
+    let masked = blank_comments_and_strings(raw);
+    let prefix = &masked[..byte_col.min(masked.len())];
+    let trimmed_end = prefix.trim_end();
+    if trimmed_end.ends_with("::") {
+        return CompletionCtx::Type;
+    }
+    if let Some(arrow) = prefix.rfind("->") {
+        let after = &prefix[arrow + 2..];
+        if after.trim().chars().all(|c| is_ident_char(c) || c.is_whitespace()) {
+            return CompletionCtx::Type;
+        }
+    }
+    // Member access, including a partially typed method (`s.up`): the
+    // suffix after the last dot is a (possibly empty) identifier fragment
+    // whose receiver ends in an identifier, `)` or `]`.
+    if let Some(dot) = trimmed_end.rfind('.') {
+        let after = &trimmed_end[dot + 1..];
+        let before_ok = dot > 0
+            && (trimmed_end[..dot].chars().last().map(is_ident_char).unwrap_or(false)
+                || trimmed_end[..dot].ends_with(')')
+                || trimmed_end[..dot].ends_with(']'));
+        if before_ok && after.chars().all(is_ident_char) {
+            return CompletionCtx::Member;
+        }
+    }
+    if let Some(colon) = prefix.rfind(':') {
+        let after = &prefix[colon + 1..];
+        if after.chars().all(|c| is_ident_char(c) || c.is_whitespace()) && is_type_colon(prefix, colon) {
+            return CompletionCtx::Type;
+        }
+    }
+    CompletionCtx::General
+}
+
+const STRING_METHODS: &[&str] = &[
+    "len", "is_empty", "isempty", "upper", "lower", "capitalize", "title",
+    "trim", "strip", "lstrip", "ltrim", "rstrip", "rtrim", "reverse", "get",
+    "charat", "char_at", "codepointat", "startswith", "starts_with",
+    "endswith", "ends_with", "indexof", "find", "rfind", "last_index_of",
+    "contains", "count", "repeat", "replace", "substring", "slice",
+    "is_ascii", "isascii", "to_i64", "toi64", "to_f64", "tof64", "to_bool",
+    "tobool",
+];
+const MAP_METHODS: &[&str] = &["get", "set", "len", "has"];
+
+/// Completion items filtered by context at the cursor (see CompletionCtx).
+/// The client fuzzy-filters by the typed prefix; the server's job is to
+/// never offer items that are syntactically impossible here.
+pub fn completion_items(text: &str, line: usize, character: usize) -> Vec<Value> {
+    let mut items: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    fn push(items: &mut Vec<Value>, seen: &mut std::collections::HashSet<String>, item: Value) {
+        if let Some(label) = item["label"].as_str() {
+            if seen.insert(label.to_string()) {
+                items.push(item);
+            }
+        }
+    }
+    match completion_context(text, line, character) {
+        CompletionCtx::None => {}
+        CompletionCtx::Import => {
+            for m in ["std.json", "std.toml", "std.yaml", "std.dataframe"] {
+                push(&mut items, &mut seen, json!({"label": m, "kind": super::protocol::completion_kind::MODULE, "detail": "Flint stdlib module"}));
+            }
+        }
+        CompletionCtx::Type => {
+            for (kw, role) in KEYWORDS.iter().filter(|(_, role)| role.starts_with("type:")) {
+                push(&mut items, &mut seen, json!({"label": kw, "kind": super::protocol::completion_kind::KEYWORD, "detail": role}));
+            }
+            for extra in ["bytes", "void"] {
+                push(&mut items, &mut seen, json!({"label": extra, "kind": super::protocol::completion_kind::KEYWORD, "detail": "type"}));
+            }
+            for decl in declarations(text) {
+                if decl.kind == DeclKind::Struct || decl.kind == DeclKind::Enum {
+                    push(&mut items, &mut seen, json!({"label": decl.name, "kind": decl.kind.completion_kind(), "detail": format!("{} declared at line {}", decl.kind.label(), decl.line + 1)}));
+                }
+            }
+        }
+        CompletionCtx::Member => {
+            for m in STRING_METHODS.iter().chain(MAP_METHODS.iter()) {
+                push(&mut items, &mut seen, json!({"label": m, "kind": super::protocol::completion_kind::FUNCTION, "detail": "method"}));
+            }
+        }
+        CompletionCtx::General => {
+            for (kw, role) in KEYWORDS.iter().filter(|(_, role)| !role.starts_with("type:")) {
+                push(&mut items, &mut seen, json!({"label": kw, "kind": super::protocol::completion_kind::KEYWORD, "detail": role}));
+            }
+            for (lit, role) in LITERALS {
+                push(&mut items, &mut seen, json!({"label": lit, "kind": super::protocol::completion_kind::KEYWORD, "detail": role}));
+            }
+            for decl in declarations(text) {
+                let mut item = json!({
+                    "label": decl.name,
+                    "kind": decl.kind.completion_kind(),
+                    "detail": format!("{} declared at line {}", decl.kind.label(), decl.line + 1),
+                });
+                item["documentation"] = json!(decl.signature);
+                push(&mut items, &mut seen, item);
+            }
+            for b in crate::builtins::BUILTINS {
+                push(&mut items, &mut seen, json!({"label": b, "kind": super::protocol::completion_kind::FUNCTION, "detail": "builtin"}));
+            }
+            for b in crate::builtins::RAW_EXTERNALS {
+                push(&mut items, &mut seen, json!({"label": b, "kind": super::protocol::completion_kind::FUNCTION, "detail": "C-ABI external"}));
+            }
+        }
     }
     items
 }

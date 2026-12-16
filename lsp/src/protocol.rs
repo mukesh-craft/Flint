@@ -119,6 +119,7 @@ pub mod completion_kind {
     pub const KEYWORD: u64 = 14;
     pub const ENUM: u64 = 13;
     pub const STRUCT: u64 = 22;
+    pub const MODULE: u64 = 9;
 }
 
 /// `SymbolKind` values (LSP 3.17 §SymbolKind).

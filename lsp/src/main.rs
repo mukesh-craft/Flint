@@ -261,10 +261,15 @@ fn handle(state: &ServerState, msg: &Value) -> Option<Value> {
             None
         }
         "textDocument/completion" => {
-            let (_, text) = doc_of(state, &params);
+            let (uri, text) = doc_of(state, &params);
+            let (line, ch) = position(&params);
+            let mut items = analyzer::completion_items(&text, line, ch);
+            if analyzer::completion_context(&text, line, ch) == analyzer::CompletionCtx::Import {
+                items.extend(local_module_items(state, &uri));
+            }
             Some(response(
                 id.as_ref().unwrap(),
-                json!({"isIncomplete": false, "items": analyzer::completion_items(&text)}),
+                json!({"isIncomplete": false, "items": items}),
             ))
         }
         "textDocument/hover" => {
@@ -697,6 +702,45 @@ fn collect_workspace_files(state: &ServerState) -> Vec<(String, String)> {
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
+/// Local `.fl` modules next to the current document (and at the workspace
+/// root) for import completion: `import "helper"` resolves source-relative
+/// first, so same-directory modules are the useful suggestions.
+fn local_module_items(state: &ServerState, uri: &str) -> Vec<Value> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(p) = uri_to_path(uri) {
+        if let Some(parent) = p.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+    }
+    if let Some(root) = state.root_path.lock().unwrap().clone() {
+        if !dirs.contains(&root) {
+            dirs.push(root);
+        }
+    }
+    let mut seen_stems = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if p.extension().map(|x| x == "fl").unwrap_or(false) {
+                    p.file_stem().map(|s| s.to_string_lossy().to_string())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        names.sort();
+        for stem in names {
+            if seen_stems.insert(stem.clone()) {
+                items.push(json!({"label": stem, "kind": protocol::completion_kind::MODULE, "detail": "local module"}));
+            }
+        }
+    }
+    items
+}
 fn store(state: &ServerState, uri: &str, text: String) {
     let mut gen = state.next_generation.lock().unwrap();
     *gen += 1;
@@ -1106,6 +1150,113 @@ mod tests {
         std::fs::write(base.join("flintc"), "").unwrap();
         assert_eq!(find_flintc_near(&base), Some(base.join("flintc")));
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn completion_in_type_position_offers_only_types() {
+        let state = test_state();
+        let uri = "file:///typepos.fl";
+        state.docs.lock().unwrap().insert(
+            uri.to_string(),
+            Doc {
+                text: "fn f() -> i\n".into(),
+                generation: 1,
+            },
+        );
+        let reply = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":31,"method":"textDocument/completion","params":{
+                "textDocument": {"uri": uri}, "position": {"line": 0, "character": 11}
+            }}),
+        )
+        .unwrap();
+        let labels: Vec<&str> = reply["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["label"].as_str())
+            .collect();
+        assert!(labels.contains(&"i64"), "type list must include i64: {labels:?}");
+        assert!(labels.contains(&"bytes"), "type list must include bytes: {labels:?}");
+        assert!(!labels.contains(&"abs_i64"), "no functions in type position: {labels:?}");
+        assert!(!labels.contains(&"fn"), "no keywords in type position: {labels:?}");
+    }
+
+    #[test]
+    fn completion_after_dot_offers_only_methods() {
+        let state = test_state();
+        let uri = "file:///member.fl";
+        state.docs.lock().unwrap().insert(
+            uri.to_string(),
+            Doc {
+                text: "fn main() {\n    s = \"x\"\n    s.up\n}\n".into(),
+                generation: 1,
+            },
+        );
+        let reply = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":32,"method":"textDocument/completion","params":{
+                "textDocument": {"uri": uri}, "position": {"line": 2, "character": 8}
+            }}),
+        )
+        .unwrap();
+        let labels: Vec<&str> = reply["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["label"].as_str())
+            .collect();
+        assert!(labels.contains(&"upper"), "methods must include upper: {labels:?}");
+        assert!(!labels.contains(&"fn"), "no bare keywords after dot: {labels:?}");
+        assert!(!labels.contains(&"print"), "no free functions after dot: {labels:?}");
+    }
+
+    #[test]
+    fn completion_in_import_string_offers_std_modules() {
+        let state = test_state();
+        let uri = "file:///imp.fl";
+        state.docs.lock().unwrap().insert(
+            uri.to_string(),
+            Doc {
+                text: "import \"std.j\nfn main() {\n}\n".into(),
+                generation: 1,
+            },
+        );
+        let reply = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":33,"method":"textDocument/completion","params":{
+                "textDocument": {"uri": uri}, "position": {"line": 0, "character": 13}
+            }}),
+        )
+        .unwrap();
+        let labels: Vec<&str> = reply["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["label"].as_str())
+            .collect();
+        assert!(labels.contains(&"std.json"), "import context must offer std.json: {labels:?}");
+    }
+
+    #[test]
+    fn completion_in_comment_offers_nothing() {
+        let state = test_state();
+        let uri = "file:///com.fl";
+        state.docs.lock().unwrap().insert(
+            uri.to_string(),
+            Doc {
+                text: "fn main() {\n    // pri\n}\n".into(),
+                generation: 1,
+            },
+        );
+        let reply = handle(
+            &state,
+            &json!({"jsonrpc":"2.0","id":34,"method":"textDocument/completion","params":{
+                "textDocument": {"uri": uri}, "position": {"line": 1, "character": 10}
+            }}),
+        )
+        .unwrap();
+        assert_eq!(reply["result"]["items"].as_array().unwrap().len(), 0);
     }
     #[test]
     fn unknown_method_returns_method_not_found() {

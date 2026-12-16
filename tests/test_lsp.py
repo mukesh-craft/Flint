@@ -335,6 +335,47 @@ def main():
     check("inlayHints show parameter names",
           any("a:" in x for x in hlabels) and any("b:" in x for x in hlabels),
           json.dumps(hints)[:200])
+    # Context-aware completion: type position offers types only (no abs_* junk).
+    type_uri = "file:///gate/typepos.fl"
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": type_uri, "text": "fn f() -> i\n", "version": 1}})
+    tcomp = c.request("textDocument/completion", {
+        "textDocument": {"uri": type_uri}, "position": {"line": 0, "character": 11}})
+    tlabels = {i["label"] for i in (tcomp or {}).get("result", {}).get("items", [])}
+    check("completion in type position offers types only",
+          "i64" in tlabels and "abs_i64" not in tlabels and "fn" not in tlabels,
+          str(sorted(tlabels))[:200])
+
+    # Member position (after a partial method word) offers methods only.
+    mem_uri = "file:///gate/member.fl"
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": mem_uri, "text": "fn main() {\n    s = \"x\"\n    s.up\n}\n", "version": 1}})
+    mcomp = c.request("textDocument/completion", {
+        "textDocument": {"uri": mem_uri}, "position": {"line": 2, "character": 8}})
+    mlabels = {i["label"] for i in (mcomp or {}).get("result", {}).get("items", [])}
+    check("completion after dot offers methods only",
+          "upper" in mlabels and "fn" not in mlabels and "print" not in mlabels,
+          str(sorted(mlabels))[:200])
+
+    # Import-string position offers std modules.
+    imp_uri = "file:///gate/import.fl"
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": imp_uri, "text": "import \"std.j\nfn main() {\n}\n", "version": 1}})
+    icomp = c.request("textDocument/completion", {
+        "textDocument": {"uri": imp_uri}, "position": {"line": 0, "character": 13}})
+    ilabels = {i["label"] for i in (icomp or {}).get("result", {}).get("items", [])}
+    check("completion in import string offers std modules",
+          "std.json" in ilabels, str(sorted(ilabels))[:200])
+
+    # Comment position offers nothing.
+    com_uri = "file:///gate/comment.fl"
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": com_uri, "text": "fn main() {\n    // pri\n}\n", "version": 1}})
+    ccomp = c.request("textDocument/completion", {
+        "textDocument": {"uri": com_uri}, "position": {"line": 1, "character": 10}})
+    check("completion in comment offers nothing",
+          ((ccomp or {}).get("result") or {}).get("items") == [],
+          json.dumps(ccomp)[:200])
     # didChange must refresh diagnostics (full sync).
     c.notify("textDocument/didChange", {
         "textDocument": {"uri": clean_uri, "version": 2},

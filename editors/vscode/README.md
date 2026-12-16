@@ -11,7 +11,7 @@ rename, formatting, workspace symbols, inlay hints, and a Run button.
 | Syntax highlighting (26 TextMate patterns, keywords generated from the compiler lexer) | `syntaxes/flint.tmLanguage.json` |
 | Bracket matching, auto-closing pairs, `#`/`//` comment continuations, region folding | `language-configuration.json` |
 | Red squiggles with real compiler messages | `flint-lsp` (runs `flintc`) |
-| Keyword / type / declaration / 638-builtin completion | `flint-lsp` |
+| Context-aware completion: types in type positions, methods after `.`, modules in imports, full set in expressions | `flint-lsp` |
 | Hover with the declaration signature and its doc comment | `flint-lsp` |
 | Go to definition, find all references, document outline | `flint-lsp` |
 | Signature help with active-parameter tracking | `flint-lsp` |
