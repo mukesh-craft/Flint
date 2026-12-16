@@ -27,7 +27,7 @@
 | Terminal | The app where you type commands to the operating system |
 | Exit code | The number your program ends with; `0` means success |
 
-## 1.0 Problem solving: think first, code second
+## Problem solving: think first, code second
 
 Every program in this book follows the same rhythm, the one professional
 problem-solvers use:
@@ -46,7 +46,7 @@ That order — English, dry-run, code, test — is the spine of this book.
 If you cannot explain your algorithm in plain English, you are not ready
 to code it yet.
 
-## 1.1 Installing Flint (once)
+## Installing Flint (once)
 
 Flint is built from source (it is a young, experimental compiler — version
 0.0.23). You need LLVM 18 or newer, Clang, Python 3, `make`, and `bash`.
@@ -90,7 +90,7 @@ next to the other files. It takes a few minutes the first time.
 > moves into a folder. `ls` lists files. Everything in this book happens
 > from the folder you cloned into (`cd Flint`).
 
-## 1.2 Hello, Flint
+## Hello, Flint
 
 Create a file called `hello.fl` with exactly this text:
 
@@ -134,7 +134,7 @@ is the shape of almost every program in this book:
 program again. What is `x + 1`? If `y` starts at 10 and grows by 5, what
 prints last? Write your predictions, *then* run. Every chapter asks this.
 
-## 1.3 Ways to run a program
+## Ways to run a program
 
 Flint gives you three run modes (same program, different trade-offs):
 
@@ -150,7 +150,7 @@ runs are fast. `flintc` bare (JIT) recompiles every time — best for quick
 experiments on Linux/Termux. On macOS the JIT path is limited; use
 `flint run` or `-o` there. `./flintc --help` lists every flag.
 
-## 1.4 When things go wrong (your first error)
+## When things go wrong (your first error)
 
 Everyone writes a wrong program first. Here is this book's first deliberate
 mistake — a type that does not exist in Flint:

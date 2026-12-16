@@ -21,7 +21,7 @@
 | Escape | A closure outliving its defining function |
 | Function value | A function used as data (passed, stored, returned) |
 
-## 12.1 Lambdas and captures
+## Lambdas and captures
 
 ```flint
 fn main() -> i64 {
@@ -45,7 +45,7 @@ fn main() -> i64 {
 do not affect the closure. Parameters can be annotated: `|x: i64| x + x`.
 A lambda is a value like any other — assign it, copy it (`m = l`), call it.
 
-## 12.2 Functions as values
+## Functions as values
 
 ```flint
 fn inc(x: i64) -> i64 { return x + 1 }
@@ -71,7 +71,7 @@ fn main() -> i64 {
 can be passed where that type is expected — including a lambda literal
 inline at the call.
 
-## 12.3 Escaping closures
+## Escaping closures
 
 ```flint
 fn make_adder(k: i64) -> fn(i64) -> i64 {

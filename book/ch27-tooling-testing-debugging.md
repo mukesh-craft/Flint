@@ -12,7 +12,7 @@
 - Diagnostics come from fixed catalogs (167 fixed-pattern over 175 stable codes in the C++ compiler); warnings (`W0001`/`W0002`) never fail a build.
 - `fn test_*` functions run under `flintc --test`. There is no debug adapter (DAP) yet — debugging is diagnostics, prints, and small reproductions.
 
-## 27.1 Run modes, stated exactly
+## Run modes, stated exactly
 
 | Command | Behaviour |
 |---|---|
@@ -28,7 +28,7 @@
 arguments after `--` go to your program (`./flint run app.fl -- a b`), and
 `-o` refuses to overwrite the source file itself.
 
-## 27.2 Formatting, documentation, and the editor
+## Formatting, documentation, and the editor
 
 ```bash
 python3 flint-fmt app.fl            # formatted output to stdout
@@ -46,7 +46,7 @@ for top-level declarations, parameter inlay hints, folding, workspace
 symbol search, and a Run command. Its limits are stated in
 `editors/vscode/README.md` — read them before assuming a feature exists.
 
-## 27.3 Reading diagnostics
+## Reading diagnostics
 
 A diagnostic carries a stable code, a message, a span
 (`file:line:column`), and often a `help:` line. The catalogues are the
@@ -58,7 +58,7 @@ the catalogue but never fail a build; silence them with `--no-warn-unused`
 or by prefixing the name with `_`. The compiler's design rule is one error
 per input — a rejected program produces one diagnostic, not a cascade.
 
-## 27.4 A debugging procedure
+## A debugging procedure
 
 1. **Read the first diagnostic only.** Note its code and span. Fix that; rerun. Later messages are usually consequences.
 2. **Shrink the program.** Delete halves until the failure remains in the smallest possible text (a "minimal reproduction"). Most bugs become obvious at this size.
@@ -71,7 +71,7 @@ reports zero violations), `--check-bce` (shows which safety checks survive
 optimisation), `--print-size` (attributes a freshly linked artifact's
 bytes), `--parallel N` (parallel import scanning).
 
-## 27.5 Measuring compile time honestly
+## Measuring compile time honestly
 
 Numbers without method are advertising. The repo's own rules, which this
 book follows: same-session medians, device and date recorded, controls

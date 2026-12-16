@@ -5,7 +5,7 @@
 > 2. `W0001` consequence for the build?
 > 3. First debugging step?
 
-## 28.1 Capstone: a word-count tool
+## Capstone: a word-count tool
 
 **Problem (English first).** Given a file path and a word, print (a) how
 many times the word occurs in the file, case-insensitively, and (b) the
@@ -56,7 +56,7 @@ Extend it (each is a small, well-defined step): count lines
 from `get_arg(3)`, or make matching whole-word only (scan bytes with
 `get(i)` and check neighbours — Chapter 19's patience applies).
 
-## 28.2 What Flint deliberately does not do
+## What Flint deliberately does not do
 
 A book that only praises its language teaches nothing. The following are
 current, stated limits of Flint 0.0.23 — each is also recorded in
@@ -82,7 +82,7 @@ current, stated limits of Flint 0.0.23 — each is also recorded in
   between releases. Single-maintainer project; check `STATE.md` for the
   live queue before relying on a roadmap item.
 
-## 28.3 Where to go next
+## Where to go next
 
 Work through `tutorial/` (eight lessons), read `examples/` in the order
 their names suggest (start with `hello.fl`, `arrays.fl`, `structs.fl`),

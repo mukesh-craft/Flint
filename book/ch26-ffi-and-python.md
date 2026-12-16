@@ -20,7 +20,7 @@
 | Extern declaration | Flint's promise of a C function's signature |
 | Object file | A compiled `.o` with exported symbols |
 
-## 26.1 Calling C from Flint
+## Calling C from Flint
 
 Write `ffi_helper.c` next to your program:
 
@@ -60,7 +60,7 @@ by C is outside Flint's ownership/borrow guarantees — the dynamic
 Aegis checks still guard leases themselves, but a C bug can corrupt
 anything, including Flint memory.
 
-## 26.2 Calling Flint from C (reverse FFI)
+## Calling Flint from C (reverse FFI)
 
 A Flint module with **no `main`** compiles to an object exporting
 unmangled functions (`./flintc lib.fl -o lib.o`):
@@ -84,7 +84,7 @@ int main(void) {
 Link them together and C drives Flint code. Both directions are gated
 (`tests/test_rust_ffi.sh`): Flint→Rust and Rust→Flint.
 
-## 26.3 Python blocks (AOT only)
+## Python blocks (AOT only)
 
 ```flint
 fn main() -> i64 {

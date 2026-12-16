@@ -21,7 +21,7 @@
 | Tape | The graph of operations `ag_*` records for backward() |
 | f32 tensor | Half the memory; computes in double, narrows on store |
 
-## 25.1 Tensors, f64 and f32
+## Tensors, f64 and f32
 
 ```flint
 fn main() -> i64 {
@@ -46,7 +46,7 @@ reductions, reshape/transpose, and matmul (`flt_matmul`, plus
 compare against; `blas_available()` reports the live path) fill out the
 `flt_*` surface listed in the top-level README's ML section.
 
-## 25.2 Autograd in six lines (and its two traps)
+## Autograd in six lines (and its two traps)
 
 ```flint
 fn main() -> i64 {
@@ -74,7 +74,7 @@ Gradients are verified against central finite differences in
 `tests/gradcheck.c` (f64 and f32) — that check, not loss curves, is the
 evidence the tape is right.
 
-## 25.3 Layers, optimizers, and what "verified" means here
+## Layers, optimizers, and what "verified" means here
 
 The runtime ships conv2d (NCHW), pooling, batch/layer/RMS norms, softmax,
 dropout, initializers, Adam, SGD-with-momentum, and MSE loss/gradient —

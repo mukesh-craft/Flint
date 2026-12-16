@@ -21,7 +21,7 @@
 | Exhaustive | Every variant handled — compiler-enforced |
 | Pattern | The left side of a match arm (`Opt.Some(x)`) |
 
-## 10.1 Variants with and without payloads
+## Variants with and without payloads
 
 ```flint
 enum Opt { None, Some(i64) }
@@ -53,7 +53,7 @@ carry values bound by the pattern (`x`). `match` as an expression returns
 the chosen arm's value. Forget an arm and the program does not compile —
 exhaustiveness is checked, which is the point.
 
-## 10.2 Match as a statement, and equality
+## Match as a statement, and equality
 
 ```flint
 enum Option {

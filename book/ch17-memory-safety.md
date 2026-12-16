@@ -21,7 +21,7 @@
 | Lease | A generational handle from `aegis_alloc` to tracked memory |
 | Generation | A counter bumped on free; stale tickets mismatch and panic |
 
-## 11.1 Moves: using a string spends it
+## Moves: using a string spends it
 
 ```flint
 fn main() -> i64 {
@@ -51,7 +51,7 @@ Integers (`i64`) are plain copies — moving them copies the number. Owned
 heap values (strings, arrays, bytes, handles) move instead. The compiler
 tells you the moment you use a spent name; it is never a runtime surprise.
 
-## 11.2 Borrows: look, don't touch
+## Borrows: look, don't touch
 
 ```flint
 fn main() -> i64 {
@@ -81,7 +81,7 @@ Borrow checking catches use-after-move and conflicting access at compile
 time. References are for *looking*; the codecision about who owns the data
 stays explicit (Chapter 14 threads lean on exactly these rules).
 
-## 11.3 Aegis leases: the runtime backstop
+## Aegis leases: the runtime backstop
 
 Some misuse is invisible statically — a handle laundered through
 arithmetic, an FFI escape, a dynamic free. Aegis leases track allocations
@@ -122,7 +122,7 @@ fn main() -> i64 {
 }
 ```
 
-## 11.4 Checks, `--unsafe`, and honest scope
+## Checks, `--unsafe`, and honest scope
 
 Bounds, overflow, division-by-zero, and lease checks are **on by default**
 and this is a deliberate speed-for-safety trade (measured in the repo

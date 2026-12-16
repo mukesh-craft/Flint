@@ -19,7 +19,7 @@
 | Error flag | Set by file calls on failure; read with `err_occurred()` |
 | Round-trip | Write a file, read it back, compare |
 
-## 15.1 Write, check, read back
+## Write, check, read back
 
 ```flint
 fn main() -> i64 {
@@ -55,7 +55,7 @@ line2
 `read_file` returns a heap string — free it. A missing file sets the flag
 and returns `""` (Chapter 10): never use the result before checking.
 
-## 15.2 Working with real files
+## Working with real files
 
 Programs take paths from arguments (Chapter 18): `path = get_arg(1)`,
 guard with `arg_count()`, check `exists(path)` before reading, and report

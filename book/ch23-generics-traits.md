@@ -20,7 +20,7 @@
 | Trait | A named set of method signatures |
 | Turbofish (`::<T>`) | Explicit type arguments at a call site |
 
-## 13.1 Generic functions
+## Generic functions
 
 ```flint
 fn max<T>(a: T, b: T) -> T {
@@ -67,7 +67,7 @@ fn main() -> i64 {
 hi
 ```
 
-## 13.2 Traits: signatures first, functions second
+## Traits: signatures first, functions second
 
 ```flint
 struct Circle { r: i64 }

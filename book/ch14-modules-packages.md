@@ -19,7 +19,7 @@
 | Package | A folder with a `flint.toml` manifest of dependencies |
 | Cache | `~/.cache/flint_pkgs` — fetched dependencies live here |
 
-## 15.1 Local modules
+## Local modules
 
 `helper.fl` (in the same folder as your program):
 
@@ -51,7 +51,7 @@ first — Chapter 22 notes why that matters), then the working directory.
 Plain path imports (`import "sub/helper"`) resolve relative to the
 importing file.
 
-## 15.2 Packages with flint.toml
+## Packages with flint.toml
 
 ```toml
 # flint.toml (next to your program)
@@ -69,7 +69,7 @@ reproducible. There are no package subcommands — fetching is a build
 step, and `--offline` is a flag. The registry gate (`tests/test_registry.sh`)
 exercises fetch/pin/offline against local fixtures.
 
-## 15.3 Project layout that scales
+## Project layout that scales
 
 ```
 myapp/

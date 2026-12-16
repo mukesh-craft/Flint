@@ -20,7 +20,7 @@
 | Literal | A constructed value: `Pt { x: 3, y: 4 }` |
 | Dot access | `p.x` reads a field |
 
-## 8.1 Declaring and using structs
+## Declaring and using structs
 
 ```flint
 struct Pt {
@@ -50,7 +50,7 @@ The declaration lists field names and types once. Each literal must name
 every field. `q` is a *new* point built from `p`'s fields — structs are
 values you construct, not references to a shared object.
 
-## 8.2 Structs inside functions
+## Structs inside functions
 
 Functions take and return structs like any other type:
 

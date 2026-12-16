@@ -19,7 +19,7 @@
 | Range | `range(n)` = `0..n-1`; `range(a, b)` = `a..b-1` |
 | Infinite loop | A loop whose condition never becomes false |
 
-## 6.1 Counting with for
+## Counting with for
 
 ```flint
 fn main() -> i64 {
@@ -49,7 +49,7 @@ Dry-run it before running (the CSE habit): `total` adds only odd `i`:
 0(skip) 1→1, 2(skip), 3→4, 4(skip), 5→9, 6(skip), 7→16, 8(skip), 9→25.
 `range(10)` is `0..9`; `range(2, 5)` is `2, 3, 4` — end excluded.
 
-## 6.2 Repeating with while
+## Repeating with while
 
 ```flint
 fn main() -> i64 {
@@ -82,7 +82,7 @@ Every `while` needs visible progress toward `false` — here `k += 1` and
 `countdown -= 1`. Remove one and the program runs forever (you'd stop it
 with Ctrl+C; the *task* at the end of this chapter won't ask you to).
 
-## 6.3 break, and for-in over a collection
+## break, and for-in over a collection
 
 ```flint
 fn main() -> i64 {

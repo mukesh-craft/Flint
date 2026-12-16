@@ -21,7 +21,7 @@
 | Byte | One unit of storage; `é` is 2 bytes in UTF-8 |
 | Heap-owned | Allocated at runtime; the caller must free it |
 
-## 4.1 Escapes and interpolation
+## Escapes and interpolation
 
 ```flint
 fn main() -> i64 {
@@ -58,7 +58,7 @@ Read the rules off the example:
   needs them. This is the single most surprising rule in Flint — learn it now.
 - Length counts bytes: `é` has length **2**, not 1. Indexes count bytes too.
 
-## 4.2 String methods
+## String methods
 
 Methods are zero-cost sugar (`s.upper()` is exactly `str_to_upper(s)`),
 rewritten at parse time. Lengths/indexes are byte-based; case methods work
@@ -88,7 +88,7 @@ Predict each line on paper first (byte indexes! `substring(2, 7)` on
 `"  Hello, Flint  "` starts at the space before `H`), then run and compare.
 Multi-word methods accept both spellings (`startswith`/`starts_with`).
 
-## 4.3 A palindrome check, and owning strings
+## A palindrome check, and owning strings
 
 ```flint
 fn main() -> i64 {

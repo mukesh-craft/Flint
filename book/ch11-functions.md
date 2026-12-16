@@ -22,7 +22,7 @@
 | Recursion | A function calling itself on a smaller problem |
 | Scope | Where a name is visible (inside its function/block) |
 
-## 7.1 Defining and calling
+## Defining and calling
 
 ```flint
 fn add(a: i64, b: i64) -> i64 {
@@ -53,7 +53,7 @@ Explain-before-code drill: in plain English, `add` "takes two integers
 and hands back their sum". If you can't say that sentence, don't write
 the function yet — the code follows the English.
 
-## 7.2 Recursion: trust the smaller case
+## Recursion: trust the smaller case
 
 ```flint
 fn fib(n: i64) -> i64 {
@@ -109,7 +109,7 @@ fn main() -> i64 {
 0
 ```
 
-## 7.3 Testing your own functions
+## Testing your own functions
 
 Prefix a function with `test_` and `flintc --test` runs it like a test
 case (printing its return value; `0` = pass by convention in these

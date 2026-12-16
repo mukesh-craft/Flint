@@ -19,7 +19,7 @@
 | Encode | Value tree → text |
 | Accessor | A typed getter with a default for mismatches |
 
-## 20.1 JSON both ways
+## JSON both ways
 
 ```flint
 import "std.json"
@@ -53,7 +53,7 @@ same tree — `value_path(v, "server.http.port")` walks dotted paths in all
 of them. Free what you parse (`value_free`) and what you encode
 (`value_free_string`) exactly once.
 
-## 20.2 A DataFrame in twenty lines
+## A DataFrame in twenty lines
 
 ```flint
 import "std.dataframe"

@@ -19,7 +19,7 @@
 | Condition | The boolean question an `if` asks |
 | Expression-if | `if` used as a value-producing expression |
 
-## 5.1 if / elif / else statements
+## if / elif / else statements
 
 ```flint
 fn main() -> i64 {
@@ -43,7 +43,7 @@ Read it as a questionnaire: "Is `x > 10`? No. Is `x > 5`? Yes → run this
 block, skip the rest." Exactly one branch runs — or none, if there is no
 `else` and no condition holds. Comparisons: `== != < > <= >=`.
 
-## 5.2 if as an expression
+## if as an expression
 
 ```flint
 fn main() -> i64 {
@@ -63,7 +63,7 @@ fn main() -> i64 {
 An if-expression must produce a value on *both* sides. This is how Flint
 replaces the ternary operator of other languages.
 
-## 5.3 Guard patterns with short-circuiting
+## Guard patterns with short-circuiting
 
 ```flint
 fn main() -> i64 {

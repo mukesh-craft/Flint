@@ -21,7 +21,7 @@
 | Shadowing | Redeclaring a visible name — Flint rejects it (E0135); there is no shadow-declaration |
 | Lifetime | How long a name/value exists |
 
-## 13.1 Block scope
+## Block scope
 
 This does **not** compile:
 
@@ -66,7 +66,7 @@ copy made). With an immutable outer `x`, that inner assignment is a
 compile error (`cannot assign to immutable 'x'`) — the compiler protects
 you from accidentally "changing" a constant.
 
-## 13.2 Globals and locals
+## Globals and locals
 
 Top-level declarations are globals, visible across the file (Chapter 15
 modules extend this across files):

@@ -20,7 +20,7 @@
 | Sorted | Ascending (`sort_i64`) so binary search applies |
 | Linear search | Check each element in order until found |
 
-## 19.1 A stack on a vec
+## A stack on a vec
 
 ```flint
 fn main() -> i64 {
@@ -46,7 +46,7 @@ Push 10, 20, 30 → pop yields 30, 20 (last in, first out). Peeking is
 `vec_get` at the last index. Classic use: reversing (next section),
 undo stacks, and parenthesis matching.
 
-## 19.2 Reversing text with a stack
+## Reversing text with a stack
 
 ```flint
 fn main() -> i64 {
@@ -75,7 +75,7 @@ tnilf
 Push every byte, pop them all into the builder — order flips. (Bytes, not
 characters — Chapter 6's byte rule applies to `get` too.)
 
-## 19.3 Queues, sorting, searching
+## Queues, sorting, searching
 
 A queue over a vec with a head index: enqueue appends, dequeue advances
 the head — first in, first out. Sorting a vec in place is one builtin

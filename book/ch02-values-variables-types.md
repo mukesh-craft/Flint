@@ -22,7 +22,7 @@
 | Immutable | Cannot be reassigned after declaration |
 | Inference | The compiler figuring out the type from the value |
 
-## 2.1 Literals: writing values directly
+## Literals: writing values directly
 
 ```flint
 fn main() -> i64 {
@@ -57,7 +57,7 @@ Notes a beginner must internalize:
   booleans behave as 0/1 values while keeping their own type.
 - Text needs double quotes: `"text"`. Bare words are names, not text.
 
-## 2.2 Variables: naming values
+## Variables: naming values
 
 ```flint
 fn main() -> i64 {
@@ -110,7 +110,7 @@ Variables you never read get a warning (`W0001`), and prefixing with `_`
 **Naming:** letters, digits, and `_`; must not start with a digit.
 Names are case-sensitive (`Total` and `total` differ).
 
-## 2.3 print shows types differently than you'd expect
+## print shows types differently than you'd expect
 
 `print` takes strings, integers, and floats (Chapter 18 covers the
 `format*` shims). Note that `print(3.0)` shows `3`: the value is an

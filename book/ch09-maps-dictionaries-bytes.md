@@ -19,7 +19,7 @@
 | Dictionary | Another word for a key→value map |
 | Byte buffer | Fixed mutable storage of raw bytes |
 
-## 9.1 Maps: counting with a dictionary
+## Maps: counting with a dictionary
 
 ```flint
 fn main() -> i64 {
@@ -48,7 +48,7 @@ for missing keys in this version. (A runtime-level `map_new`/`map_get`/
 `map_set`/`map_has`/`map_len`/`map_free` API also exists, used in
 Chapter 18's collections tour.)
 
-## 9.2 Bytes: raw storage, still checked
+## Bytes: raw storage, still checked
 
 ```flint
 fn main() -> i64 {

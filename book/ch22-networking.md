@@ -20,7 +20,7 @@
 | Status code | Server's numeric answer (`200` = OK) |
 | HTTPS | HTTP over TLS encryption with certificate verification |
 
-## 22.1 Fetching a page
+## Fetching a page
 
 ```flint-compile
 // linkflags: -lcurl

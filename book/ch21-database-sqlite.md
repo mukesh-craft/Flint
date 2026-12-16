@@ -20,7 +20,7 @@
 | Row / column | One record / one field inside it |
 | NULL | SQL's "no value" — reads back as an empty string here |
 
-## 21.1 A complete database round-trip
+## A complete database round-trip
 
 ```flint
 // linkflags: -lsqlite3
@@ -70,7 +70,7 @@ the gate fixture `tests/t_sqlite.fl`'s contract, kept deliberately).
 This chapter uses fixed strings only; treat any future user-input query
 as a security design task, not a string-formatting exercise.
 
-## 21.2 When to use a database (vs a file)
+## When to use a database (vs a file)
 
 Files (Chapter 15) suit text you own end-to-end. Reach for SQLite when
 data must be *queried* (WHERE/ORDER BY), updated row-by-row, or kept

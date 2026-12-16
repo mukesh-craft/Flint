@@ -20,7 +20,7 @@
 | Join | Wait for a thread to finish |
 | Handoff | Sending a value through a channel instead of sharing memory |
 
-## 14.1 One worker, one channel
+## One worker, one channel
 
 ```flint
 fn worker(a: i64) -> i64 {
@@ -48,7 +48,7 @@ fn main() -> i64 {
 `thread_join` waits for it. Values crossing threads are copied (`i64`) or
 passed by handle — join threads before freeing anything they touch.
 
-## 14.2 The rules that keep it safe
+## The rules that keep it safe
 
 - **No capturing closures in threads.** The entry ABI is a function
   pointer plus one copied `i64`.

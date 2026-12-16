@@ -19,7 +19,7 @@
 | Status code | `input_status()` result: 0 ok, 1 EOF, 2 too-long, 5 not-a-number, … |
 | argv | The argument vector your program was launched with |
 
-## 16.1 Bounded line input
+## Bounded line input
 
 ```flint
 // stdin: Bo|30
@@ -54,7 +54,7 @@ range · 7 embedded NULs skipped). Numeric helpers require the *whole* line
 to parse — `"12abc"` is an error, never a partial `12`. The caller owns
 the string from `input()` (`str_free` it).
 
-## 16.2 Arguments
+## Arguments
 
 Forward arguments after `--`: `./flint run app.fl -- one two`, or
 `./flintc app.fl -- one two` in JIT mode. Guard before indexing:
@@ -79,7 +79,7 @@ hi World
 (`get_arg(0)` is the program path; `get_argv()` hands the raw vector to
 the `cli_*` parser below.)
 
-## 16.3 The cli parser
+## The cli parser
 
 ```flint
 fn main() -> i64 {

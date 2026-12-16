@@ -20,7 +20,7 @@
 | Truncate | Drop the fractional part toward zero |
 | Panic | A loud runtime stop with a message (never silent corruption) |
 
-## 3.1 Arithmetic and precedence
+## Arithmetic and precedence
 
 ```flint
 fn main() -> i64 {
@@ -59,7 +59,7 @@ fn main() -> i64 {
 Mixed int/float arithmetic promotes to float. Keep types explicit at
 boundaries (`x: i64 = ...`) when it matters.
 
-## 3.2 Comparisons and logic return booleans
+## Comparisons and logic return booleans
 
 ```flint
 fn main() -> i64 {
@@ -89,7 +89,7 @@ Booleans print as `1`/`0`. `&&`/`||` short-circuit (the right side is
 skipped when the left decides the answer) — important when the right side
 could panic: `x != 0 && 10 / x > 1` is safe.
 
-## 3.3 Checked arithmetic: panics are a feature
+## Checked arithmetic: panics are a feature
 
 ```flint-panic
 fn main() -> i64 {

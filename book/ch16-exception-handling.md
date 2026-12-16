@@ -21,7 +21,7 @@
 | Error flag | A per-operation flag set by C-style runtime calls; read via `err_occurred()` |
 | Exit code | `main`'s return value as seen by the shell (`0` = success) |
 
-## 10.1 try and ? unwrap an Option
+## try and ? unwrap an Option
 
 ```flint
 enum Option {
@@ -70,7 +70,7 @@ This compiles — then panics at runtime. That is the design: impossible
 states stop the program immediately instead of flowing downstream as
 silently wrong values.
 
-## 10.2 The error flag for C-style calls
+## The error flag for C-style calls
 
 File functions don't panic on a missing file; they set a flag:
 
@@ -92,7 +92,7 @@ The pattern to memorize: **call → check `err_occurred()` → then use the
 result.** Chapter 17 builds real file handling on this. (The flag is
 per-operation: check it immediately after the call you care about.)
 
-## 10.3 Panics: the loud failure catalogue
+## Panics: the loud failure catalogue
 
 | Mistake | What happens (default checks) |
 |---|---|

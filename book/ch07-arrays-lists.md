@@ -21,7 +21,7 @@
 | Consume | `for x in a` moves the array; it's spent after one pass |
 | Builder | A growable buffer you append to piece by piece |
 
-## 7.1 Arrays: index, length, one pass
+## Arrays: index, length, one pass
 
 ```flint
 fn main() -> i64 {
@@ -54,7 +54,7 @@ max climbs 10→20→30→40. Indexes are 0-based; `a[4]` panics (bounds check).
 Because `for x in a` consumes `a`, gather everything you need in that one
 pass — a second loop over `a` is a compile error (Chapter 17).
 
-## 7.2 vec: the growable list
+## vec: the growable list
 
 ```flint
 fn main() -> i64 {
@@ -84,7 +84,7 @@ fn main() -> i64 {
 last element, `get`/`set` index it. Note the *function-call* style —
 `vec_push(v, x)`, not `v.push(x)`. Free it with `vec_free` when done.
 
-## 7.3 The string builder
+## The string builder
 
 Repeated `s = s + piece` copies the whole string every time — quadratic
 in a loop (the compiler's own known limitation, stated in `REQUIREMENTS.md`).
