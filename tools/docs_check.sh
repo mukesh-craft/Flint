@@ -36,8 +36,8 @@ check "mirrors total" 628 "$(cat "$ROOT"/benchmarks/*.c "$ROOT"/benchmarks/*.cpp
 check "fib_iter total" 122 "$(( $(lines benchmarks/fib_iter.fl) + $(lines benchmarks/fib_iter.c) + $(lines benchmarks/fib_iter.cpp) + $(lines benchmarks/fib_iter.py) + $(lines benchmarks/fib_iter.rs) ))"
 check "tutorial files" 8 "$(ls "$ROOT"/tutorial/0*.fl | wc -l | tr -d ' ')"
 check "tutorial lines" 211 "$(cat "$ROOT"/tutorial/0*.fl | wc -l | tr -d ' ')"
-check "agent-bench tasks" 136 "$(find "$ROOT"/agent-bench/task-* -type f | xargs cat | wc -l | tr -d ' ')"
-check "agent-bench total" 160 "$(find "$ROOT"/agent-bench -type f | xargs cat | wc -l | tr -d ' ')"
+check "agent-bench tasks" 409 "$(find "$ROOT"/agent-bench/task-* -type f | xargs cat | wc -l | tr -d ' ')"
+check "agent-bench total" 524 "$(find "$ROOT"/agent-bench -type f | xargs cat | wc -l | tr -d ' ')"
 if compgen -G "$ROOT/stage3/ladder/*.ll" > /dev/null; then
   check "ladder goldens" 21 "$(ls "$ROOT"/stage3/ladder/*.ll | wc -l | tr -d ' ')"
 else

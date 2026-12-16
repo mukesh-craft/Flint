@@ -1,0 +1,16 @@
+fn main() -> i64 {
+    name = input("Name: ")
+    if input_status() != 0 {
+        print("could not read a line")
+        return 1
+    }
+    print("hello {name}")
+    str_free(name)
+    n = input_i64("Age: ")
+    if input_status() != 0 {
+        print("that was not a whole number")
+        return 2
+    }
+    print(n * 2)
+    0
+}

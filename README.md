@@ -1020,7 +1020,7 @@ counts — the full per-gate table — are in [`STATE.md`](STATE.md) §2.2.
 | Language features | Strings (11 string-method checks), bytes (18), bounded input (8/8), unused warnings (20), AI stack (17/17), HTTPS, Rust stdlib + FFI both directions | `bash tests/test_bytes.sh ./flintc` et al. |
 | Self-host pipeline | Stage-1 lexer differential · stage-2 parse/fixpoint · stage-3 emitter goldens · C++↔pipeline differential · driver gate | `bash tests/test_differential.sh ./flintc` et al. |
 | Tooling | LSP (21 unit tests + 34 protocol checks) · VS Code extension check · formatter gate · highlight gates | `bash tests/test_lsp.sh ./flintc` |
-| Agent tasks | 5 `agent-bench` tasks · 160 lines total | `bash agent-bench/check.sh ./flintc` |
+| Agent tasks | 13 `agent-bench` tasks · 524 lines total | `bash agent-bench/check.sh ./flintc` |
 
 Sweep every example (exit code is `main`'s return value, so nonzero is
 *expected* for demos that prove loud failure — `aegis_*` panics,
@@ -1056,7 +1056,7 @@ symbols.
 | `tools/` | Bench harnesses, formatter/docs helpers, SBOM, highlight script, docs-sync check |
 | `editors/` | VS Code extension, Vim/Neovim syntax + LSP setup, nano syntax for Termux |
 | `docs/` | Safety guarantees, error catalogs, design philosophy, roadmaps, tiers |
-| `agent-bench/` | 5 agent-coding tasks with references and a checker |
+| `agent-bench/` | 13 agent-coding tasks with references, expected outputs, and a two-mode checker |
 | `fuzz/`, `bench/` | Fuzz corpus/driver; compile-time benchmark and perf gate |
 
 ## Documentation
@@ -1128,8 +1128,9 @@ claim. A star helps others discover the project.
 
 ```bash
 bash tests/run_tutorial.sh ./flintc  # 8 runnable lessons in tutorial/ (8/8 on the gate device)
-bash agent-bench/check.sh ./flintc    # 5 tasks; add solution.fl per task first
+bash agent-bench/check.sh ./flintc    # 13 tasks; add solution.fl per task first
                                       # (checker SKIPs tasks without one)
+bash agent-bench/check.sh --reference ./flintc  # harness self-check: every reference must PASS
 ```
 
 ## Project provenance and AI assistance

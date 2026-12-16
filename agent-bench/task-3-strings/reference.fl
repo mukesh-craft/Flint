@@ -4,5 +4,7 @@ fn main() -> i64 {
     print(if s.reverse() == s { 1 } else { 0 })
     print(s.upper())
     print(s.indexof("car"))
+    print(s.count("a"))
+    print(s.replace("race", "fast"))
     0
 }

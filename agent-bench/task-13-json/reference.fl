@@ -1,0 +1,11 @@
+import "std.json"
+
+fn main() -> i64 {
+    text = "{{\"name\": \"flint\", \"v\": 42}}"
+    v = json_parse(text)
+    s = value_encode(v, 2)
+    print(s)
+    value_free_string(s)
+    value_free(v)
+    0
+}

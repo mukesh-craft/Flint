@@ -9,6 +9,13 @@ fn main() -> i64 {
         p *= i
     }
     print(p)
+    mut e: i64 = 0
+    for i in range(1, 101) {
+        if i % 2 == 0 {
+            e += i
+        }
+    }
+    print(e)
     print(if s > p { 1 } else { 0 })
     0
 }

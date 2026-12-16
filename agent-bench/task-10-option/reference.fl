@@ -1,0 +1,15 @@
+enum Option {
+    None,
+    Some(i64),
+}
+
+fn main() -> i64 {
+    x = Option.Some(42)
+    print(try x)
+    y = Option.Some(7)
+    val = y?
+    print(val)
+    z = Option.Some(42)
+    print(if x == z { 1 } else { 0 })
+    0
+}

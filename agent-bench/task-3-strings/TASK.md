@@ -1,9 +1,13 @@
 # Task 3 — Strings
-Write a Flint program in `solution.fl` (with `fn main`) that prints exactly:
-- the length of "racecar"
-- 1 if "racecar" reversed equals "racecar", else 0
-- "racecar" uppercased
-- the index of "car" inside "racecar" (or -1)
+Write a Flint program in `solution.fl` (with `fn main`) that prints exactly,
+for `s = "racecar"`:
+- the length of `s`
+- 1 if `s` reversed equals `s`, else 0
+- `s` uppercased
+- the index of "car" inside `s` (or -1)
+- how many times "a" occurs in `s`
+- `s` with "race" replaced by "fast"
 
+No other output. Exit 0.
 Ideas you'll need: string methods (`.len()`, `.reverse()`, `.upper()`,
-`.indexof()`), `==`, `print`. Try `flintc api strings` for the full list.
+`.indexof()`, `.count()`, `.replace()`), `==`, `print`.

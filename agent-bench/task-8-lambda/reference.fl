@@ -1,0 +1,9 @@
+fn main() -> i64 {
+    dbl = |n| n + n
+    base = 100
+    addb = |n| n + base
+    print(dbl(21))
+    print(addb(5))
+    print(dbl(addb(0)))
+    0
+}

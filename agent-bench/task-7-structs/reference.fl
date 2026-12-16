@@ -1,0 +1,11 @@
+struct Pt { x: i64, y: i64 }
+
+fn main() -> i64 {
+    p = Pt { x: 3, y: 4 }
+    print(p.x + p.y)
+    print(p.x * p.x + p.y * p.y)
+    q = Pt { x: p.y, y: p.x }
+    print(q.x)
+    print(q.y)
+    0
+}

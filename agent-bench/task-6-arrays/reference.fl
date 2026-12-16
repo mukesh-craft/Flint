@@ -1,0 +1,15 @@
+fn main() -> i64 {
+    a = [10, 20, 30, 40]
+    print(a[0] + a[3])
+    mut s: i64 = 0
+    mut m: i64 = a[0]
+    for x in a {
+        s += x
+        if x > m {
+            m = x
+        }
+    }
+    print(s)
+    print(m)
+    0
+}

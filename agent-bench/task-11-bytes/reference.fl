@@ -1,0 +1,10 @@
+fn main() -> i64 {
+    b: bytes = bytes_alloc(4)
+    b[0] = 300
+    print(b[0])
+    print(len(b))
+    b[1] = 65
+    print(b[1])
+    bytes_free(b)
+    0
+}

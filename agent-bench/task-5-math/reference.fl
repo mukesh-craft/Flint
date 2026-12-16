@@ -2,8 +2,13 @@ fn fib(n: i64) -> i64 {
     if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }
 }
 
+fn fact(n: i64) -> i64 {
+    if n <= 1 { 1 } else { n * fact(n - 1) }
+}
+
 fn main() -> i64 {
     print(fib(20))
+    print(fib(10))
     mut p: i64 = 1
     for i in range(10) {
         p *= 2
@@ -14,5 +19,6 @@ fn main() -> i64 {
         s += i * i
     }
     print(s)
+    print(fact(10))
     0
 }

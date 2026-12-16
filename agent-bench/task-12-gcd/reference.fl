@@ -1,0 +1,17 @@
+fn gcd(x: i64, y: i64) -> i64 {
+    mut a = x
+    mut b = y
+    while b != 0 {
+        t = b
+        b = a % b
+        a = t
+    }
+    a
+}
+
+fn main() -> i64 {
+    print(gcd(48, 36))
+    print(gcd(17, 5))
+    print(48 / gcd(48, 36) * 36)
+    0
+}
