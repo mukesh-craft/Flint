@@ -1067,6 +1067,7 @@ symbols.
 
 ## Documentation
 
+- **[book/README.md](book/README.md)** — *Programming in Flint*: learn the language from zero (28 chapters + appendices, PDF in `book/flint-book.pdf`)
 - **[STATE.md](STATE.md)** — the live state, the queue, the gates, the traps
 - **[docs/INDEX.md](docs/INDEX.md)** — which document owns which fact
 - **[docs/DESIGN-PHILOSOPHY.md](docs/DESIGN-PHILOSOPHY.md)** — the why, the non-goals, the trade-offs

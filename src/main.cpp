@@ -779,14 +779,21 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
         // literal (no user input), so popen is safe; the *output* is tokenized
         // and passed literally to exec, never re-interpreted by a shell.
         std::string pyFlags;
-        FILE* pipe = popen("python3-config --ldflags 2>/dev/null", "r");
-        if (!pipe) { pipe = popen("python3-config --ldflags --embed 2>/dev/null", "r"); }
-        if (pipe) {
-            char buf[4096] = {};
+        auto readPipe = [](const char* cmd) {
             std::string acc;
+            FILE* pipe = popen(cmd, "r");
+            if (!pipe) return acc;
+            char buf[4096] = {};
             while (fgets(buf, sizeof(buf), pipe)) acc += buf;
             pclose(pipe);
-            pyFlags = acc;
+            return acc;
+        };
+        // --embed first: since Python 3.8, plain --ldflags omits -lpython,
+        // which would leave every Py* symbol undefined at link time.
+        pyFlags = readPipe("python3-config --ldflags --embed 2>/dev/null");
+        if (pyFlags.find("-lpython") == std::string::npos) {
+            std::string plain = readPipe("python3-config --ldflags 2>/dev/null");
+            if (plain.find("-lpython") != std::string::npos) pyFlags = plain;
         }
         for (auto& tok : splitFlags(pyFlags)) args.push_back(tok);
     }
@@ -2127,7 +2134,7 @@ static const std::unordered_map<std::string, std::string>& flintBuiltinAliases()
         {"println_i64", "flint_println_i64"},
         {"println_str", "flint_println_str"},
         {"ptr_to_int", "flint_ptr_to_int"},
-        {"py_eval", "flint_py_eval"},
+        {"py_eval", "flint_py_eval_int"},
         {"py_eval_float", "flint_py_eval_float"},
         {"py_eval_int", "flint_py_eval_int"},
         {"py_exec", "flint_py_exec"},
