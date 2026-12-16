@@ -171,14 +171,22 @@ pub fn check(flintc: &Path, text: &str) -> Vec<Diag> {
         }];
     }
     // The machine-readable form: one JSON object per diagnostic.
+    // Compile-only (.ll emit): the same front-end diagnostics, but the
+    // program is never executed — a bare run would JIT-run user code on
+    // every keystroke (slow, side-effecting, and an infinite loop would
+    // wedge this worker instead of reporting diagnostics).
+    let ll_path = path.with_extension("ll");
     let output = Command::new(flintc)
         .arg("--error-format")
         .arg("json")
         .arg(&path)
+        .arg("-o")
+        .arg(&ll_path)
         .output();
     // Always clean up, including on panic: a leaked scratch file per keystroke
     // would fill a phone's storage.
     let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(&ll_path);
     match output {
         Ok(out) => {
             let diags = parse_diagnostics(&String::from_utf8_lossy(&out.stderr));

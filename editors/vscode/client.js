@@ -5,23 +5,39 @@
 // must load fast on a phone-hosted remote, where every millisecond of toolchain
 // is real cost.
 
+const fs = require("fs");
 const vscode = require("vscode");
 const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 
 let client;
 
+function expandWorkspace(value) {
+  // VS Code does not substitute ${workspaceFolder} in arbitrary settings,
+  // so workspace-relative server/compiler paths are expanded here.
+  if (typeof value !== "string") return value;
+  const folders = vscode.workspace.workspaceFolders;
+  if (folders && folders.length > 0) {
+    return value.replaceAll("${workspaceFolder}", folders[0].uri.fsPath);
+  }
+  return value;
+}
+
 function serverCommand(context) {
   const config = vscode.workspace.getConfiguration("flint.lsp");
-  const configured = config.get("serverPath", "flint-lsp");
-  // A path that exists on disk wins over a bare name so a locally built server
-  // can be used without touching PATH (the normal case during development).
-  const candidate = configured.includes("/") ? configured : `${context.extensionPath}/bin/${configured}`;
-  return configured;
+  const configured = config.get("serverPath", "");
+  // An explicit setting (absolute or ${workspaceFolder}-relative) always wins.
+  if (configured) {
+    return expandWorkspace(configured);
+  }
+  // Otherwise the server bundled in bin/ wins over PATH, so a packaged
+  // extension works with zero configuration on any machine.
+  const bundled = `${context.extensionPath}/bin/flint-lsp`;
+  return fs.existsSync(bundled) ? bundled : "flint-lsp";
 }
 
 function start(context) {
   const config = vscode.workspace.getConfiguration("flint.lsp");
-  const args = config.get("arguments", ["--flintc", "flintc"]);
+  const args = (config.get("arguments", ["--flintc", "flintc"]) || []).map(expandWorkspace);
 
   // stdio transport: the server owns stdout, so nothing here may print to it.
   const serverOptions = {

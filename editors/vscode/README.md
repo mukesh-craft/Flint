@@ -18,11 +18,35 @@ The language server is Rust, not Python: one static binary, no interpreter on
 the target device, and no `/tmp` assumption (the previous server wrote scratch
 files to a path that does not exist on Android).
 
-## Requirements
+## Install in VS Code
 
-1. `flint-lsp` on your `PATH`, or set `flint.lsp.serverPath`.
-2. `flintc` reachable from the server, or set the `--flintc` argument.
-   Diagnostics come from the real compiler — the server never re-implements it.
+Opening the Flint folder is not enough — VS Code only loads extensions that
+are installed (or launched via F5, below). Package and install this one:
+
+From the repository root:
+
+```bash
+bash build.sh                                      # -> ./flintc (diagnostics)
+cd lsp && cargo build --release && cd ..           # -> lsp/target/release/flint-lsp
+mkdir -p editors/vscode/bin
+cp lsp/target/release/flint-lsp editors/vscode/bin/flint-lsp
+cd editors/vscode && npm install && npx --yes @vscode/vsce package --out /tmp/flint.vsix && cd ../..
+code --install-extension /tmp/flint.vsix           # macOS: use the app bundle's bin/code if `code` is not on PATH
+```
+
+Then reload the VS Code window (Command Palette → "Developer: Reload
+Window") and open any `.fl` file. Syntax highlighting comes from the
+bundled TextMate grammar; diagnostics, completion, and hover from the
+bundled `flint-lsp`, which the client finds in the extension's `bin/`
+folder automatically — no settings needed.
+
+This repository ships `.vscode/settings.json` pointing
+`flint.lsp.serverPath` at `editors/vscode/bin/flint-lsp` and `--flintc`
+at the workspace `./flintc`, so opening the Flint folder itself works
+with zero configuration once those binaries are built. Outside this
+repo, set `flint.lsp.serverPath` / `flint.lsp.arguments` only if your
+binaries live elsewhere. Diagnostics come from the real compiler
+(compile-only mode — your program is never executed by the editor).
 
 ## Configuration
 
@@ -32,18 +56,12 @@ files to a path that does not exist on Android).
 | `flint.lsp.arguments` | `["--flintc", "flintc"]` | Arguments passed to the server |
 | `flint.lsp.trace` | `off` | JSON-RPC tracing (`messages`, `verbose`) |
 
-## Build the server and bundle it
+## Server binary
 
-From the repository root:
-
-```bash
-cd lsp && cargo build --release      # -> lsp/target/release/flint-lsp
-```
-
-To ship the server inside the extension, drop the binary in
-`editors/vscode/bin/flint-lsp` (or any path you set via
-`flint.lsp.serverPath`). `cargo build --release` is already configured for a
-phone-friendly profile: `opt-level = "z"`, LTO, stripped.
+`bin/flint-lsp` is gitignored (a build artifact, per-platform) — rebuild
+it with the install steps above whenever the server changes, then
+repackage and reinstall the extension. `cargo build --release` is
+configured for a phone-friendly profile: `opt-level = "z"`, LTO, stripped.
 
 ## Debug the extension host
 

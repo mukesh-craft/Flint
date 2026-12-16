@@ -3,11 +3,11 @@
   "displayName": "Flint",
   "description": "Flint language support: syntax highlighting, semantic highlighting scope, and the Rust-based flint-lsp language server (diagnostics, completion, hover, go-to-definition, references, outline).",
   "version": "0.0.23",
-  "publisher": "flint-lang",
+  "publisher": "mukesh-craft",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/flint-lang/flint"
+    "url": "https://github.com/mukesh-craft/Flint"
   },
   "engines": {
     "vscode": "^1.75.0"
@@ -54,8 +54,8 @@
       "properties": {
         "flint.lsp.serverPath": {
           "type": "string",
-          "default": "flint-lsp",
-          "markdownDescription": "Absolute path to the `flint-lsp` binary (the Rust language server). Set this if it is not on your `PATH`."
+          "default": "",
+          "markdownDescription": "Path to the `flint-lsp` binary (the Rust language server). Empty (default) uses the server bundled in the extension's `bin/` folder, falling back to `flint-lsp` on your `PATH`. Supports `${workspaceFolder}`."
         },
         "flint.lsp.trace": {
           "type": "string",
