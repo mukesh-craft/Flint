@@ -56,8 +56,8 @@ fn main() -> i64 {
 1
 ```
 
-An if-expression must produce a value on *both* sides. This is how Flint
-replaces the ternary operator of other languages.
+An if-expression must produce a value on *both* sides — the value comes
+from a branch, not from a separate ternary syntax.
 
 ## Guard patterns with short-circuiting
 
@@ -80,7 +80,7 @@ fn main() -> i64 {
 
 `&&` stops at the first `false`, `||` at the first `true` — the right side
 is not evaluated. That makes `n != 0 && …` a guard against division by
-zero (which would panic, Chapter 3).
+zero (which would panic, Chapter 4).
 
 **Common traps**
 

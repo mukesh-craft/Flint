@@ -13,20 +13,20 @@ kept) vs `-o` (AOT binary kept).
 Practice: 2. `100`, then `1` (the exit code is main's return; check with
 `echo $?`). 3. Compile error: cannot assign to immutable `y`.
 
-## Chapter 2
+## Chapter 3
 default, `mut` to change; (3) `=` binds/assigns, `==` compares.
 Practice: 1. `5`, `2`. 2. Warning `W0001` for `tmp`; `_tmp` silences it.
 3. Type error: `"hello"` is `str`, not `i64` — compilation stops.
 4. `9.99`, inferred `f64`.
 
-## Chapter 3
+## Chapter 4
 division/modulo by zero, out-of-bounds index; (3) the right side (with the
 division) is never evaluated when `n` is 0.
 Practice: 1. `9`, `14`, `2`, `-2`. 2. `print(if n % 2 == 0 { 1 } else { 0 })`
 → `1` for 17? No: 17 is odd → `0`. 3. Panics (division by zero); guard:
 `x != 0 && 10 / x > 1`. 4. `2.5`, type `f64` (promotion).
 
-## Chapter 4
+## Chapter 7
 Practice: 1. length `2`; upper leaves the accent's bytes unchanged
 (ASCII-only case mapping). 2. `print("{{{\"count\": 3}}")` → `{"count": 3}`.
 3. `101` ('e'), `101` (codepoint of 'h' is 104 — check: `s` is "hello",
@@ -45,14 +45,14 @@ Practice: 1. `55`. 2. Evens 2..20 via `if i % 2 == 1 { continue }`.
 exist; use `mut c = 3; while c > 0 { … }` or print `3 - i` inside
 `for i in range(3)` (prints 3, 2, 1).
 
-## Chapter 7
+## Chapter 8
 (2) base case + smaller recursive call; (3) `./flintc --test file.fl`.
 Practice: 1. `fib(6) = 8` (13 calls naive — count them). 2.
 `fn max2(a: i64, b: i64) -> i64 { if a > b { return a } return b }` →
 `7`, `9`. 3. Infinite recursion (stack exhaustion); add `if n <= 0 { return 0 }`.
 4. `test_add` returning 0 on `add(2, 3) == 5`, run with `--test`.
 
-## Chapter 8 (arrays)
+## Chapter 10 (arrays)
 (3) `300` → `44`.
 Practice: 1. One pass: `mut best = 7; for x in a { if x < best { best = x } }` → `2`. 2. Map counts: a=3, b=1, c=1 via `get`+`set` with `has` guard for first insert. 3. One pass computing both. 4. Builder loop appends "a", ",", "b", … → `a,b,c`.
 
@@ -60,19 +60,19 @@ Practice: 1. One pass: `mut best = 7; for x in a { if x < best { best = x } }` �
 Practice: 1. `m.get("a")` after counting = `3`; guarded z = absent.
 2. `511 & 255 = 255`. 3. `if m.has("missing") { print(m.get("missing")) } else { print(-1) }`. 4. `len(b)` still 4, `b[3]` is 7.
 
-## Chapter 10 (enums)
+## Chapter 11 (enums)
 (2) the compiler proves no case falls through unhandled;
 (3) `1` and `0`.
 Practice: 1. `49`. 2. `1` both ways. 3. Non-exhaustive match error naming
 the missing variant. 4. `Yellow` → `slow`.
 
-## Chapter 11 (functions)
+## Chapter 12 (functions)
 (2) base case + smaller call; (3) `./flintc --test file.fl`.
 Practice: 1. `fib(6)=8`, 13 naive calls. 2. max2 with early returns.
 3. Missing base case → unbounded recursion; add `n <= 0` guard.
-4. `test_add` as in Chapter 7.
+4. `test_add` as in Chapter 8.
 
-## Chapter 12 (closures)
+## Chapter 14 (closures)
 in variables/globals; (3) frame-local: stack box, no allocation;
 escaping: heap box at escape site.
 Practice: 1. `105` — capture is at definition, later `k = 100` is invisible.
@@ -86,30 +86,30 @@ Practice: 1. Hoisted `mut y` before the block prints after. 2. Hoist a
 redeclaration of a visible name. 4. Loop var: loop only; local: function;
 global: whole program.
 
-## Chapter 14 (modules)
+## Chapter 15 (modules)
 (2) `~/.cache/flint_pkgs`, pinned by `flint.lock`; (3) flag.
 Practice: 3. Resolves from any folder (Chapter 22's fix — verify in
 /tmp). 4. Your local `std/json.fl` wins (source-relative first).
 
-## Chapter 15 (files)
+## Chapter 16 (files)
 Practice: 1. `12` = 6 + 6 bytes of the two lines. 2. `1`, then `0`.
 3. Guard first read with `err_occurred()`; treat flag as "start empty".
 4. `if exists(path) == 0 { print("no such file"); return 1 }` before reading.
 
-## Chapter 16 (errors)
+## Chapter 17 (errors)
 handle both. (2) Immediately after the call. (3) Bounds, overflow,
 division by zero.
 Practice: 2. Replace `try` with match → prints `-1` for None. 3. Flag
 `1`/`0` around a real vs missing file. 4. Panics; use match if None is expected.
 
-## Chapter 17 (memory)
+## Chapter 18 (memory)
 mismatch → panic instead of reading freed memory.
 Practice: 1. Compiler: use of moved variable. 2. Print `y` only, or bind
 `n = str_length(x)` (an `i64` copy) before moving. 3. The assignment
 line: cannot assign while borrowed. 4. Before free: reads 123; after
 free: panics.
 
-## Chapter 18 (input/CLI)
+## Chapter 2 (input/CLI)
 (3) whole-line parse rule — trailing junk is an error, never a prefix value.
 Practice: 1. `Cy` / `8`; EOF-only → `could not read a line`, exit 1.
 2. Status 5 → whole-number message, exit 2. 3. Counts 0/1/3 per launch.

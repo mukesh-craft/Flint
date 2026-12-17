@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 7 — Arrays, lists, vec, and the string builder
+# Chapter 8 — Arrays, lists, vec, and the string builder
 
 
 - Arrays `[10, 20, 30]` are indexed from 0 and bounds-checked; `len(a)` is the count.
@@ -48,7 +48,7 @@ fn main() -> i64 {
 Dry-run the loop on paper before running (§6 habit): sum 10+20+30+40=100,
 max climbs 10→20→30→40. Indexes are 0-based; `a[4]` panics (bounds check).
 Because `for x in a` consumes `a`, gather everything you need in that one
-pass — a second loop over `a` is a compile error (Chapter 17).
+pass — a second loop over `a` is a compile error (Chapter 18).
 
 ## vec: the growable list
 

@@ -40,7 +40,7 @@ onto f32 storage — `flt_data_f32` is the accessor). Elementwise ops,
 reductions, reshape/transpose, and matmul (`flt_matmul`, plus
 `flt_matmul_blas` — the deterministic reference implementation the gates
 compare against; `blas_available()` reports the live path) fill out the
-`flt_*` surface listed in the top-level README's ML section.
+`flt_*` surface is listed in Appendix B.
 
 ## Autograd in six lines (and its two traps)
 

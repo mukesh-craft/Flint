@@ -2,13 +2,13 @@
 #pagebreak()
 ```
 
-# Chapter 8 — Structs
+# Chapter 10 — Structs
 
 
 - `struct` groups named fields of possibly different types.
 - Literals name every field: `Pt { x: 3, y: 4 }`. Access with dots: `p.x`.
 - Structs are values: assigning copies the fields into a new value.
-- Python's tuple role is filled here by structs (Flint has no tuple type).
+- A struct groups several typed fields under one name.
 
 | Term | Meaning |
 |---|---|
@@ -75,12 +75,12 @@ fn main() -> i64 {
 
 Explain-before-code: "`area` takes a rectangle and hands back width times
 height." Then the code is obvious. Field types may differ per field —
-`name: str` beside `score: i64` is normal (Chapter 17's records use this).
+`name: str` beside `score: i64` is normal (Chapter 18's records use this).
 
 **Common traps**
 
 - Field-name typos in literals — the compiler catches missing/extra fields; read its message.
-- Expecting tuple syntax (`(3, 4)`) or tuple unpacking — declare a struct instead.
+- Expecting packed anonymous values — declare a named struct with named fields instead.
 - Mutating a struct field requires the variable to be `mut` (try `mut p = Pt {…}` then `p.x = 9` in Practice).
 
 ## Exercises

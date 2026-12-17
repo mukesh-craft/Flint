@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 9 — Maps, dictionaries, and bytes
+# Chapter 9 — Maps and Dictionaries
 
 
 - Maps: `map{"k": v}` — string keys, `get`/`set`/`has`/`len` methods.
@@ -42,7 +42,7 @@ The classic dictionary use — counting: read the key, add one, store back.
 `has` distinguishes "absent" from "stored 0", because `get` returns `0`
 for missing keys in this version. (A runtime-level `map_new`/`map_get`/
 `map_set`/`map_has`/`map_len`/`map_free` API also exists, used in
-Chapter 18's collections tour.)
+Chapter 2's collections tour.)
 
 ## Bytes: raw storage, still checked
 
@@ -67,14 +67,14 @@ fn main() -> i64 {
 
 `bytes` is distinct from `[i64]` (the type checker rejects mixing them):
 reads zero-extend to 0–255, writes keep the low 8 bits (`300` → `44`),
-and every access is bounds-checked unless `--unsafe` (Chapter 17).
+and every access is bounds-checked unless `--unsafe` (Chapter 18).
 `for x in b` is not supported — index with a loop counter.
 
 **Common traps**
 
 - Trusting `get` for absence — `has` first, always.
 - `bytes`/`[i64]` mixing — pick one representation per buffer.
-- Forgetting `bytes_free` in loops (leaks), or using after free (Aegis/panic territory, Chapter 17).
+- Forgetting `bytes_free` in loops (leaks), or using after free (Aegis/panic territory, Chapter 18).
 
 ## Exercises
 

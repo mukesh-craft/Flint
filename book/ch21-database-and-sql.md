@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 21 — Database & SQL with SQLite
+# Chapter 21 — Database and SQL
 
 
 - Flint talks to SQLite through the runtime's Rust wrapper: `sqlite_open` / `sqlite_exec` / `sqlite_query` / `sqlite_get` / `sqlite_error` / `sqlite_close`.
@@ -67,7 +67,7 @@ as a security design task, not a string-formatting exercise.
 
 ## When to use a database (vs a file)
 
-Files (Chapter 15) suit text you own end-to-end. Reach for SQLite when
+Files (Chapter 16) suit text you own end-to-end. Reach for SQLite when
 data must be *queried* (WHERE/ORDER BY), updated row-by-row, or kept
 consistent across runs — one file, no server, transactions handled by
 SQLite itself. That is the whole pitch: a real embedded database, no

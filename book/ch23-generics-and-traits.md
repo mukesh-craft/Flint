@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 13 — Generics and traits
+# Chapter 23 — Generics and traits
 
 
 - Generics: write once with `<T>`, compile a specialized copy per concrete type (**monomorphization** — zero runtime cost, no boxing).

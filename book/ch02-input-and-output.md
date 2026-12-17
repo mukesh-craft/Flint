@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 16 — Input, arguments, and command-line programs
+# Chapter 2 — Input and Output
 
 
 - `input`/`input_i64`/`input_f64` read exactly one bounded line (1 MiB cap); `input_status()` reports what happened.
@@ -102,8 +102,8 @@ become defaults. (Run it with `--output result.txt -v` after `--`.)
 
 ## Exercises
 
-1. Predict then run §16.1 with stdin `Cy|7`. Then feed `Cy` only (EOF) — what prints, what exit code?
+1. Predict then run §17.1 with stdin `Cy|7`. Then feed `Cy` only (EOF) — what prints, what exit code?
 2. Feed `[]` (empty line) as the age. Status? Message?
-3. Extend §16.2: print `arg_count()` first. Run with zero, one, and three arguments after `--`.
-4. With §16.3, run with `--bogus`. What error surfaces? (Unknown options are errors by design.)
+3. Extend §17.2: print `arg_count()` first. Run with zero, one, and three arguments after `--`.
+4. With §17.3, run with `--bogus`. What error surfaces? (Unknown options are errors by design.)
 

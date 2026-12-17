@@ -2,11 +2,11 @@
 #pagebreak()
 ```
 
-# Chapter 3 — Expressions and arithmetic (checked math)
+# Chapter 4 — Expressions and arithmetic (checked math)
 
 
 - Arithmetic: `+ - * / %`, comparison: `== != < > <= >=`, logic: `&& || !` (also `and`/`or`/`not`).
-- Integer division truncates (`17 / 5` is `3`); `%` is the C-style remainder (`-7 % 3` is `-1`).
+- Integer division truncates (`17 / 5` is `3`); `%` is the remainder with the dividend's sign (`-7 % 3` is `-1`).
 - Flint **checks** overflow, bounds, and division by zero by default — they panic loudly instead of corrupting silently. `--unsafe` skips the checks.
 
 | Term | Meaning |
@@ -47,8 +47,7 @@ fn main() -> i64 {
 
 - `*` binds tighter than `+` (like maths). Parentheses override.
 - `/` on integers truncates toward zero; `%` is the matching remainder,
-  so `-7 % 3 == -1` (sign follows the dividend, C-style — *not* Python's
-  floor modulo). Predict `7 % -3` before running: it prints `1`.
+  so `-7 % 3 == -1` (the sign follows the dividend). Predict `7 % -3` before running: it prints `1`.
 - Whole floats print without `.0` (`3.0` above prints `3`) — the *value*
   is still an `f64`; printing is formatting, not the value itself.
 
@@ -98,11 +97,11 @@ fn main() -> i64 {
 
 Running this **panics**: `i64` overflow is trapped instead of wrapping to
 a negative number. Same for division/modulo by zero and out-of-bounds
-indexing (Chapter 8). The program stops with a diagnostic and a nonzero
+indexing (Chapter 10). The program stops with a diagnostic and a nonzero
 exit — loud, never silent.
 
 `--unsafe` removes overflow and bounds checks (a measured speed trade-off,
-Chapter 11). The default is checks on; unsafe is a deliberate, visible
+Chapter 12). The default is checks on; unsafe is a deliberate, visible
 choice, announced by a warning on every compile.
 
 Bitwise operators exist for `i64` (`& | ^ << >> ~`); shifts are arithmetic
@@ -112,9 +111,9 @@ and shift counts wrap mod 64. Compound assignment: `+= -= *= /= %=`.
 
 - Integer division surprises: `17 / 5 == 3`, not `3.4`. Convert first:
   `17.0 / 5` (predict-then-run it).
-- `%` is not Python's modulo for negatives (see above).
+- `%` with negative operands: the result takes the dividend's sign (`-7 % 3` is `-1`).
 - Assuming overflow wraps (C) — in Flint it panics unless `--unsafe`.
-- Mixing `=` and `==` in conditions (Chapter 2's trap, repeated because
+- Mixing `=` and `==` in conditions (Chapter 3's trap, repeated because
   it also compiles-then-bites in loops).
 
 ## Exercises

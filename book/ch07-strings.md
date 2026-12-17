@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 4 — Working with text: strings
+# Chapter 7 — Working with text: strings
 
 
 - Strings are `"..."` UTF-8 text. Lengths and indexes count **bytes**, not characters.
@@ -111,7 +111,7 @@ fastcar
 (The `if … { } else { }` here is an if-*expression* — Chapter 5.)
 
 Strings from literals are static. Strings returned by `input()` are
-heap-owned: the caller frees them with `str_free` (Chapter 16 shows the
+heap-owned: the caller frees them with `str_free` (Chapter 17 shows the
 pattern). Runtime calls such as `replace` likewise return owned strings —
 return values like `"42".to_i64()` are plain numbers, nothing to free.
 

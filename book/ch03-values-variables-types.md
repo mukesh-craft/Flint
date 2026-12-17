@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 2 — Values, variables, and types
+# Chapter 3 — Values, variables, and types
 
 
 - Every value has a **type**. Flint's core types: `i64`, `f64`, `str`, `bool`, `ptr`, `bytes`.
@@ -108,10 +108,10 @@ Names are case-sensitive (`Total` and `total` differ).
 
 ## print shows types differently than you'd expect
 
-`print` takes strings, integers, and floats (Chapter 18 covers the
+`print` takes strings, integers, and floats (Chapter 2 covers the
 `format*` shims). Note that `print(3.0)` shows `3`: the value is an
 `f64`, but printing drops the trailing `.0` for whole floats. Predict
-`print(3.50)` before running it in Chapter 3's exercises.
+`print(3.50)` before running it in Chapter 4's exercises.
 
 **Common traps**
 
@@ -120,8 +120,8 @@ Names are case-sensitive (`Total` and `total` differ).
   beginner bug in every language.
 - Forgetting `mut` and then reassigning — the compiler will stop you; let
   it. Declare changeable only what truly changes.
-- Expecting `i32`/`int`/`string` types from other languages. Flint's set
-  above is the whole core list.
+- Expecting `i32`/`int`/`string` type names. Flint's core set above
+  is the whole list — there is no `i32`.
 
 ## Exercises
 

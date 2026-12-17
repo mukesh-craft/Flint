@@ -64,7 +64,7 @@ you from accidentally "changing" a constant.
 
 ## Globals and locals
 
-Top-level declarations are globals, visible across the file (Chapter 15
+Top-level declarations are globals, visible across the file (Chapter 16
 modules extend this across files):
 
 ```flint
@@ -91,7 +91,7 @@ fn main() -> i64 {
 ```
 
 Prefer locals/parameters (explicit data flow) over globals in real
-programs — Chapter 14 workers are even *forbidden* from touching mutable
+programs — Chapter 15 workers are even *forbidden* from touching mutable
 globals, by design.
 
 **Common traps**

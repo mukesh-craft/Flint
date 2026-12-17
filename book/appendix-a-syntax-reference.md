@@ -7,7 +7,7 @@
 The program below is the reference syntax example from the top-level
 the top-level README, executed verbatim there. Read it as a catalogue: every form
 it uses is taught in the chapter noted in the forms index after it.
-Run it — its output is the exercises of Chapters 2–10 in one file.
+Run it — its output is the exercises of Chapters 3–11 in one file.
 
 ```flint
 # Top level holds globals, structs, enums, and functions ...
@@ -24,7 +24,7 @@ fn main() -> i64 {
     y = y + 1
     y += 1   # also -= *= /= %= (same overflow checks, less writing)
 
-    # Logic: && / || / !  (or Python-style and / or / not)
+    # Logic: && / || / !  (also written and / or / not)
     ok = x > 3 && y < 20
     done = not ok
     print(ok)
@@ -84,7 +84,7 @@ fn main() -> i64 {
     greeting = "hello {who}!"
     print(greeting)
 
-    # Arithmetic is C-like: % is the remainder (-7 % 3 == -1),
+    # Arithmetic: % is the remainder (-7 % 3 == -1),
     # integer / and % by zero panic (use --unsafe to skip checks)
     print(-7 % 3)
     print(add(40, 2))

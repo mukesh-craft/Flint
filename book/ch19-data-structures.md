@@ -76,7 +76,7 @@ characters — Chapter 6's byte rule applies to `get` too.)
 A queue over a vec with a head index: enqueue appends, dequeue advances
 the head — first in, first out. Sorting a vec in place is one builtin
 call, `sort_i64(v)`; searching a *sorted* vec can halve the range each
-step (binary search, `bsearch_i64` in the runtime — Chapter 18), while an
+step (binary search, `bsearch_i64` in the runtime — Chapter 2), while an
 unsorted vec needs a plain linear scan you write yourself:
 
 ```flint
@@ -119,7 +119,7 @@ fn main() -> i64 {
 - Stack vs queue confusion: pop order tells you which you built (30-before-10 = stack).
 - Binary-searching unsorted data — undefined answers, no error. Sort first.
 - Popping/peeking an empty stack — guard with `vec_len(st) > 0` (as above).
-- Queue-by-shifting (`vec_pop` from the front doesn't exist) — head index or `flint_deque_*` (Chapter 18).
+- Queue-by-shifting (`vec_pop` from the front doesn't exist) — head index or `flint_deque_*` (Chapter 2).
 
 ## Exercises
 

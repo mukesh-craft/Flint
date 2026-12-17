@@ -18,7 +18,7 @@ Methods: `len`, `is_empty`/`isempty`, `upper`, `lower`, `capitalize`,
 Builder: `sb_new`, `sb_append`, `sb_append_char`, `sb_append_i64`,
 `sb_append_f64`, `sb_build`, `sb_free`.
 
-## Maths and statistics (Chapter 18)
+## Maths and statistics (Chapter 2)
 `sin cos tan asin acos atan atan2 sinh cosh tanh sqrt exp log log10 pow
 cbrt expm1 log1p log2 hypot copysign fmod trunc signum ldexp frexp ulp
 nextafter isfinite isinf isnan isclose erf erfc gamma lgamma` and
@@ -27,18 +27,18 @@ mode percentile variance pvariance stdev pstdev geometric_mean
 harmonic_mean skewness kurtosis covariance correlation linear_regression`;
 streaming: `flint_accum_*` (Welford).
 
-## Formatting (Chapter 18)
+## Formatting (Chapter 2)
 Fixed-arity shims (no variadic calls exist): `format1..4`, `formatd1..4`,
 `formats1..3` over printf-style `%d %i %u %f %e %g %s %c %p %%`.
 
-## Collections (Chapters 7–9, 18–19)
+## Collections (Chapters 8–9, 18–19)
 `vec_new/push/get/set/pop/len/cap/free`, `map_new` (or literals) with
 `get/set/has/len`, `chan_new/send/recv/free`, `bytes_alloc/get/set/len/
 data/free`. Sorting/searching: `sort_i64`, `sort_desc_i64`,
 `flint_sort_i64_stable`, `bsearch_i64`. Families by header:
 `flint_set_*`, `flint_heap_*`, `flint_deque_*` in `runtime/flint_coll.h`.
 
-## Systems (Chapters 15–18, 20–22)
+## Systems (Chapters 16–2, 20–22)
 Files: `read_file`, `write_file`, `temp_dir`, `exists`, `is_file`,
 `is_dir`, `file_size`, `remove`, `err_occurred`, `set_err`.
 CLI: `cli_new/flag/opt/parse/get_str/get_i64/has/positional/usage`.
@@ -55,5 +55,4 @@ get/error/close/version`. HTTP: `http_get`, `http_post`, `http_status`.
 ## Machine learning (Chapter 25)
 `flt_*` tensors (create/elementwise/reductions/matmul in f64 and f32),
 `ag_*` autograd, `flt_conv2d`/pooling/norms/softmax (`flint_nn.c`),
-Adam/SGD, `mse_loss`/`mse_loss_grad`. Full lists: top-level README,
-"Machine learning" section.
+Adam/SGD, `mse_loss`/`mse_loss_grad` (Chapter 25).

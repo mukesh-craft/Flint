@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 7 — Functions
+# Chapter 12 — Functions
 
 
 - A function is a named, reusable block: parameters in, return value out.
@@ -76,7 +76,7 @@ Trace `fact(4)` by hand before running: `4 * fact(3) = 4 * (3 * fact(2))
 = 4 * (3 * (2 * fact(1))) = 4 * (3 * (2 * 1)) = 24`. Every recursive
 function needs a **base case** that stops the chain (`n <= 1` here) —
 without it, recursion never ends. Naive `fib` recounts overlapping calls;
-fine for learning, exponential in cost — Chapter 18's loops beat it.
+fine for learning, exponential in cost — Chapter 2's loops beat it.
 
 Early `return` exits immediately, skipping the rest:
 

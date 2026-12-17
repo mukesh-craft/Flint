@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 15 — File handling
+# Chapter 16 — File handling
 
 
 - `write_file(path, text)` / `read_file(path)` move whole files as strings; failures set the error flag — check `err_occurred()`.
@@ -49,11 +49,11 @@ line2
 ```
 
 `read_file` returns a heap string — free it. A missing file sets the flag
-and returns `""` (Chapter 10): never use the result before checking.
+and returns `""` (Chapter 11): never use the result before checking.
 
 ## Working with real files
 
-Programs take paths from arguments (Chapter 18): `path = get_arg(1)`,
+Programs take paths from arguments (Chapter 2): `path = get_arg(1)`,
 guard with `arg_count()`, check `exists(path)` before reading, and report
 failure with a nonzero exit — the pattern every serious CLI uses.
 Directories: create them with your shell (`mkdir -p`) in scripts; Flint's
@@ -69,7 +69,7 @@ DataFrame CSV round-trips).
 
 ## Exercises
 
-1. Predict then run §15.1. Why is `file_size` exactly 12?
+1. Predict then run §16.1. Why is `file_size` exactly 12?
 2. Read a missing temp path; print `err_occurred()` and `str_length` of the result.
 3. Append-style: read existing content (if any), concat a new line, write back. Guard the first run (missing file) correctly.
 4. Take a path from `get_arg(1)`; if `exists` is 0 print `no such file` and return 1.

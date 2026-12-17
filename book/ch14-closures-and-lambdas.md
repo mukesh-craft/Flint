@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 12 — Closures and lambdas
+# Chapter 14 — Closures and lambdas
 
 
 - A lambda `|x| x + x` is an anonymous function value; it can be stored, passed, and called.
@@ -100,7 +100,7 @@ allocate nothing.
 **Common traps**
 
 - Expecting capture-by-reference: Flint captures by value. Mutating `base` after defining `addb` does not change `addb`.
-- Passing closures to threads: thread entry takes a function pointer + one copied `i64` — no captures (Chapter 14).
+- Passing closures to threads: thread entry takes a function pointer + one copied `i64` — no captures (Chapter 15).
 - Creating escaping closures in a hot loop (leak above) — keep them frame-local where possible.
 
 ## Exercises

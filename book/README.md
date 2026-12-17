@@ -41,46 +41,42 @@ single most effective habit this book trains, and it costs nothing.
 
 **Part I — Fundamentals**
 1. Problem solving and your first program
-2. Values, variables, and types
-3. Operators and expressions
-4. Flow of control: decisions
-5. Flow of control: loops
-6. Strings
+2. Input and output
+3. Values, variables, and types
+4. Operators and expressions
+5. Flow of control: decisions
+6. Flow of control: loops
+7. Strings
 
 **Part II — Data and functions**
-7. Arrays, lists, vec, and the string builder
-8. Structs — the tuple's Flint answer
-9. Maps, dictionaries, and bytes
-10. Enums and pattern matching
-11. Functions
-12. Closures and lambdas
-13. Scope: where names live
-14. Modules and packages
+8. Arrays and lists
+9. Maps and dictionaries
+10. Structs
+11. Enums and pattern matching
+12. Functions
+13. Scope
+14. Closures and lambdas
+15. Modules and packages
 
 **Part III — Handling data**
-15. File handling
-16. Exception handling: errors, Option, panics
-17. Memory and safety
-18. Input and command-line programs
+16. File handling
+17. Handling errors
+18. Memory and safety
 19. Data structures: stack, queue, sorting, searching
 20. Data formats: JSON, TOML, YAML, DataFrame
-21. Database & SQL with SQLite
+21. Database and SQL
 22. Networking: HTTP clients
 
 **Part IV — The full language**
 23. Generics and traits
 24. Concurrency: threads and channels
-25. Machine learning: tensors, autograd, layers
-26. Calling C and Python (FFI both ways)
+25. Machine learning
+26. Calling C and Python
 27. Tooling, testing, and debugging
-28. Capstone project, and honest limits
+28. Capstone project
 
 **Appendices** — A: Syntax reference · B: Standard library index ·
 C: Glossary · D: Practice answers
 
-The eight guided lessons in `tutorial/` and the forty-three example
-programs in `examples/` accompany this book in the repository. Flint is
-experimental software (0.0.x): where this book and your compiler ever
-disagree, trust the compiler and treat the difference as a book bug.
-
-PDF: `sh book/build-pdf.sh` (pandoc + typst; see `docs/RELEASE.md`).
+Flint is experimental software (0.0.x); treat the compiler's behaviour
+as final and this book's job as matching it.

@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 14 — Concurrency: threads and channels
+# Chapter 24 — Concurrency: threads and channels
 
 
 - Threads: `thread_create(&fn, arg)` / `thread_join(t)`. The entry is a function pointer plus one copied `i64` — **no closure captures**.
@@ -70,7 +70,7 @@ most concurrency bugs before they exist.
 
 ## Exercises
 
-1. Predict then run the §14.1 program. Which `42` comes from the worker, which from the channel?
+1. Predict then run the §15.1 program. Which `42` comes from the worker, which from the channel?
 2. Change the worker argument to `9`. What prints?
 3. Spot the design flaw: a worker that increments a global counter. Why won't it compile? Redesign with a channel.
 4. Buffer sizes: what does `chan_new(4)` mean? Predict what happens with capacity 0 and two sends before a recv (run it — carefully, with a timeout in mind).

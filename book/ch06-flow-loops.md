@@ -108,7 +108,7 @@ fn main() -> i64 {
 ```
 
 `for x in a` visits each element — and **consumes** the array: iterating
-the same array twice is a compile error (Chapter 11 explains moves).
+the same array twice is a compile error (Chapter 12 explains moves).
 Gather everything you need in one pass.
 
 **Common traps**

@@ -2,13 +2,13 @@
 #pagebreak()
 ```
 
-# Chapter 10 — Enums and pattern matching
+# Chapter 11 — Enums and pattern matching
 
 
 - `enum` lists variants; variants may carry payloads (`Some(i64)`).
 - `match` must cover **every** variant (exhaustive) and yields a value.
 - Enum equality compares tag + payload.
-- Python has no enum-match like this — it is one of Flint's defining features.
+- The compiler proves every variant is handled; a missing arm does not compile.
 
 | Term | Meaning |
 |---|---|
@@ -76,7 +76,7 @@ fn main() -> i64 {
 ```
 
 As a statement, arms hold blocks. Equality is structural: same tag *and*
-equal payload. (Chapter 16 builds error handling on exactly this type.)
+equal payload. (Chapter 17 builds error handling on exactly this type.)
 
 **Common traps**
 

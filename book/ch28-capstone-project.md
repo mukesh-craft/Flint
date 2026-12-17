@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 28 — Capstone project, and honest limits
+# Chapter 28 — Capstone Project
 
 
 ## Capstone: a word-count tool
@@ -60,8 +60,7 @@ from `get_arg(3)`, or make matching whole-word only (scan bytes with
 
 A book that only praises its language teaches nothing. The following are
 current, stated limits of Flint 0.0.23 — each is also recorded in
-the design-philosophy document, the compatibility matrix, and the
-top-level README:
+the design-philosophy document and the compatibility matrix:
 
 - **No tracing garbage collector, no exceptions, no async runtime, no
   macros or compile-time reflection.** Errors are values (`Option`,
@@ -85,10 +84,9 @@ top-level README:
 
 ## Where to go next
 
-Work through `tutorial/` (eight lessons), read `examples/` in the order
-their names suggest (start with `hello.fl`, `arrays.fl`, `structs.fl`),
-and keep the top-level `README.md` beside this book as the reference
-behind every chapter. When a claim in this book and the compiler disagree,
+Re-read the chapters in order, writing each new program as you go, and
+keep this book beside the compiler — every chapter's examples are the
+reference. When a claim in this book and the compiler disagree,
 the compiler is right — report it as a book bug.
 
 ## Exercises

@@ -42,7 +42,7 @@ compile-only mode), context-aware completion, hover, go-to-definition and
 references **within the current file**, signature help, formatting, rename
 for top-level declarations, parameter inlay hints, folding, workspace
 symbol search, and a Run command. Its limits are stated in
-its README — read it before assuming a feature exists.
+the extension documentation — read it before assuming a feature exists.
 
 ## Reading diagnostics
 
@@ -61,8 +61,8 @@ per input — a rejected program produces one diagnostic, not a cascade.
 1. **Read the first diagnostic only.** Note its code and span. Fix that; rerun. Later messages are usually consequences.
 2. **Shrink the program.** Delete halves until the failure remains in the smallest possible text (a "minimal reproduction"). Most bugs become obvious at this size.
 3. **Print values at the boundary** where behaviour first diverges from expectation — not everywhere. Remove the prints afterwards.
-4. **Check the usual suspects:** mutability (Chapter 2), move-after-use (17), off-by-one indexes (7), integer division (3), missing `has` before `get` (9).
-5. **Verify with a test.** Turn the reproduction into a `fn test_*` case (Chapter 11 style) so it stays fixed.
+4. **Check the usual suspects:** mutability (Chapter 3), move-after-use (17), off-by-one indexes (7), integer division (3), missing `has` before `get` (9).
+5. **Verify with a test.** Turn the reproduction into a `fn test_*` case (Chapter 12 style) so it stays fixed.
 
 Useful flags: `--type-audit` (type-checker contract report; this tree
 reports zero violations), `--check-bce` (shows which safety checks survive

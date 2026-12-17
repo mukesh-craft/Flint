@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 11 — Memory and safety: ownership, borrows, leases
+# Chapter 18 — Memory and Safety
 
 
 - Assignment **moves** owned values (strings, arrays): the source name is spent.
@@ -42,7 +42,7 @@ fn main() -> i64 {
 }
 ```
 
-Chapter 8 hit the same rule with arrays (`for x in a` consumes `a`).
+Chapter 10 hit the same rule with arrays (`for x in a` consumes `a`).
 Integers (`i64`) are plain copies — moving them copies the number. Owned
 heap values (strings, arrays, bytes, handles) move instead. The compiler
 tells you the moment you use a spent name; it is never a runtime surprise.
@@ -75,7 +75,7 @@ fn main() -> i64 {
 
 Borrow checking catches use-after-move and conflicting access at compile
 time. References are for *looking*; the codecision about who owns the data
-stays explicit (Chapter 14 threads lean on exactly these rules).
+stays explicit (Chapter 15 threads lean on exactly these rules).
 
 ## Aegis leases: the runtime backstop
 
@@ -121,15 +121,14 @@ fn main() -> i64 {
 ## Checks, `--unsafe`, and honest scope
 
 Bounds, overflow, division-by-zero, and lease checks are **on by default**
-and this is a deliberate speed-for-safety trade (measured in the repo
-README benchmarks). `--unsafe` disables overflow and bounds checks — and
+and this is a deliberate speed-for-safety trade (measured; Chapter 27 covers measuring honestly). `--unsafe` disables overflow and bounds checks — and
 prints a warning on *every* compile saying so. Reach for it only with
 measurements in hand, never by habit.
 
 Honest scope, in the project's own words: these mechanisms cover the
 safe-code model the compiler implements — this is **not** a proof that
 every path is memory-safe. Escaped closure environments are allocated but
-not yet freed (Chapter 12), C FFI sits outside the checked model, and
+not yet freed (Chapter 14), C FFI sits outside the checked model, and
 `--unsafe` opts out. Treat Flint as "loud failure by default", which is
 still a large step from C's silent corruption.
 

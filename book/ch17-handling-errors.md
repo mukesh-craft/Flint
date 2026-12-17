@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 10 — Handling failure
+# Chapter 17 — Handling Errors
 
 
 - Flint has **no exceptions and no null**. Absence/failure is a value: `Option`, a custom enum, or an error flag you check.
@@ -14,7 +14,7 @@
 |---|---|
 | Option | An enum with `None` and `Some(value)` — "maybe a value" |
 | Panic | Runtime stop with a diagnostic; the program ends nonzero |
-| Error flag | A per-operation flag set by C-style runtime calls; read via `err_occurred()` |
+| Error flag | A per-operation flag set by runtime calls; read via `err_occurred()` |
 | Exit code | `main`'s return value as seen by the shell (`0` = success) |
 
 ## try and ? unwrap an Option
@@ -66,7 +66,7 @@ This compiles — then panics at runtime. That is the design: impossible
 states stop the program immediately instead of flowing downstream as
 silently wrong values.
 
-## The error flag for C-style calls
+## The error flag for runtime calls
 
 File functions don't panic on a missing file; they set a flag:
 
@@ -85,7 +85,7 @@ fn main() -> i64 {
 ```
 
 The pattern to memorize: **call → check `err_occurred()` → then use the
-result.** Chapter 17 builds real file handling on this. (The flag is
+result.** Chapter 18 builds real file handling on this. (The flag is
 per-operation: check it immediately after the call you care about.)
 
 ## Panics: the loud failure catalogue
@@ -114,6 +114,6 @@ Compare C, where most are silent memory corruption. Flint's philosophy:
 
 1. Predict then run: `try` on `Option.Some(5)` inside `print(...)` directly.
 2. Rewrite the panic demo with `match` so `None` prints `-1` instead. Run both versions.
-3. Read a missing file, then a real one (Chapter 17's `temp_dir()` pattern): compare `err_occurred()` after each.
+3. Read a missing file, then a real one (Chapter 18's `temp_dir()` pattern): compare `err_occurred()` after each.
 4. Spot the bug: `x = Option.None` then `print(x?)`. What happens, and what's the fix if `None` is expected here?
 

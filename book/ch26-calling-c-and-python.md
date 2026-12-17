@@ -2,7 +2,7 @@
 #pagebreak()
 ```
 
-# Chapter 26 — Calling C and Python (FFI both ways)
+# Chapter 26 — Calling C and Python
 
 
 - Flint calls C via `extern "C"` declarations + `--link` objects.
@@ -106,7 +106,7 @@ same trust boundary as C: cross-language values are your responsibility.
 
 - Signature mismatches across FFI (wrong types/order) — undefined behavior, possibly crashes with no diagnostic.
 - Using Python blocks and then running bare `flintc file.fl` (JIT) — use `-o` AOT.
-- Assuming the checkers protect FFI memory — they don't (stated plainly in Chapter 17's scope too).
+- Assuming the checkers protect FFI memory — they don't (stated plainly in Chapter 18's scope too).
 
 ## Exercises
 

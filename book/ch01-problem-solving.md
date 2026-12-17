@@ -159,7 +159,7 @@ error[E0129]: unknown type 'i32'
 
 Run it and you get a diagnostic like the one above: a stable code
 (`E0129`), a message, and the position. Flint types are `i64`, `f64`,
-`str`, `bool`, `ptr`, `bytes` (Chapter 2) — there is no `i32`. Reading
+`str`, `bool`, `ptr`, `bytes` (Chapter 3) — there is no `i32`. Reading
 diagnostics calmly, one at a time, is a core programming skill; Chapter 21
 covers the full catalog.
 
@@ -168,14 +168,14 @@ covers the full catalog.
 - Running from the wrong folder: `./flint` only exists inside the Flint
   directory. `cd` there first (or use the absolute path).
 - Expecting the computer to guess: `print("hello")` prints with quotes
-  *removed* — the quotes mark text, they aren't printed. Check Chapter 4.
+  *removed* — the quotes mark text, they aren't printed. Check Chapter 7.
 
 ## Exercises
 
 1. Change the greeting to your own name. Predict, then run.
 2. Change `x` to 99. What prints? Why?
 3. Remove `mut` from `y`'s declaration. What error do you get? (Hint:
-   keep the error — Chapter 2 explains it.)
+   keep the error — Chapter 3 explains it.)
 4. Make `main` return `3`. What exit code does the terminal report?
    (Try: `./flint run hello.fl; echo $?` on Linux/macOS.)
 
