@@ -38,22 +38,23 @@
 // POSIX dynamic-loading API over LoadLibrary/GetProcAddress (MINGW64 has
 // no libdl to link); elsewhere declare it (libdl provides these).
 #ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+// No <windows.h>: its macro pollution (ERROR and friends) corrupts the
+// TokenType enum below. Declare the three WinAPI entry points directly;
+// on x86_64 the default calling convention matches __stdcall.
+extern "C" {
+void* LoadLibraryA(const char* lpLibFileName);
+void* GetProcAddress(void* hModule, const char* lpProcName);
+int FreeLibrary(void* hLibModule);
+}
 extern "C" {
 void* dlopen(const char* filename, int) {
-    return (void*)LoadLibraryA(filename);
+    return LoadLibraryA(filename);
 }
 void* dlsym(void* handle, const char* symbol) {
-    return (void*)GetProcAddress((HMODULE)handle, symbol);
+    return GetProcAddress(handle, symbol);
 }
 char* dlerror(void) { return (char*)""; }
-int dlclose(void* handle) { return FreeLibrary((HMODULE)handle) ? 0 : -1; }
+int dlclose(void* handle) { return FreeLibrary(handle) ? 0 : -1; }
 }
 #else
 extern "C" {
