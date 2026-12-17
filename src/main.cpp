@@ -77,6 +77,8 @@ int dlclose(void* handle);
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <sys/wait.h> // POSIX waitpid; absent in MinGW headers
+#else
+#include <process.h> // MinGW _spawnvp/_spawnv
 #endif
 #include <unistd.h>
 #include <cctype>
@@ -256,6 +258,34 @@ static std::vector<std::string> splitFlags(const std::string& s) {
     return out;
 }
 
+#ifdef _WIN32
+// Windows spawn via the CRT _spawn family: no shell is involved (argv is
+// passed directly), _P_WAIT runs synchronously and yields the exit code.
+static int runProcess(const std::vector<std::string>& args) {
+    if (args.empty()) return -1;
+    std::vector<const char*> argv;
+    argv.reserve(args.size() + 1);
+    for (auto& a : args) argv.push_back(a.c_str());
+    argv.push_back(nullptr);
+    return (int)_spawnvp(_P_WAIT, args[0].c_str(), argv.data());
+}
+
+static int runExecutable(const std::string& path,
+                         const std::vector<std::string>& args) {
+    std::vector<const char*> argv;
+    argv.reserve(args.size() + 2);
+    argv.push_back(path.c_str());
+    for (auto& a : args) argv.push_back(a.c_str());
+    argv.push_back(nullptr);
+    int rc = (int)_spawnv(_P_WAIT, path.c_str(), argv.data());
+    if (rc < 0) {
+        std::cerr << "flintc: cannot launch '" << path << "': "
+                  << std::strerror(errno) << "\n";
+        return 127;
+    }
+    return rc;
+}
+#else
 // Run a program with an explicit argv array via fork + execvp — NO shell is
 // involved, so none of the arguments can be interpreted as shell syntax.
 // Returns the child's exit status (0 == success), or -1 on spawn failure.
@@ -322,6 +352,7 @@ static int runExecutable(const std::string& path,
     }
     return 127;
 }
+#endif
 
 // Does this object file reference the embedded-CPython bridge?
 //
