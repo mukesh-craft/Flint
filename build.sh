@@ -16,18 +16,31 @@ fi
 
 CXX=${CXX:-clang++}
 CC=${CC:-clang}
+# Pick the newest LLVM on PATH: the compiler needs >= 19 headers (Orc
+# AbsoluteSymbols), and several distros still default llvm-config to 18.
+if [ -z "${LLVM_CONFIG:-}" ]; then
+    for _lc in llvm-config-21 llvm-config-20 llvm-config-19 llvm-config; do
+        if command -v "$_lc" >/dev/null 2>&1; then LLVM_CONFIG="$_lc"; break; fi
+    done
+    LLVM_CONFIG="${LLVM_CONFIG:-llvm-config}"
+fi
 # -O2 for speed (llvm-config does not add an -O flag here, so the compiler was
 # previously built unoptimized). Hardening flags add stack-smashing protection,
 # fortified libc calls, format-string warnings and PIE at negligible cost.
 # (-D_FORTIFY_SOURCE needs -O; -z relro/now/noexecstack are ELF-only, so the
 # linker extras apply on Linux and are skipped elsewhere.)
 OPT="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE"
-CXXFLAGS="$(llvm-config --cxxflags | sed 's/-Werror//g') $OPT -Werror"
+CXXFLAGS="$($LLVM_CONFIG --cxxflags | sed 's/-Werror//g') $OPT -Werror"
 # A1: bake VERSION into the binary so the module cache can salt its keys
 # (a rebuilt/upgraded flintc must never reuse stale cached artifacts).
 FLINT_VERSION="$(cat VERSION 2>/dev/null || echo dev)"
 CXXFLAGS="$CXXFLAGS -DFLINT_VERSION=\"$FLINT_VERSION\""
-LDFLAGS="$(llvm-config --ldflags) $(llvm-config --libs) $STDLIB_FLAG -pie"
+# Homebrew/MinGW clang treats the link-only -pie flag as unused during
+# compilation and -Werror makes that fatal; silence it for clang drivers.
+case "$CXX" in
+    *clang*) CXXFLAGS="$CXXFLAGS -Wno-unused-command-line-argument" ;;
+esac
+LDFLAGS="$($LLVM_CONFIG --ldflags) $($LLVM_CONFIG --libs) $STDLIB_FLAG -pie"
 case "$OS" in
     Linux*) LDFLAGS="$LDFLAGS -Wl,-z,relro,-z,now,-z,noexecstack" ;;
 esac

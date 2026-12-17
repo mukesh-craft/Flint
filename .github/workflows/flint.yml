@@ -15,13 +15,13 @@ jobs:
         include:
           # Tier 1: Linux x86_64
           - os: ubuntu-24.04
-            install: sudo apt-get update && sudo apt-get install -y clang llvm python3 make
+            install: curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-snapshot.gpg && echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-extra.list >/dev/null && sudo apt-get update && sudo apt-get install -y clang-20 llvm-20 llvm-20-dev python3 python3-dev make
           # Tier 1: Linux ARM64
           - os: ubuntu-24.04-arm
-            install: sudo apt-get update && sudo apt-get install -y clang llvm python3 make
+            install: curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-snapshot.gpg && echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-extra.list >/dev/null && sudo apt-get update && sudo apt-get install -y clang-20 llvm-20 llvm-20-dev python3 python3-dev make
           # Tier 2: macOS (Apple silicon) — brew LLVM keeps clang/llvm-config in sync
           - os: macos-15
-            install: brew install llvm python make && echo "$(brew --prefix llvm)/bin" >> $GITHUB_PATH
+            install: brew install llvm@20 python make && echo "$(brew --prefix llvm@20)/bin" >> $GITHUB_PATH
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
