@@ -9,7 +9,8 @@
 set -u
 FLINTC="${FLINTC:-./flintc}"
 # C2 hermetic tmp: $TMPDIR honored; fallback is the historical path (unchanged default).
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
+if ! mkdir -p "$_TMPBASE/slipstream" 2>/dev/null; then _TMPBASE="$(mktemp -d)"; mkdir -p "$_TMPBASE/slipstream"; fi
 OUT="$_TMPBASE/slipstream/self"
 mkdir -p "$OUT"
 PHASE="${1:-all}"

@@ -7,7 +7,8 @@
 #      FLINT_JIT=1 falls back to JIT (slow: ~2 min per stage per file).
 set -u
 FLINTC="${1:-./flintc}"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
+if ! mkdir -p "$_TMPBASE/slipstream" 2>/dev/null; then _TMPBASE="$(mktemp -d)"; mkdir -p "$_TMPBASE/slipstream"; fi
 SELF_DIR="${SELF_DIR:-$_TMPBASE/slipstream/self}"
 # The tmp copy is cleaned by the system from time to time, and then this
 # gate fails with "self binaries" for a reason that has nothing to do with

@@ -29,10 +29,10 @@
 // gap; use string find/replace builtins instead).
 #ifndef _WIN32
 #include <regex.h>
-#include "flint_aegis.h"
 #else
 #define FLINT_NO_POSIX_REGEX 1
 #endif
+#include "flint_aegis.h"
 
 // CLI argument globals (set by compiler-generated code in main())
 int64_t flint_g_argc = 0;

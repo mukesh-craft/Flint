@@ -4,6 +4,9 @@
 # Usage: bash tests/test_emit_stage3.sh [path/to/flintc]   (default: ./flintc)
 set -u
 FLINTC="${1:-./flintc}"
+LLVM_AS_BIN="$(command -v llvm-as-20 || command -v llvm-as)"
+OPT_BIN="$(command -v opt-20 || command -v opt)"
+CLANG_BIN="$(command -v clang-20 || command -v clang)"
 SELF_DIR="${SELF_DIR:-}"
 EMIT_CMD=("$FLINTC" stage3/emitter.fl --)
 if [ -n "$SELF_DIR" ] && [ -x "$SELF_DIR/emit.0" ]; then
@@ -47,10 +50,10 @@ while read -r want name code; do
   fi
   if [ "$want" = "fail" ]; then echo "FAIL $name (expected fail, emitted ok)"; fail=$((fail+1)); continue; fi
   # 3. assemble + verify
-  if ! llvm-as "$TMPD/$base.ll" -o "$TMPD/$base.bc" 2>/dev/null; then echo "FAIL $name (llvm-as)"; fail=$((fail+1)); continue; fi
-  if ! opt -passes=verify "$TMPD/$base.bc" -o /dev/null 2>/dev/null; then echo "FAIL $name (verify)"; fail=$((fail+1)); continue; fi
+  if ! "$LLVM_AS_BIN" "$TMPD/$base.ll" -o "$TMPD/$base.bc" 2>/dev/null; then echo "FAIL $name (llvm-as)"; fail=$((fail+1)); continue; fi
+  if ! "$OPT_BIN" -passes=verify "$TMPD/$base.bc" -o /dev/null 2>/dev/null; then echo "FAIL $name (verify)"; fail=$((fail+1)); continue; fi
   # 4. link + 5. run
-  if ! clang -O2 "$TMPD/$base.ll" runtime/runtime.c runtime/flint_aegis.c -lm -o "$TMPD/$base" 2>/dev/null; then echo "FAIL $name (clang)"; fail=$((fail+1)); continue; fi
+  if ! "$CLANG_BIN" -O2 "$TMPD/$base.ll" runtime/runtime.c runtime/flint_aegis.c -lm -o "$TMPD/$base" 2>/dev/null; then echo "FAIL $name (clang)"; fail=$((fail+1)); continue; fi
   "$TMPD/$base" > /dev/null 2>&1
   rc=$?
   if [ "$rc" -eq "$code" ]; then pass=$((pass+1));
