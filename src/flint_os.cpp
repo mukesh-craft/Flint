@@ -16,7 +16,9 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
-#include <sys/wait.h>
+#ifndef _WIN32
+#include <sys/wait.h> // POSIX waitpid; absent in MinGW headers
+#endif
 #if defined(__has_include) && __has_include(<dlfcn.h>)
 #include <dlfcn.h>
 #else

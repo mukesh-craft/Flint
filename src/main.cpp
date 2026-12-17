@@ -75,7 +75,9 @@ int dlclose(void* handle);
 #include <queue>
 #include <future>
 #include <sys/stat.h>
-#include <sys/wait.h>
+#ifndef _WIN32
+#include <sys/wait.h> // POSIX waitpid; absent in MinGW headers
+#endif
 #include <unistd.h>
 #include <cctype>
 #include <chrono>

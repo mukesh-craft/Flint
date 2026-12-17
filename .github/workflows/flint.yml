@@ -15,10 +15,10 @@ jobs:
         include:
           # Tier 1: Linux x86_64
           - os: ubuntu-24.04
-            install: curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-snapshot.gpg && echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-extra.list >/dev/null && sudo apt-get update && sudo apt-get install -y clang-20 llvm-20 llvm-20-dev python3 python3-dev make
+            install: curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-snapshot.gpg && echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-extra.list >/dev/null && sudo apt-get update && sudo apt-get install -y clang-20 llvm-20 llvm-20-dev python3 python3-dev libsqlite3-dev libcurl4-openssl-dev make
           # Tier 1: Linux ARM64
           - os: ubuntu-24.04-arm
-            install: curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-snapshot.gpg && echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-extra.list >/dev/null && sudo apt-get update && sudo apt-get install -y clang-20 llvm-20 llvm-20-dev python3 python3-dev make
+            install: curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm-snapshot.gpg && echo "deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-20 main" | sudo tee /etc/apt/sources.list.d/llvm-extra.list >/dev/null && sudo apt-get update && sudo apt-get install -y clang-20 llvm-20 llvm-20-dev python3 python3-dev libsqlite3-dev libcurl4-openssl-dev make
           # Tier 2: macOS (Apple silicon) — brew LLVM keeps clang/llvm-config in sync
           - os: macos-15
             install: brew install llvm@20 python make && echo "$(brew --prefix llvm@20)/bin" >> $GITHUB_PATH
@@ -29,6 +29,10 @@ jobs:
         run: ${{ matrix.install }}
       - name: Build
         run: bash build.sh
+      - name: Install Rust (for the language server gate)
+        uses: dtolnay/rust-toolchain@stable
+      - name: LSP server gate (unit + protocol + drift)
+        run: bash tests/test_lsp.sh ./flintc
       - name: Prism MVP gate
         run: bash prism/tests/run.sh ./prism/prism ./flintc
       - name: Smoke tests
@@ -67,10 +71,6 @@ jobs:
         run: bash tests/test_errors.sh
       - name: C++ diagnostic-catalog sync gate
         run: bash tests/test_errors_cpp.sh
-      - name: Install Rust (for the language server gate)
-        uses: dtolnay/rust-toolchain@stable
-      - name: LSP server gate (unit + protocol + drift)
-        run: bash tests/test_lsp.sh ./flintc
       - name: Size-attribution gate (the compiler's own --print-size)
         run: bash tests/test_print_size.sh ./flintc
       - name: One-error-per-program gate

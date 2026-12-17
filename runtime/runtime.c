@@ -468,7 +468,14 @@ double flint_input_f64(const char* prompt) {
 void flint_print(const char* s) {
     if (!s) return;
     size_t len = strlen(s);
-    write(STDOUT_FILENO, s, len);
+    // Loop on partial writes; glibc marks write() warn_unused_result, so
+    // the return value must be consumed (and short writes handled).
+    while (len > 0) {
+        ssize_t n = write(STDOUT_FILENO, s, len);
+        if (n <= 0) break;
+        s += (size_t)n;
+        len -= (size_t)n;
+    }
 }
 
 void flint_println(const char* s) {

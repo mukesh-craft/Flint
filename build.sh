@@ -42,7 +42,10 @@ case "$CXX" in
 esac
 LDFLAGS="$($LLVM_CONFIG --ldflags) $($LLVM_CONFIG --libs) $STDLIB_FLAG -pie"
 case "$OS" in
-    Linux*) LDFLAGS="$LDFLAGS -Wl,-z,relro,-z,now,-z,noexecstack" ;;
+    Linux*) LDFLAGS="$LDFLAGS -Wl,-z,relro,-z,now,-z,noexecstack -lsqlite3 -lcurl" ;;
+    # The JIT resolves runtime-object symbols from the flintc process
+    # itself, so sqlite/curl users fail to materialize without these.
+    Darwin*) LDFLAGS="$LDFLAGS -lsqlite3 -lcurl" ;;
 esac
 
 # Runtime C files get the same hardening plus size-trimming sections.
