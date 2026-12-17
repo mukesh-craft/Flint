@@ -2317,10 +2317,10 @@ fn p_prec_of(k: i64) -> i64 {
                                                                         } else {
                                                                             if k == 87 {
                                                                                 if str_compare(p_text(), "|>") == 0 {
-                        20
-                    } else {
-                        36
-                    }
+                                                                                    20
+                                                                                } else {
+                                                                                    36
+                                                                                }
                                                                             } else {
                                                                                 -1
                                                                             }
@@ -2387,21 +2387,21 @@ fn p_op_text(k: i64) -> str {
                                                         if k == 89 {
                                                             "^"
                                                         } else {
-                    if k == 88 {
-                        "||"
-                    } else {
-                        if k == 60 {
-                            "&&"
-                        } else {
-                            if k == 61 {
-                                "&"
-                            } else {
-                                if k == 87 {
-                                    "|"
-                                } else {
-                                    "@"
-                                }
-                            }
+                                                            if k == 88 {
+                                                                "||"
+                                                            } else {
+                                                                if k == 60 {
+                                                                    "&&"
+                                                                } else {
+                                                                    if k == 61 {
+                                                                        "&"
+                                                                    } else {
+                                                                        if k == 87 {
+                                                                            "|"
+                                                                        } else {
+                                                                            "@"
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -7060,67 +7060,68 @@ fn pp_tagged3(src: str, tag: str) -> str {
             i = pp_node(src)
             PPPREC = 100
             b + "[" + i + "]!"
-    } else {
-        if tag == "slice" {
-            b = pp_node(src)
-            l = pp_node(src)
-            r = pp_node(src)
-            PPPREC = 100
-            b + "[" + l + ":" + r + "]"
         } else {
-            if tag == "field" {
+            if tag == "slice" {
                 b = pp_node(src)
-                pp_skip(src)
-                nm = pp_word(src)
+                l = pp_node(src)
+                r = pp_node(src)
                 PPPREC = 100
-                b + "." + nm
+                b + "[" + l + ":" + r + "]"
             } else {
-                if tag == "try" {
-                    e = pp_node(src)
-                    PPPREC = 0
-                    "try " + e
+                if tag == "field" {
+                    b = pp_node(src)
+                    pp_skip(src)
+                    nm = pp_word(src)
+                    PPPREC = 100
+                    b + "." + nm
                 } else {
-                    if tag == "neg" {
+                    if tag == "try" {
                         e = pp_node(src)
                         PPPREC = 0
-                        "-" + pp_paren_if_low(e)
+                        "try " + e
                     } else {
-                        if tag == "not" {
+                        if tag == "neg" {
                             e = pp_node(src)
                             PPPREC = 0
-                            "!" + pp_paren_if_low(e)
+                            "-" + pp_paren_if_low(e)
                         } else {
-                            if tag == "unwrap" {
+                            if tag == "not" {
                                 e = pp_node(src)
                                 PPPREC = 0
-                                e + "?"
+                                "!" + pp_paren_if_low(e)
                             } else {
-                                if tag == "cast" {
-                                    # `E as T` (postfix binding). Parenthesize
-                                    # a low-prec operand so re-parse agrees:
-                                    # `(x + 1) as f64` must print with parens.
+                                if tag == "unwrap" {
                                     e = pp_node(src)
-                                    ep = PPPREC
-                                    pp_skip(src)
-                                    ty = pp_word(src)
-                                    PPPREC = 100
-                                    if ep < 100 {
-                                        "(" + e + ") as " + ty
-                                    } else {
-                                        e + " as " + ty
-                                    }
+                                    PPPREC = 0
+                                    e + "?"
                                 } else {
-                                    if tag == "ref" {
+                                    if tag == "cast" {
+                                        # `E as T` (postfix binding). Parenthesize
+                                        # a low-prec operand so re-parse agrees:
+                                        # `(x + 1) as f64` must print with parens.
                                         e = pp_node(src)
+                                        ep = PPPREC
+                                        pp_skip(src)
+                                        ty = pp_word(src)
                                         PPPREC = 100
-                                        "&" + e
+                                        if ep < 100 {
+                                            "(" + e + ") as " + ty
+                                        } else {
+                                            e + " as " + ty
+                                        }
                                     } else {
-                                        if tag == "deref" {
+                                        if tag == "ref" {
                                             e = pp_node(src)
                                             PPPREC = 100
-                                            "*" + e
+                                            "&" + e
                                         } else {
-                                            pp_tagged4(src, tag)
+                                            if tag == "deref" {
+                                                e = pp_node(src)
+                                                PPPREC = 100
+                                                "*" + e
+                                            } else {
+                                                pp_tagged4(src, tag)
+                                            }
                                         }
                                     }
                                 }
@@ -7129,7 +7130,6 @@ fn pp_tagged3(src: str, tag: str) -> str {
                     }
                 }
             }
-        }
         }
     }
 }
@@ -7262,48 +7262,48 @@ fn pp_tagged5(src: str, tag: str) -> str {
                         PPPREC = 100
                         b + "[" + i + "] " + op + "= " + v
                     } else {
-                    if tag == "destruct" {
-                        pp_skip(src)
-                        m = pp_word(src)
-                        k = pp_word(src)
-                        pp_skip(src)
-                        pp_pexpect(src, 40)
-                        names = pp_rest_words(src)
-                        pp_skip(src)
-                        pp_pexpect(src, 41)
-                        init = pp_node(src)
-                        PPPREC = 100
-                        mut lk: str = "let"
-                        if m == "mut" {
-                            lk = "mut"
-                        } else {
-                            if m == "var" {
-                                lk = "var"
-                            }
-                        }
-                        if k == "obj" {
-                            lk + " {{" + names + "} = " + init
-                        } else {
-                            lk + " [" + names + "] = " + init
-                        }
-                    } else {
-                        if tag == "field-set" {
+                        if tag == "destruct" {
                             pp_skip(src)
-                            op = pp_word(src)
-                            b = pp_node(src)
+                            m = pp_word(src)
+                            k = pp_word(src)
                             pp_skip(src)
-                            fn2 = pp_word(src)
-                            v = pp_node(src)
+                            pp_pexpect(src, 40)
+                            names = pp_rest_words(src)
+                            pp_skip(src)
+                            pp_pexpect(src, 41)
+                            init = pp_node(src)
                             PPPREC = 100
-                            if op == "=" {
-                                b + "." + fn2 + " = " + v
+                            mut lk: str = "let"
+                            if m == "mut" {
+                                lk = "mut"
                             } else {
-                                b + "." + fn2 + " " + op + "= " + v
+                                if m == "var" {
+                                    lk = "var"
+                                }
+                            }
+                            if k == "obj" {
+                                lk + " {{" + names + "} = " + init
+                            } else {
+                                lk + " [" + names + "] = " + init
                             }
                         } else {
-                            pp_tagged6(src, tag)
+                            if tag == "field-set" {
+                                pp_skip(src)
+                                op = pp_word(src)
+                                b = pp_node(src)
+                                pp_skip(src)
+                                fn2 = pp_word(src)
+                                v = pp_node(src)
+                                PPPREC = 100
+                                if op == "=" {
+                                    b + "." + fn2 + " = " + v
+                                } else {
+                                    b + "." + fn2 + " " + op + "= " + v
+                                }
+                            } else {
+                                pp_tagged6(src, tag)
+                            }
                         }
-                    }
                     }
                 }
             }

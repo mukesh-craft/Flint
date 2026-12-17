@@ -2653,19 +2653,19 @@ fn e_idx_compound() -> str {
                 cur9 = t9b
                 cc9 = 1
             } else {
-            if ac == 3 {
+                if ac == 3 {
+                    EERR = EERR + 1
+                    print("emit error[E0332]: idx-compound needs array (strings are immutable)")
+                    return ""
+                }
+                if ac == 6 {
+                    EERR = EERR + 1
+                    print("emit error[E0333]: idx-compound needs a str key (map keys are strings)")
+                    return ""
+                }
                 EERR = EERR + 1
-                print("emit error[E0332]: idx-compound needs array (strings are immutable)")
+                print("emit error[E0200]: index needs array or str")
                 return ""
-            }
-            if ac == 6 {
-                EERR = EERR + 1
-                print("emit error[E0333]: idx-compound needs a str key (map keys are strings)")
-                return ""
-            }
-            EERR = EERR + 1
-            print("emit error[E0200]: index needs array or str")
-            return ""
             }
         }
     }
@@ -4361,7 +4361,7 @@ fn e_sig_int(s: str, pos: i64) -> i64 {
             c = str_char_at(s, p)
             if c >= 48 {
                 if c <= 57 {
-                    v = v * 10 + (c - 48)
+                    v = v * 10 +(c - 48)
                     p = p + 1
                 } else {
                     go = 0

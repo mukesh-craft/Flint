@@ -20,6 +20,7 @@ with_timeout() {
   fi
 }
 FLINTC="${1:-./flintc}"
+LLVM_AS_BIN="$(command -v llvm-as-20 || command -v llvm-as)"
 _TMPBASE="${TMPDIR:-/tmp}"
 SELF_DIR="${SELF_DIR:-$_TMPBASE/slipstream/self}"
 TMPD="$_TMPBASE/slipstream/driver"
@@ -40,7 +41,7 @@ if with_timeout 500 "$D" tests/fixtures/driver/main.fl --parse "$P" --emit "$E" 
    && [ "$("$TMPD/m.bin")" = 42 ]; then pass=$((pass+1)); else echo "FAIL driver (multi)"; fail=$((fail+1)); fi
 # 3. --emit-llvm produces assemblable IR
 if with_timeout 500 "$D" tests/differential/common.fl --parse "$P" --emit "$E" --merge "$M" --rt runtime --emit-llvm -o "$TMPD/c.ll" > /dev/null 2>&1 \
-   && llvm-as "$TMPD/c.ll" -o /dev/null 2>/dev/null; then pass=$((pass+1)); else echo "FAIL driver (emit-llvm)"; fail=$((fail+1)); fi
+   && "$LLVM_AS_BIN" "$TMPD/c.ll" -o /dev/null 2>/dev/null; then pass=$((pass+1)); else echo "FAIL driver (emit-llvm)"; fail=$((fail+1)); fi
 # 4. error paths exit nonzero
 if "$D" > /dev/null 2>&1; then echo "FAIL driver (noargs ok)"; fail=$((fail+1)); else pass=$((pass+1)); fi
 if "$D" /nonexistent.fl --parse "$P" > /dev/null 2>&1; then echo "FAIL driver (missing ok)"; fail=$((fail+1)); else pass=$((pass+1)); fi

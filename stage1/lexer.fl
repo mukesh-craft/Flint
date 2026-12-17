@@ -499,51 +499,51 @@ fn lex_into(src: str, kinds, starts, lens, lines, cols) -> i64 {
                                                                                             col = col + 1
                                                                                         }
                                                                                     } else {
-                                                                                         if c == 60 {
-                                                                                             if lex_peek_is(src, n, pos + 1, 60) == 1 {
-                                                                                                 if lex_peek_is(src, n, pos + 2, 61) == 1 {
-                                                                                                     lex_emit(kinds, starts, lens, lines, cols, 96, pos, 3, line, col + 3)
-                                                                                                     pos = pos + 3
-                                                                                                     col = col + 3
-                                                                                                 } else {
-                                                                                                     lex_emit(kinds, starts, lens, lines, cols, 91, pos, 2, line, col + 2)
-                                                                                                     pos = pos + 2
-                                                                                                     col = col + 2
-                                                                                                 }
-                                                                                             } else {
-                                                                                                 if lex_peek_is(src, n, pos + 1, 61) == 1 {
-                                                                                                     lex_emit(kinds, starts, lens, lines, cols, 79, pos, 2, line, col + 2)
-                                                                                                     pos = pos + 2
-                                                                                                     col = col + 2
-                                                                                                 } else {
-                                                                                                     lex_emit(kinds, starts, lens, lines, cols, 78, pos, 1, line, col + 1)
-                                                                                                     pos = pos + 1
-                                                                                                     col = col + 1
-                                                                                                 }
-                                                                                             }
+                                                                                        if c == 60 {
+                                                                                            if lex_peek_is(src, n, pos + 1, 60) == 1 {
+                                                                                                if lex_peek_is(src, n, pos + 2, 61) == 1 {
+                                                                                                    lex_emit(kinds, starts, lens, lines, cols, 96, pos, 3, line, col + 3)
+                                                                                                    pos = pos + 3
+                                                                                                    col = col + 3
+                                                                                                } else {
+                                                                                                    lex_emit(kinds, starts, lens, lines, cols, 91, pos, 2, line, col + 2)
+                                                                                                    pos = pos + 2
+                                                                                                    col = col + 2
+                                                                                                }
+                                                                                            } else {
+                                                                                                if lex_peek_is(src, n, pos + 1, 61) == 1 {
+                                                                                                    lex_emit(kinds, starts, lens, lines, cols, 79, pos, 2, line, col + 2)
+                                                                                                    pos = pos + 2
+                                                                                                    col = col + 2
+                                                                                                } else {
+                                                                                                    lex_emit(kinds, starts, lens, lines, cols, 78, pos, 1, line, col + 1)
+                                                                                                    pos = pos + 1
+                                                                                                    col = col + 1
+                                                                                                }
+                                                                                            }
                                                                                         } else {
-                                                                                             if c == 62 {
-                                                                                                 if lex_peek_is(src, n, pos + 1, 62) == 1 {
-                                                                                                     if lex_peek_is(src, n, pos + 2, 61) == 1 {
-                                                                                                         lex_emit(kinds, starts, lens, lines, cols, 97, pos, 3, line, col + 3)
-                                                                                                         pos = pos + 3
-                                                                                                         col = col + 3
-                                                                                                     } else {
-                                                                                                         lex_emit(kinds, starts, lens, lines, cols, 92, pos, 2, line, col + 2)
-                                                                                                         pos = pos + 2
-                                                                                                         col = col + 2
-                                                                                                     }
-                                                                                                 } else {
-                                                                                                     if lex_peek_is(src, n, pos + 1, 61) == 1 {
-                                                                                                         lex_emit(kinds, starts, lens, lines, cols, 81, pos, 2, line, col + 2)
-                                                                                                         pos = pos + 2
-                                                                                                         col = col + 2
-                                                                                                     } else {
-                                                                                                         lex_emit(kinds, starts, lens, lines, cols, 80, pos, 1, line, col + 1)
-                                                                                                         pos = pos + 1
-                                                                                                         col = col + 1
-                                                                                                     }
-                                                                                                 }
+                                                                                            if c == 62 {
+                                                                                                if lex_peek_is(src, n, pos + 1, 62) == 1 {
+                                                                                                    if lex_peek_is(src, n, pos + 2, 61) == 1 {
+                                                                                                        lex_emit(kinds, starts, lens, lines, cols, 97, pos, 3, line, col + 3)
+                                                                                                        pos = pos + 3
+                                                                                                        col = col + 3
+                                                                                                    } else {
+                                                                                                        lex_emit(kinds, starts, lens, lines, cols, 92, pos, 2, line, col + 2)
+                                                                                                        pos = pos + 2
+                                                                                                        col = col + 2
+                                                                                                    }
+                                                                                                } else {
+                                                                                                    if lex_peek_is(src, n, pos + 1, 61) == 1 {
+                                                                                                        lex_emit(kinds, starts, lens, lines, cols, 81, pos, 2, line, col + 2)
+                                                                                                        pos = pos + 2
+                                                                                                        col = col + 2
+                                                                                                    } else {
+                                                                                                        lex_emit(kinds, starts, lens, lines, cols, 80, pos, 1, line, col + 1)
+                                                                                                        pos = pos + 1
+                                                                                                        col = col + 1
+                                                                                                    }
+                                                                                                }
                                                                                             } else {
                                                                                                 if c == 46 {
                                                                                                     if lex_peek_is(src, n, pos + 1, 46) == 1 {
