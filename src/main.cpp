@@ -1248,13 +1248,6 @@ static void* preloadPython() {
 // for JIT execution — strip it before handing the module to ORC (the JIT
 // engine with an unfinalized DIBuilder hung; stripping is also simply the
 // right scope: no debugger attaches to JIT-computed code).
-#ifdef _WIN32
-// MinGW CRT objects reference __main (the constructor walker), which is not
-// exported from the flintc process symbol table; JITed C objects have no
-// global constructors to walk, so a no-op stub satisfies the reference.
-static void flintJitMainStub() {}
-#endif
-
 static int runWithJIT(std::unique_ptr<llvm::Module> mod, std::unique_ptr<llvm::LLVMContext> ctx,
                       const std::vector<char*>& progArgs,
                       const std::vector<std::string>& extraObjs = {}) {
@@ -1296,19 +1289,6 @@ static int runWithJIT(std::unique_ptr<llvm::Module> mod, std::unique_ptr<llvm::L
     }
     auto JIT = std::move(*createJIT);
 
-#ifdef _WIN32
-    {
-        auto stubName = JIT->mangleAndIntern("__main");
-        JITEvaluatedSymbol stubSym(
-            (uint64_t)(uintptr_t)(void*)&flintJitMainStub,
-            JITSymbolFlags::Exported | JITSymbolFlags::Global);
-        if (auto err = JIT->getMainJITDylib().define(
-                absoluteSymbols({{stubName, stubSym}}))) {
-            std::cerr << "JIT error: " << toString(std::move(err)) << "\n";
-            return 1;
-        }
-    }
-#endif
     if (!loadJITObjects(*JIT, extraObjs)) return 1;
 
     // Move module + its own context into JIT (they must be paired)

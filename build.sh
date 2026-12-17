@@ -49,9 +49,12 @@ case "$OS" in
     *MINGW*|*MSYS*)
         # Link libdl only when dlfcn.h exists; otherwise main.cpp provides
         # LoadLibrary-based dlopen/dlsym itself (older MinGW-w64 headers).
+        # Export all symbols so the JIT process-symbol search can resolve
+        # the MinGW CRT __main constructor walker for JITed objects.
         if printf '#include <dlfcn.h>\n' | ${CC:-clang} -E -x c - >/dev/null 2>&1; then
             LDFLAGS="$LDFLAGS -ldl"
         fi
+        LDFLAGS="$LDFLAGS -Wl,--export-all-symbols"
         ;;
 esac
 

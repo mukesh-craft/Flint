@@ -30,7 +30,11 @@ pass=0; fail=0
 # Deterministic, quick corpus (no timing dependence; fib45 excluded: slow).
 CASES="benchmarks/fib2.fl benchmarks/sum_array.fl benchmarks/strrev.fl benchmarks/primes.fl benchmarks/pi.fl benchmarks/test_fib3.fl benchmarks/test_simple_if.fl benchmarks/test_rec.fl examples/fn_demo.fl examples/strings.fl examples/math.fl"
 norm() { # strip timing lines + trailing whitespace
-  grep -v -E "^time: [0-9]+ ns$" | sed 's/[[:space:]]*$//'
+  # Benchmarks print time as a 3-line fragment block ("time: " / digits /
+  # " ns") because print() adds a newline per call; also handle the
+  # legacy single-line "time: N ns" form. A pure-number line NOT after
+  # "time:" is real output and is kept.
+  awk '/^time: [0-9]+ ns$/ {next} /^time: $/ {skip=2; next} skip==2 && /^[0-9]+$/ {skip=1; next} skip==1 && /^ ns$/ {skip=0; next} {skip=0; print}' | sed 's/[[:space:]]*$//'
 }
 for src in $CASES; do
   b="$(basename "$src" .fl)"
