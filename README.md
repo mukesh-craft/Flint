@@ -192,6 +192,31 @@ Commands in this README were executed against this tree on Termux AArch64
 (2026-10-25); benchmark rows keep their own session dates. New here? Work
 through `tutorial/01_hello.fl` … `tutorial/08_wrap.fl` first.
 
+### Install a release (run Flint from any folder)
+
+A release tarball is a self-contained prefix: `bin/flintc` and
+`bin/flint`, the runtime objects in `lib/flint/`, and the stdlib
+modules in `lib/flint/std/`. The compiler finds its runtime and
+stdlib relative to its own real path — never relative to your working
+directory — so once it is installed you write and run Flint programs
+in any folder, exactly like other toolchains:
+
+```bash
+tar -xzf flint-0.0.23-macos-arm64.tar.gz
+cd flint-0.0.23-macos-arm64
+./install.sh            # installs to ~/.local/flint, links flintc/flint into ~/.local/bin
+# (or skip installing:  export PATH="$PWD/bin:$PATH")
+cd ~
+mkdir play && cd play
+printf 'fn main() {\n    print(40 + 2)\n}\n' > hello.fl
+flint run hello.fl      # prints 42
+```
+
+`./install.sh [prefix]` does the same job from a source build tree
+(after `bash build.sh`): it copies the built binaries, runtime
+objects, and `std/` modules into the prefix. Setting `FLINT_HOME`
+to a prefix also works for a `flintc` invoked from anywhere.
+
 ### Your first Flint program
 
 Every program starts at `fn main`. Variables are immutable unless declared

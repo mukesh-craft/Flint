@@ -128,18 +128,24 @@ def main():
     caps = (init or {}).get("result", {}).get("capabilities", {})
     for cap in ("hoverProvider", "definitionProvider", "referencesProvider", "documentSymbolProvider",
                 "documentHighlightProvider", "workspaceSymbolProvider",
-                "documentFormattingProvider", "codeActionProvider", "foldingRangeProvider",
-                "renameProvider", "inlayHintProvider"):
+                "documentFormattingProvider", "foldingRangeProvider",
+                "inlayHintProvider", "callHierarchyProvider", "typeHierarchyProvider",
+                "linkedEditingRangeProvider", "documentRangeFormattingProvider"):
         check("capability %s advertised" % cap, caps.get(cap) is True, str(caps.get(cap)))
     check("completionProvider advertised", isinstance(caps.get("completionProvider"), dict))
     check("signatureHelpProvider advertised", isinstance(caps.get("signatureHelpProvider"), dict))
     check("codeLensProvider advertised", isinstance(caps.get("codeLensProvider"), dict))
+    check("codeActionProvider advertised", isinstance(caps.get("codeActionProvider"), dict)
+          and "quickfix" in (caps.get("codeActionProvider") or {}).get("codeActionKinds", []))
+    check("renameProvider advertised with prepareProvider",
+          (caps.get("renameProvider") or {}).get("prepareProvider") is True)
+    check("semanticTokensProvider advertised", isinstance(caps.get("semanticTokensProvider"), dict))
     check("textDocumentSync full sync", (caps.get("textDocumentSync") or {}).get("change") == 1)
     check("serverInfo names the server",
           (init or {}).get("result", {}).get("serverInfo", {}).get("name") == "flint-lsp-rs")
 
     # Unknown method must produce a JSON-RPC error, not silence.
-    unknown = c.request("textDocument/typeDefinition", {
+    unknown = c.request("textDocument/documentColor", {
         "textDocument": {"uri": URI}, "position": {"line": 0, "character": 0},
         "newName": "x"})
     check("unknown method -> -32601",
@@ -209,10 +215,11 @@ def main():
     check("completion includes newly registered builtins",
           {"bytes_alloc", "str_contains", "str_title"} <= labels)
     check("completion kinds are LSP constants",
-          all(i.get("kind") in (3, 6, 13, 14, 22) for i in items),
+          all(i.get("kind") in (3, 6, 13, 14, 15, 22) for i in items),
           str(sorted({i.get("kind") for i in items})))
     kinds = {i["label"]: i.get("kind") for i in items}
-    check("keyword kind is 14", kinds.get("fn") == 14, str(kinds.get("fn")))
+    check("keyword kind is 14", kinds.get("return") == 14, str(kinds.get("return")))
+    check("snippet items offered", any(i.get("kind") == 15 for i in items))
     check("builtin kind is 3 (function)", kinds.get("vec_new") == 3)
 
     # Hover on `add` at its use site: doc comment + signature.
@@ -240,7 +247,9 @@ def main():
         "textDocument": {"uri": clean_uri}, "position": {"line": 6, "character": 11},
         "context": {"includeDeclaration": True}})
     rlocs = (refs or {}).get("result") or []
-    check("references finds declaration + both uses", len(rlocs) == 3, json.dumps(rlocs)[:200])
+    in_buffer = [r for r in rlocs if r.get("uri") == clean_uri]
+    check("references finds declaration + both uses in buffer", len(in_buffer) == 3, json.dumps(rlocs)[:200])
+    check("references span the workspace index", len(rlocs) > 3, str(len(rlocs)))
 
     syms = c.request("textDocument/documentSymbol", {"textDocument": {"uri": clean_uri}})
     sarr = (syms or {}).get("result") or []
@@ -352,9 +361,14 @@ def main():
         "uri": mem_uri, "text": "fn main() {\n    s = \"x\"\n    s.up\n}\n", "version": 1}})
     mcomp = c.request("textDocument/completion", {
         "textDocument": {"uri": mem_uri}, "position": {"line": 2, "character": 8}})
-    mlabels = {i["label"] for i in (mcomp or {}).get("result", {}).get("items", [])}
+    mitems = (mcomp or {}).get("result", {}).get("items", [])
+    mlabels = {i["label"] for i in mitems}
+    plain_labels = {i["label"] for i in mitems if i.get("kind") != 15}
     check("completion after dot offers methods only",
-          "upper" in mlabels and "fn" not in mlabels and "print" not in mlabels,
+          "upper" in mlabels and "fn" not in plain_labels and "print" not in plain_labels,
+          str(sorted(mlabels))[:200])
+    check("postfix snippets offered after dot",
+          any(i.get("kind") == 15 and i.get("label") == "print" for i in mitems),
           str(sorted(mlabels))[:200])
 
     # Import-string position offers std modules.
@@ -376,6 +390,77 @@ def main():
     check("completion in comment offers nothing",
           ((ccomp or {}).get("result") or {}).get("items") == [],
           json.dumps(ccomp)[:200])
+    # Semantic tokens, hierarchies, prepareRename, live config + cancel.
+    sem = c.request("textDocument/semanticTokens/full", {"textDocument": {"uri": clean_uri}})
+    sdata = ((sem or {}).get("result") or {}).get("data") or []
+    check("semanticTokens/full returns delta data",
+          len(sdata) >= 5 and len(sdata) % 5 == 0, json.dumps(sem)[:200])
+    prep = c.request("textDocument/prepareRename", {"textDocument": {"uri": clean_uri}, "position": {"line": 6, "character": 11}})
+    check("prepareRename returns the add range",
+          bool((prep or {}).get("result")), json.dumps(prep)[:200])
+    ch = c.request("callHierarchy/prepareCallHierarchy", {"textDocument": {"uri": clean_uri}, "position": {"line": 6, "character": 11}})
+    carr = (ch or {}).get("result") or []
+    check("callHierarchy prepare finds add",
+          bool(carr) and carr[0].get("name") == "add", json.dumps(ch)[:200])
+    if carr:
+        inc = c.request("callHierarchy/incomingCalls", {"item": carr[0]})
+        iarr = (inc or {}).get("result") or []
+        check("callHierarchy incoming finds main",
+              bool(iarr) and iarr[0].get("from", {}).get("name") == "main", json.dumps(inc)[:200])
+    th = c.request("typeHierarchy/prepareTypeHierarchy", {"textDocument": {"uri": clean_uri}, "position": {"line": 1, "character": 5}})
+    check("typeHierarchy prepare answers without error",
+          th is not None and "error" not in th, json.dumps(th)[:200])
+    c.notify("workspace/didChangeConfiguration", {"settings": {"flint": {"flintcPath": FLINTC, "enableFormatting": True}}})
+    c.notify("$/cancelRequest", {"id": 99999})
+    alive = c.request("textDocument/documentSymbol", {"textDocument": {"uri": clean_uri}})
+    check("server alive after config+cancel notifications",
+          alive is not None and "result" in alive, json.dumps(alive)[:160])
+
+    # Ghost-text inline completion on a blank line inside fn main.
+    ghost_uri = "file:///gate/ghost.fl"
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": ghost_uri, "text": "fn main() {\n    \n}\n", "version": 1}})
+    ghost = c.request("textDocument/inlineCompletion", {
+        "textDocument": {"uri": ghost_uri}, "position": {"line": 1, "character": 4}})
+    gitems = ((ghost or {}).get("result") or {}).get("items") or []
+    check("inlineCompletion offers ghost text",
+          any("print" in str(i.get("insertText", "")) for i in gitems), json.dumps(ghost)[:200])
+    # Postfix completion replaces the receiver expression.
+    pf_uri = "file:///gate/postfix.fl"
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": pf_uri, "text": "fn main() {\n    xs.if\n}\n", "version": 1}})
+    pf = c.request("textDocument/completion", {
+        "textDocument": {"uri": pf_uri}, "position": {"line": 1, "character": 8}})
+    pitems = ((pf or {}).get("result") or {}).get("items") or []
+    pf_if = [i for i in pitems if i.get("label") == "if" and i.get("kind") == 15]
+    check("postfix .if completion wraps receiver",
+          bool(pf_if) and (pf_if[0].get("textEdit") or {}).get("newText", "").startswith("if xs"),
+          json.dumps(pf_if)[:200])
+    # Notebook cells sync as documents, then close cleanly.
+    cell_uri = "vscode-notebook-cell:gate-cell-1"
+    c.notify("notebookDocument/didOpen", {"notebookDocument": {
+        "uri": "file:///gate/nb.flnb", "notebookType": "flint-notebook", "version": 1,
+        "cells": [{"kind": 2, "document": {"uri": cell_uri, "languageId": "flint", "version": 1, "text": "fn main() {\n    print(1)\n}\n"}}]}})
+    cell_comp = c.request("textDocument/completion", {
+        "textDocument": {"uri": cell_uri}, "position": {"line": 1, "character": 4}})
+    check("notebook cell completion works",
+          cell_comp is not None and "result" in cell_comp, json.dumps(cell_comp)[:160])
+    c.notify("notebookDocument/didClose", {"notebookDocument": {
+        "uri": "file:///gate/nb.flnb", "notebookType": "flint-notebook", "version": 1,
+        "cells": [{"kind": 2, "document": {"uri": cell_uri, "languageId": "flint", "version": 1, "text": ""}}]}})
+    # LSIF export writes a file whose first element is metaData.
+    lsif_path = os.path.join(tempfile.mkdtemp(prefix="flint-lsif-"), "index.lsif")
+    ex = c.request("workspace/executeCommand", {
+        "command": "flint.exportLsif", "arguments": [lsif_path]})
+    lsif_ok = False
+    try:
+        with open(lsif_path) as fh:
+            first = json.loads(fh.readline())
+        lsif_ok = first.get("type") == "metaData"
+    except Exception:
+        lsif_ok = False
+    check("executeCommand flint.exportLsif writes LSIF", lsif_ok, json.dumps(ex)[:200])
+
     # didChange must refresh diagnostics (full sync).
     c.notify("textDocument/didChange", {
         "textDocument": {"uri": clean_uri, "version": 2},
@@ -387,9 +472,36 @@ def main():
               "also_undefined" in " ".join(d["message"] for d in changed),
               json.dumps(changed)[:200])
 
+    # Robustness: impossible positions and malformed params must answer.
+    bad = c.request("textDocument/hover", {"textDocument": {"uri": clean_uri}, "position": {"line": 9999, "character": 9999}})
+    check("hover at impossible position answers", bad is not None and "result" in bad, json.dumps(bad)[:160])
+    bad_null = c.request("textDocument/hover", None)
+    check("hover with null params answers", bad_null is not None and "result" in bad_null, json.dumps(bad_null)[:160])
+    uni_uri = "file:///gate/unicode.fl"
+    c.notify("textDocument/didOpen", {"textDocument": {
+        "uri": uni_uri, "text": "fn main() {\n    print(\"héllo 😀\")\n}\n", "version": 1}})
+    uni = c.request("textDocument/semanticTokens/full", {"textDocument": {"uri": uni_uri}})
+    check("semantic tokens survive unicode text", uni is not None and "result" in uni, json.dumps(uni)[:160])
+    c.notify("textDocument/hover", {"textDocument": {"uri": clean_uri}, "position": {"line": 0, "character": 0}})
+    alive2 = c.request("textDocument/documentSymbol", {"textDocument": {"uri": clean_uri}})
+    check("server alive after notification-form hover", alive2 is not None and "result" in alive2, json.dumps(alive2)[:160])
+
     sd = c.request("shutdown", None, timeout=10)
     check("shutdown responds with null", sd is not None and sd.get("result", "missing") is None,
           json.dumps(sd)[:120] if sd else "no response")
+    late = c.request("textDocument/hover", {"textDocument": {"uri": clean_uri}, "position": {"line": 0, "character": 0}})
+    check("request after shutdown -> -32600",
+          late is not None and late.get("error", {}).get("code") == -32600, json.dumps(late)[:160])
+    # A second client that exits without shutdown must exit with code 1.
+    c2 = Client()
+    c2.request("initialize", {"processId": None, "rootUri": root_uri, "capabilities": {},
+                              "workspaceFolders": [{"uri": root_uri, "name": "Flint"}]})
+    c2.notify("exit", None)
+    try:
+        code2 = c2.p.wait(timeout=10)
+        check("exit without shutdown -> exit code 1", code2 == 1, "exit code %s" % code2)
+    except Exception as e:
+        check("exit without shutdown -> exit code 1", False, str(e))
     c.notify("exit", None)
     try:
         code = c.p.wait(timeout=10)

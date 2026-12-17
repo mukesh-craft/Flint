@@ -1,0 +1,5 @@
+.vscode/**
+.github/**
+*.vsix
+*.log
+**/.DS_Store

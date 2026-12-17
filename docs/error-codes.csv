@@ -1,5 +1,5 @@
 code,message_pattern
-E0001,"' <...> ' expects <...> <...> argument(s), got <...>"
+E0001,"'flint_print' expects 1 argument(s), got <...>"
 E0002,"' <...> ' expects <...> type argument(s), got <...>"
 E0003,"' <...> ' is not defined for structs or enums; use == or !="
 E0004,"'parallel for' was removed: it could not capture variables and had no result channel. Use a plain 'for' loop, or move the work into a Rust runtime function such as flint_parallel_reduce"

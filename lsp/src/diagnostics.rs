@@ -13,8 +13,8 @@
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Resolves a writable scratch directory. `/tmp` does not exist on Android or
 /// in many minimal containers — hardcoding it is exactly the bug this module
@@ -58,20 +58,44 @@ pub struct Diag {
     pub message: String,
     /// The compiler's stable code ("E0042"), empty when it has none.
     pub code: String,
+    /// LSP severity: 1 error, 2 warning, 3 information, 4 hint.
+    pub severity: u32,
+    /// Non-primary spans of the same diagnostic, surfaced as
+    /// relatedInformation so multi-span errors keep their context.
+    pub related: Vec<RelatedDiag>,
+}
+
+/// One non-primary span: position plus the compiler's label for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelatedDiag {
+    pub line: usize,
+    pub character: usize,
+    pub end_character: usize,
+    pub message: String,
 }
 
 impl Diag {
-    pub fn to_json(&self) -> Value {
-        json!({
+    pub fn to_json(&self, uri: &str) -> Value {
+        let mut v = json!({
             "range": {
                 "start": {"line": self.line, "character": self.character},
                 "end": {"line": self.line, "character": self.end_character}
             },
-            "severity": 1,
+            "severity": self.severity,
             "source": "flintc",
             "message": self.message,
             "code": self.code
-        })
+        });
+        if !self.related.is_empty() {
+            v["relatedInformation"] = json!(self.related.iter().map(|r| json!({
+                "location": {"uri": uri, "range": {
+                    "start": {"line": r.line, "character": r.character},
+                    "end": {"line": r.line, "character": r.end_character}
+                }},
+                "message": r.message
+            })).collect::<Vec<Value>>());
+        }
+        v
     }
 }
 
@@ -102,6 +126,15 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<Diag> {
         if let Some(help) = v.get("help").and_then(|h| h.as_str()) {
             text.push_str(&format!("\nhelp: {}", help));
         }
+        let level = v.get("level").and_then(|l| l.as_str()).unwrap_or("");
+        let severity: u32 = match level {
+            "warning" => 2,
+            "hint" => 4,
+            "info" | "information" => 3,
+            _ => {
+                if code.starts_with('W') { 2 } else { 1 }
+            }
+        };
         // The primary span carries the position; a diagnostic without one
         // is reported at the top of the file, honestly.
         let spans = v.get("spans").and_then(|s| s.as_array());
@@ -115,6 +148,25 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<Diag> {
                 })
                 .or_else(|| spans.first())
         });
+        let related: Vec<RelatedDiag> = spans
+            .map(|spans| {
+                spans.iter()
+                    .filter(|s| !s.get("is_primary").and_then(|p| p.as_bool()).unwrap_or(false))
+                    .filter_map(|s| {
+                        let l = s.get("line_start").and_then(|x| x.as_u64()).unwrap_or(1) as usize;
+                        let cs = s.get("column_start").and_then(|x| x.as_u64()).unwrap_or(1) as usize;
+                        let ce = s.get("column_end").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
+                        let label = s.get("label").and_then(|x| x.as_str()).unwrap_or("");
+                        Some(RelatedDiag {
+                            line: l.saturating_sub(1),
+                            character: cs.saturating_sub(1),
+                            end_character: if ce > cs { ce - 1 } else { cs },
+                            message: if label.is_empty() { message.to_string() } else { label.to_string() },
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         match primary {
             Some(sp) => {
                 let line_no = sp.get("line_start").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
@@ -130,6 +182,8 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<Diag> {
                     },
                     message: text,
                     code,
+                    severity,
+                    related,
                 });
             }
             None => out.push(Diag {
@@ -138,10 +192,44 @@ pub fn parse_diagnostics(stderr: &str) -> Vec<Diag> {
                 end_character: 1,
                 message: text,
                 code,
+                severity,
+                related: Vec::new(),
             }),
         }
     }
     out
+}
+
+/// Runs a command with a hard deadline. stdout/stderr go to scratch
+/// files (never pipes, so a chatty child cannot deadlock on a full pipe
+/// buffer while we poll); on timeout the child is killed and reaped.
+/// Returns (success, stderr bytes), or None on spawn failure/timeout.
+fn run_bounded(cmd: &mut Command, timeout: Duration) -> Option<(bool, Vec<u8>)> {
+    let err_path = unique_scratch_path().with_extension("err");
+    let out_path = unique_scratch_path().with_extension("out");
+    let out_f = std::fs::File::create(&out_path).ok()?;
+    let err_f = std::fs::File::create(&err_path).ok()?;
+    cmd.stdout(Stdio::from(out_f)).stderr(Stdio::from(err_f));
+    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+    let result = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status.success()),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => break None,
+        }
+    };
+    let stderr = std::fs::read(&err_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&err_path);
+    let _ = std::fs::remove_file(&out_path);
+    result.map(|ok| (ok, stderr))
 }
 
 /// Compiles `text` with the real compiler and returns its diagnostics.
@@ -156,7 +244,7 @@ pub fn check(flintc: &Path, text: &str) -> Vec<Diag> {
                 character: 0,
                 end_character: 1,
                 message: format!("cannot write scratch file {}: {e}", path.display()),
-                code: String::new(),
+                code: String::new(), severity: 1, related: Vec::new(),
             }]
         }
     };
@@ -167,7 +255,7 @@ pub fn check(flintc: &Path, text: &str) -> Vec<Diag> {
             character: 0,
             end_character: 1,
             message: format!("cannot write scratch file {}: {e}", path.display()),
-            code: String::new(),
+            code: String::new(), severity: 1, related: Vec::new(),
         }];
     }
     // The machine-readable form: one JSON object per diagnostic.
@@ -176,21 +264,21 @@ pub fn check(flintc: &Path, text: &str) -> Vec<Diag> {
     // every keystroke (slow, side-effecting, and an infinite loop would
     // wedge this worker instead of reporting diagnostics).
     let ll_path = path.with_extension("ll");
-    let output = Command::new(flintc)
-        .arg("--error-format")
+    let mut cmd = Command::new(flintc);
+    cmd.arg("--error-format")
         .arg("json")
         .arg(&path)
         .arg("-o")
-        .arg(&ll_path)
-        .output();
-    // Always clean up, including on panic: a leaked scratch file per keystroke
-    // would fill a phone's storage.
+        .arg(&ll_path);
+    let ran = run_bounded(&mut cmd, Duration::from_secs(10));
+    // Always clean up, including on timeout: a leaked scratch file per
+    // keystroke would fill a phone's storage.
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&ll_path);
-    match output {
-        Ok(out) => {
-            let diags = parse_diagnostics(&String::from_utf8_lossy(&out.stderr));
-            if diags.is_empty() && !out.status.success() {
+    match ran {
+        Some((success, stderr)) => {
+            let diags = parse_diagnostics(&String::from_utf8_lossy(&stderr));
+            if diags.is_empty() && !success {
                 // Never a false all-clear: the compiler failed but produced
                 // nothing we could read (an old compiler, a crash, ...).
                 vec![Diag {
@@ -198,29 +286,24 @@ pub fn check(flintc: &Path, text: &str) -> Vec<Diag> {
                     character: 0,
                     end_character: 1,
                     message: "the compiler failed without a diagnostic".to_string(),
-                    code: String::new(),
+                    code: String::new(), severity: 1, related: Vec::new(),
                 }]
             } else {
                 diags
             }
         }
-        Err(e) => {
-            // Never fake an all-clear: a missing compiler becomes one explicit
-            // diagnostic the editor can display.
-            vec![Diag {
-                line: 0,
-                character: 0,
-                end_character: 1,
-                message: format!(
-                    "compiler unavailable: cannot run {} ({e}). Set FLINT_LSP_FLINTC or pass --flintc <path>.",
-                    flintc.display()
-                ),
-                code: String::new(),
-            }]
-        }
+        None => vec![Diag {
+            line: 0,
+            character: 0,
+            end_character: 1,
+            message: format!(
+                "compiler unavailable or timed out after 10s: cannot run {} (check FLINT_LSP_FLINTC or pass --flintc <path>)",
+                flintc.display()
+            ),
+            code: String::new(), severity: 1, related: Vec::new(),
+        }],
     }
 }
-
 
 /// Formats `text` with the repo's flint-fmt when one is found next to the
 /// compiler (or via $FLINT_FMT). flint-fmt formats in place and prints a
@@ -234,6 +317,12 @@ pub fn format_with_flint_fmt(flintc: &Path, text: &str) -> Option<String> {
             candidates.push(PathBuf::from(p));
         }
     }
+    if let Some(dir) = std::fs::canonicalize(flintc)
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    {
+        candidates.push(dir.join("flint-fmt"));
+    }
     if let Some(dir) = flintc.parent() {
         candidates.push(dir.join("flint-fmt"));
     }
@@ -246,9 +335,10 @@ pub fn format_with_flint_fmt(flintc: &Path, text: &str) -> Option<String> {
         let mut f = std::fs::File::create(&path).ok()?;
         f.write_all(text.as_bytes()).ok()?;
     }
-    let result = Command::new("python3").arg(&fmt).arg(&path).output();
-    let formatted = match result {
-        Ok(out) if out.status.success() => std::fs::read_to_string(&path).ok(),
+    let mut cmd = Command::new("python3");
+    cmd.arg(&fmt).arg(&path);
+    let formatted = match run_bounded(&mut cmd, Duration::from_secs(5)) {
+        Some((true, _)) => std::fs::read_to_string(&path).ok(),
         _ => None,
     };
     let _ = std::fs::remove_file(&path);
@@ -315,5 +405,32 @@ mod tests {
             "fn main() -> i64 {\nprint(1)\n0\n}\n",
         );
         assert!(out.is_none(), "no formatter found must yield None, got {out:?}");
+    }
+    #[test]
+    fn run_bounded_kills_a_hanging_process() {
+        // python3 is a gate dependency (the formatter is python); if it is
+        // absent the spawn fails and there is nothing to bound.
+        let mut cmd = Command::new("python3");
+        cmd.args(["-c", "import time; time.sleep(30)"]);
+        let start = std::time::Instant::now();
+        let out = run_bounded(&mut cmd, Duration::from_millis(200));
+        assert!(out.is_none(), "hanging process must be cut off");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "cutoff must be prompt: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn warning_level_maps_to_severity_2_with_related_spans() {
+        let s = r#"{"message":"unused variable 'x'","code":"W0001","level":"warning","spans":[{"file_name":"m.fl","line_start":2,"line_end":2,"column_start":3,"column_end":4,"is_primary":true,"label":""},{"file_name":"m.fl","line_start":1,"line_end":1,"column_start":1,"column_end":5,"is_primary":false,"label":"declared here"}]}"#;
+        let d = parse_diagnostics(s);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].severity, 2);
+        assert_eq!(d[0].related.len(), 1);
+        let j = d[0].to_json("file:///m.fl");
+        assert_eq!(j["severity"], 2);
+        assert_eq!(j["relatedInformation"][0]["message"], "declared here");
     }
 }

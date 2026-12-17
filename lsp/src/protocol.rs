@@ -89,8 +89,13 @@ fn read_line_lossy<R: BufRead>(input: &mut R, out: &mut String) -> io::Result<us
 /// pipe desynchronize the client.
 pub fn write_message<W: Write>(out: &mut W, value: &Value) -> io::Result<()> {
     let body = serde_json::to_vec(value)?;
-    write!(out, "Content-Length: {}\r\n\r\n", body.len())?;
-    out.write_all(&body)?;
+    // One write for the whole frame: diagnostics/formatting threads write
+    // concurrently with the main loop, and a split header/body pair could
+    // interleave with another frame and desynchronize the client.
+    let mut frame = Vec::with_capacity(body.len() + 32);
+    frame.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
+    frame.extend_from_slice(&body);
+    out.write_all(&frame)?;
     out.flush()
 }
 

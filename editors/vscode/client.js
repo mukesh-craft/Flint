@@ -42,6 +42,15 @@ function shellQuote(s) {
   return "'" + String(s).replace(/'/g, "'\\''") + "'";
 }
 
+function isExecutableFile(p) {
+  try {
+    fs.accessSync(p, fs.constants.X_OK);
+    return fs.statSync(p).isFile();
+  } catch (_) {
+    return false;
+  }
+}
+
 function resolveFlintcPath() {
   const configured = vscode.workspace.getConfiguration("flint.run").get("flintcPath", "");
   if (configured) {
@@ -50,7 +59,7 @@ function resolveFlintcPath() {
   const folders = vscode.workspace.workspaceFolders;
   if (folders && folders.length > 0) {
     const candidate = path.join(folders[0].uri.fsPath, "flintc");
-    if (fs.existsSync(candidate)) {
+    if (isExecutableFile(candidate)) {
       return candidate;
     }
   }
@@ -85,7 +94,11 @@ function runFlintFile(context, uriArg) {
     || path.dirname(file);
   const driver = path.join(wsFolder, "flint");
   let cmd;
-  if (fs.existsSync(driver)) {
+  // existsSync is not enough: <workspace>/flint can be a directory (for
+  // example a workspace opened on a parent folder, where a case-insensitive
+  // filesystem resolves "flint" to the Flint/ repo directory). Executing a
+  // directory fails with "permission denied", so require a real executable.
+  if (isExecutableFile(driver)) {
     cmd = `${shellQuote(driver)} run ${shellQuote(file)}`;
   } else {
     const base = path.basename(file).replace(/\.fl$/, "");
@@ -99,6 +112,60 @@ function runFlintFile(context, uriArg) {
   flintTerminal.show();
   flintTerminal.sendText(cmd);
 }
+function startKernel(context) {
+  try {
+    const { execFile } = require("child_process");
+    const os = require("os");
+    const controller = vscode.notebooks.createNotebookController(
+      "flint-kernel",
+      "flint-notebook",
+      "Flint",
+      async (cells) => {
+        for (const cell of cells) {
+          const execution = controller.createNotebookCellExecution(cell);
+          execution.start(Date.now());
+          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flint-nb-"));
+          const src = path.join(dir, "cell.fl");
+          const bin = path.join(dir, "cell");
+          const run = (file, args) =>
+            new Promise((resolve, reject) =>
+              execFile(file, args, { timeout: 30000, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) =>
+                err ? reject(Object.assign(err, { stdout, stderr })) : resolve({ stdout, stderr })
+              )
+            );
+          try {
+            fs.writeFileSync(src, cell.document.getText());
+            await run(resolveFlintcPath(), [src, "-o", bin, "--no-run"]);
+            const out = await run(bin, []);
+            await execution.replaceOutput([
+              new vscode.NotebookCellOutput([
+                vscode.NotebookCellOutputItem.text(out.stdout || "(no output)"),
+              ]),
+            ]);
+            execution.end(true);
+          } catch (e) {
+            const msg = String((e && (e.stderr || e.stdout)) || (e && e.message) || e);
+            await execution.replaceOutput([
+              new vscode.NotebookCellOutput([
+                vscode.NotebookCellOutputItem.text(msg),
+                vscode.NotebookCellOutputItem.error({ name: "FlintError", message: msg }),
+              ]),
+            ]);
+            execution.end(false);
+          } finally {
+            try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+          }
+        }
+      }
+    );
+    controller.supportedLanguages = ["flint"];
+    controller.description = "Run Flint cells with the installed flintc";
+    context.subscriptions.push(controller);
+  } catch (_) {
+    // The notebook kernel is optional; language features do not depend on it.
+  }
+}
+
 function start(context) {
   const config = vscode.workspace.getConfiguration("flint.lsp");
   const args = (config.get("arguments", ["--flintc", "flintc"]) || []).map(expandWorkspace);
@@ -117,6 +184,7 @@ function start(context) {
   const clientOptions = {
     documentSelector: [{ scheme: "file", language: "flint" }],
     synchronize: {
+      configurationSection: "flint",
       fileEvents: vscode.workspace.createFileSystemWatcher("**/*.fl"),
     },
     outputChannel: vscode.window.createOutputChannel("Flint Language Server"),
@@ -125,9 +193,46 @@ function start(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand("flint.runCurrentFile", (uri) => runFlintFile(context, uri))
   );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("flint.restartLanguageServer", async () => {
+      try {
+        await client.stop();
+        await client.start();
+        vscode.window.showInformationMessage("Flint: language server restarted");
+      } catch (e) {
+        vscode.window.showErrorMessage(`Flint: language server restart failed: ${e && e.message ? e.message : e}`);
+      }
+    })
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand("flint.exportLsif", async () => {
+      const picked = await vscode.window.showSaveDialog({
+        defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+        saveLabel: "Export LSIF index",
+        filters: { "LSIF": ["lsif"] },
+      });
+      if (!picked) return;
+      try {
+        await client.sendRequest("workspace/executeCommand", {
+          command: "flint.exportLsif",
+          arguments: [picked.fsPath],
+        });
+        vscode.window.showInformationMessage(`Flint: LSIF index written to ${picked.fsPath}`);
+      } catch (e) {
+        vscode.window.showErrorMessage(`Flint: LSIF export failed: ${e && e.message ? e.message : e}`);
+      }
+    })
+  );
+  startKernel(context);
   client = new LanguageClient("flintLsp", "flint-lsp", serverOptions, clientOptions);
   context.subscriptions.push(client);
-  return client.start();
+  const started = client.start();
+  started.catch((e) => {
+    vscode.window.showErrorMessage(
+      `Flint language server failed to start: ${e && e.message ? e.message : e}`
+    );
+  });
+  return started;
 }
 
 function deactivate() {

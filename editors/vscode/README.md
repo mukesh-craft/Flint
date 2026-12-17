@@ -12,14 +12,21 @@ rename, formatting, workspace symbols, inlay hints, and a Run button.
 | Bracket matching, auto-closing pairs, `#`/`//` comment continuations, region folding | `language-configuration.json` |
 | Red squiggles with real compiler messages | `flint-lsp` (runs `flintc`) |
 | Context-aware completion: types in type positions, methods after `.`, modules in imports, full set in expressions | `flint-lsp` |
-| Hover with the declaration signature and its doc comment | `flint-lsp` |
+| Hover with declaration signatures, doc comments, inferred local types, and generated builtin signatures | `flint-lsp` |
 | Go to definition, find all references, document outline | `flint-lsp` |
 | Signature help with active-parameter tracking | `flint-lsp` |
 | Document formatting (via `flint-fmt` next to `flintc`) | `flint-lsp` |
 | Workspace symbol search (`Cmd+T`), document highlight, folding ranges | `flint-lsp` |
-| Rename for top-level `fn`/`struct`/`enum` (locals refused — see below) | `flint-lsp` |
-| Parameter-name inlay hints at call sites | `flint-lsp` |
-| Quick fix: `_`-prefix an unused variable (W0001/W0002) | `flint-lsp` |
+| Semantic highlighting (types, structs, enums, functions, parameters, properties) layered over the TextMate grammar | `flint-lsp` |
+| Cross-file go-to-definition / type-definition / go-to-implementation over a cached workspace index; call hierarchy and type hierarchy | `flint-lsp` |
+| Range formatting and on-type formatting (runs off the request loop — never blocks other requests) | `flint-lsp` |
+| Rename: top-level symbols workspace-wide, locals/parameters scoped to their function; prepareRename validation and linked editing while typing | `flint-lsp` |
+| Parameter-name hints at call sites, inferred-type hints on locals, closing-brace labels | `flint-lsp` |
+| Quick fixes: `_`-prefix unused variables, add missing import, generate a function stub; Organize imports sorts the import block | `flint-lsp` |
+| Postfix completions (`expr.if`, `.while`, `.for`, `.return`, `.print`, `.match`) and an Extract Variable refactoring | `flint-lsp` |
+| Ghost-text inline completions (LSP 3.18) on blank lines inside functions | `flint-lsp` |
+| Flint notebooks (`.flnb`) with a `flintc` kernel; cells get full LSP features | Extension + `flint-lsp` |
+| **Export LSIF Index** command — LSIF 0.6 subset (documents, ranges, hovers, definitions) for code-navigation consumers | Extension command → `flint-lsp` |
 | **Run current file** — editor play button, Code Lens on `fn main`, or Command Palette | Extension command → `flint run` (workspace driver builds+runs) |
 
 The language server is Rust, not Python: one static binary, no interpreter on
@@ -85,14 +92,6 @@ configured for a phone-friendly profile: `opt-level = "z"`, LTO, stripped.
 
 ## What is intentionally absent
 
-- Semantic tokens (highlighting is syntactic TextMate; the server reports
-  no semantic scopes yet).
-- Type inlay hints, call hierarchy, and inline-completion ghost text
-  (LSP 3.18): not provided — the analyzer is deliberately lightweight;
-  parameter-name hints only.
-- Rename of locals: refused (a same-named local elsewhere is a different
-  binding; whole-word rename would corrupt it). Top-level rename is
-  workspace-wide.
 - Debugging: no debug adapter yet — Run compiles and executes the file
   (`flintc --debug` DWARF is there for lldb/gdb users).
 

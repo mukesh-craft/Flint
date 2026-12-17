@@ -438,12 +438,24 @@ static std::vector<std::string> gLastLinkObjects;
 // first; fall back to the historical cwd-relative name when it is absent
 // (this keeps a relocated/partial tree working exactly as before).
 static std::string gRuntimeDir;
+// Every directory that may hold this install's runtime objects and
+// stdlib modules, in search order. Installed layouts put them in a
+// prefix (<prefix>/lib/flint) rather than beside the binary, so flintc
+// must search the prefix derived from its real executable path (plus
+// FLINT_HOME when set) — that is what makes an installed compiler work
+// from any working directory. Populated in main() before any linking.
+static std::vector<std::string> gResourceDirs;
 static std::string rtObj(const std::string& name) {
-    if (gRuntimeDir.empty()) return name;
-    std::string beside = gRuntimeDir + "/" + name;
     struct stat st;
-    if (stat(beside.c_str(), &st) == 0) return beside;
-    return name;
+    for (const auto& dir : gResourceDirs) {
+        std::string beside = dir + "/" + name;
+        if (stat(beside.c_str(), &st) == 0) return beside;
+    }
+    if (!gRuntimeDir.empty()) {
+        std::string beside = gRuntimeDir + "/" + name;
+        if (stat(beside.c_str(), &st) == 0) return beside;
+    }
+    return name; // historical cwd-relative fallback (repo builds)
 }
 
 // Reads the artifact and fills the report.
@@ -7237,8 +7249,14 @@ private:
                         break;
                     }
                     std::string varName = raw.substr(ob + 1, cb - ob - 1);
+                    // '{ x }' interpolates x: surrounding spaces are not part of the name.
+                    while (!varName.empty() && (varName.front() == ' ' || varName.front() == '\t')) varName.erase(varName.begin());
+                    while (!varName.empty() && (varName.back() == ' ' || varName.back() == '\t')) varName.pop_back();
                     auto vn = std::make_unique<VariableExprAST>(varName);
-                    vn->loc = sloc;
+                    // Point diagnostics at the interpolation itself, not the
+                    // whole string. Token loc is the column just past the
+                    // closing quote, so the '{' sits at loc - raw - 1 + ob.
+                    vn->loc = SourceLocation{sloc.line, sloc.col - (int)raw.size() - 1 + (int)ob};
                     parts.push_back(std::move(vn));
                     start = cb + 1;
                 }
@@ -10507,7 +10525,13 @@ public:
         return nullptr;
     }
 
-    llvm::Value* emitVariableValue(const std::string& name) {
+    llvm::Value* emitVariableValue(const std::string& rawName) {
+    // Interpolated names arrive verbatim from inside string braces, so
+    // "{ x }" yields " x ". Lexer identifiers never contain spaces, so
+    // trimming here only affects interpolation contents.
+    std::string name = rawName;
+    while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.erase(name.begin());
+    while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) name.pop_back();
     auto* sym = symTable.lookup(name);
     if (!sym) {
         auto git = globalSymTable.find(name);
@@ -10530,6 +10554,12 @@ public:
         if (functionDefs.count(name))
             return codegenError("E0080", "function '" + name +
                 "' cannot be used as a value here; bind a lambda or pass it in a direct call");
+        // An empty interpolation ("{}") reaches codegen as a variable
+        // with an empty name; say that plainly instead of the cryptic
+        // "undefined var ''" every beginner hits first.
+        if (name.find_first_not_of(" \t") == std::string::npos)
+            return codegenError("E0121",
+                "empty interpolation '{}' in string literal (write {name} to interpolate a variable)");
         // Suggest the closest name in scope: a typo is one or
         // two edits away from a real binding.
         std::string near = closestName(name, symTable.visibleNames());
@@ -14387,6 +14417,10 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
 
         if (call->callee == "print") {
             if (call->args.empty()) { return codegenError("E0102", "print() needs an arg"); }
+            if (call->args.size() != 1) {
+                return codegenError("E0001", "'flint_print' expects 1 argument(s), got " +
+                    std::to_string(call->args.size()));
+            }
             auto* arg = emitExpr(call->args[0].get());
             // P0-NEW-1: shared print dispatch (both paths).
             return emitPrintCall(arg);
@@ -16152,6 +16186,11 @@ llvm::Value* Parser::emitDirectCall(const std::string& callee, std::vector<llvm:
 
     if (callee == "print") {
         if (args.empty()) { parseError("E0102", "print() needs an arg"); return nullptr; }
+        if (args.size() != 1) {
+            parseError("E0001", "'flint_print' expects 1 argument(s), got " +
+                std::to_string(args.size()));
+            return nullptr;
+        }
         // P0-NEW-1: shared dispatch — key on the VALUE type, and unsupported
         // types now get a diagnostic instead of a silent wrong branch.
         return cg->emitPrintCall(args[0]);
@@ -19925,6 +19964,11 @@ class QbeEmitter {
     std::string emitCall(CallExprAST* call) {
         if (call->callee == "print") {
             if (call->args.empty()) return "0";
+            if (call->args.size() != 1) {
+                std::cerr << "error[E0001]: 'flint_print' expects 1 argument(s), got "
+                          << call->args.size() << "\n";
+                return "0";
+            }
             auto arg = emitExpr(call->args[0].get());
             bool isStr = false, isF64 = false;
             if (call->args[0]->kind == NodeKind::String) isStr = true;
@@ -22030,11 +22074,43 @@ int main(int argc, char* argv[]) {
         // so flintc works from a project directory as well as from the
         // compiler's own tree.
         gRuntimeDir = compilerDir;
-        // Dotted imports ("std.json" -> std/json.fl) search these in order.
-        // The compiler's own directory must be among them or stdlib imports
-        // only resolve when the caller runs from the compiler's tree root.
-        libPaths.push_back(compilerDir);
-        libPaths.push_back(compilerDir + "/std");
+        // Resource directories for runtime objects (rtObj) and dotted
+        // stdlib imports ("std.json" -> std/json.fl). Order matters:
+        // FLINT_HOME (explicit prefix) first, then beside the real
+        // executable (build tree / flat tarball), then the standard
+        // prefix layout derived from <prefix>/bin/flintc
+        // (<prefix>/lib/flint holds *.o and std/). getMainExecutable has
+        // already resolved symlinks, so a flintc linked into a PATH
+        // directory still finds its own install tree.
+        std::vector<std::string> resourceDirs;
+        auto addResourceDir = [&resourceDirs](const std::string& d) {
+            if (d.empty()) return;
+            for (const auto& e : resourceDirs) if (e == d) return;
+            resourceDirs.push_back(d);
+        };
+        if (const char* fh = getenv("FLINT_HOME"); fh && *fh) {
+            std::string home(fh);
+            addResourceDir(home + "/lib/flint");
+            addResourceDir(home + "/lib");
+            addResourceDir(home);
+        }
+        addResourceDir(compilerDir);
+        addResourceDir(compilerDir + "/lib/flint");
+        addResourceDir(compilerDir + "/lib");
+        if (compilerDir.size() > 4 &&
+            compilerDir.substr(compilerDir.size() - 4) == "/bin") {
+            std::string prefix = compilerDir.substr(0, compilerDir.size() - 4);
+            addResourceDir(prefix + "/lib/flint");
+            addResourceDir(prefix + "/lib");
+            addResourceDir(prefix);
+        }
+        gResourceDirs = resourceDirs;
+        // The compiler's own directory must be among the import paths or
+        // stdlib imports only resolve from the compiler's tree root.
+        for (const auto& d : resourceDirs) {
+            libPaths.push_back(d);
+            libPaths.push_back(d + "/std");
+        }
         libPaths.push_back("./std");
     }
     // Also check FLINT_LIB_PATH env var

@@ -47,7 +47,7 @@ jobs:
         run: bash tests/test_emit.sh
       - name: Stage 3 Flint emitter golden ladder
         run: bash tests/test_emit_stage3.sh ./flintc
-      - name: Registry tests (no network: file:// + local git)
+      - name: "Registry tests (no network: file:// + local git)"
         run: bash tests/test_registry.sh ./flintc
       - name: Differential parity gate (C++ vs self-hosted, D1-D4 logged)
         run: bash tests/test_differential.sh ./flintc
@@ -55,7 +55,7 @@ jobs:
         run: bash tests/test_merge.sh ./flintc
       - name: Pipeline driver gate
         run: bash tests/test_driver.sh ./flintc
-      - name: Measurement gate (advisory: benchmarks + size report)
+      - name: "Measurement gate (advisory: benchmarks + size report)"
         continue-on-error: true
         run: |
           bash tools/bench_gate.sh --json bench-current.json ||             echo "measurement gate reported a delta (advisory on CI; see tools/bench_gate.sh)"
@@ -67,6 +67,10 @@ jobs:
         run: bash tests/test_errors.sh
       - name: C++ diagnostic-catalog sync gate
         run: bash tests/test_errors_cpp.sh
+      - name: Install Rust (for the language server gate)
+        uses: dtolnay/rust-toolchain@stable
+      - name: LSP server gate (unit + protocol + drift)
+        run: bash tests/test_lsp.sh ./flintc
       - name: Size-attribution gate (the compiler's own --print-size)
         run: bash tests/test_print_size.sh ./flintc
       - name: One-error-per-program gate
@@ -146,5 +150,5 @@ jobs:
         run: bash tests/run_tutorial.sh ./flintc.exe
       - name: Stage 1 lexer differential tests
         run: bash tests/test_lexdiff.sh ./flintc.exe
-      - name: Registry tests (no network: file:// + local git)
+      - name: "Registry tests (no network: file:// + local git)"
         run: bash tests/test_registry.sh ./flintc.exe

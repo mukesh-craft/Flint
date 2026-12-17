@@ -146,6 +146,16 @@ static std::string findFlintc(const char* argv0) {
     std::string self = argv0 ? argv0 : "";
     std::string beside = dirName(absolutePath(self)) + "/flintc" + kExeSuffix;
     if (flintos::hasExe(beside)) return beside;
+#ifndef _WIN32
+    // The driver itself may be a symlink in a PATH directory (the normal
+    // install): the sibling check above then looks in the wrong place.
+    // Resolve argv[0] itself and look beside the real driver.
+    if (char* resolved = realpath(self.c_str(), nullptr)) {
+        std::string realBeside = dirName(resolved) + "/flintc" + kExeSuffix;
+        free(resolved);
+        if (flintos::hasExe(realBeside)) return realBeside;
+    }
+#endif
 
     return findOnPath(std::string("flintc") + kExeSuffix);
 }

@@ -10,7 +10,7 @@
     "url": "https://github.com/mukesh-craft/Flint"
   },
   "engines": {
-    "vscode": "^1.75.0"
+    "vscode": "^1.93.0"
   },
   "categories": [
     "Programming Languages"
@@ -83,6 +83,11 @@
           "type": "string",
           "default": "",
           "markdownDescription": "Compiler used by **Flint: Run Current File**. Empty (default) uses the workspace `./flintc` when present, else `flintc` on your `PATH`. Supports `${workspaceFolder}`."
+        },
+        "flint.enableFormatting": {
+          "type": "boolean",
+          "default": true,
+          "description": "Format Flint documents with flint-fmt on the server. Changes apply immediately (didChangeConfiguration), no server restart."
         }
       }
     },
@@ -95,6 +100,11 @@
         "command": "flint.runCurrentFile",
         "title": "Flint: Run Current File",
         "icon": "$(play)"
+      },
+      {
+        "command": "flint.exportLsif",
+        "title": "Export LSIF Index",
+        "category": "Flint"
       }
     ],
     "menus": {
@@ -115,7 +125,20 @@
           "group": "navigation"
         }
       ]
-    }
+    },
+    "notebooks": [
+      {
+        "type": "flint-notebook",
+        "displayName": "Flint Notebook",
+        "description": "Flint notebook (.flnb) with a flintc kernel",
+        "selector": [
+          {
+            "filenamePattern": "**/*.flnb"
+          }
+        ],
+        "priority": "default"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "node -e \"console.log('packaging')\""

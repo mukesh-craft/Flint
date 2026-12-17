@@ -61,6 +61,7 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 ## Complete message list
 
 - `E0001  ' <...> ' expects <...> <...> argument(s), got <...>`
+- `E0001  'flint_print' expects 1 argument(s), got <...>`
 - `E0002  ' <...> ' expects <...> type argument(s), got <...>`
 - `E0003  ' <...> ' is not defined for structs or enums; use == or !=`
 - `E0004  'parallel for' was removed: it could not capture variables and had no result channel. Use a plain 'for' loop, or move the work into a Rust runtime function such as flint_parallel_reduce`
@@ -176,6 +177,7 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0118  trait ' <...> ' is already declared`
 - `E0119  trait method ' <...> ' is declared twice in ' <...> '`
 - `E0120  undefined function ' <...> '`
+- `E0121  empty interpolation '{}' in string literal (write {name} to interpolate a variable)`
 - `E0121  undefined var ' <...> '`
 - `E0122  undefined variable ' <...> '`
 - `E0123  unknown enum ' <...> '`
@@ -228,4 +230,4 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `W0001  unused variable ' <...> '`
 - `W0002  variable ' <...> ' is assigned but never read`
 
-Total: 167 fixed-pattern diagnostics (175 stable codes; the other 8 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).
+Total: 169 fixed-pattern diagnostics (175 stable codes; the other 6 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).

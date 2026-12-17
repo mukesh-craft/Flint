@@ -50,32 +50,41 @@ CXX="clang++ -Wno-unused-command-line-argument" bash build.sh
 #  shim: macOS system python3 has no python3-config)
 ```
 
-Stage a flat tree (runtime objects live next to `flintc` — see `rtObj`
-in `src/main.cpp`; `import "std.json"` resolves via `<compilerDir>/std`,
-so the modules ship nested at `std/std/`):
+Stage a prefix tree (the layout `install.sh` manages and the one
+`flintc` searches relative to its real executable path — see
+`gResourceDirs`/`rtObj` in `src/main.cpp`): executables in `bin/`,
+runtime objects and stdlib modules in `lib/flint/`, bundled dylibs in
+`lib/`. Extracted anywhere, the folder works from any working
+directory once `bin/` is on PATH or linked into `~/.local/bin` by
+the shipped `install.sh`:
 
 ```bash
 STAGE=/tmp/flint-release/flint-0.0.23-macos-arm64
-mkdir -p "$STAGE/lib" "$STAGE/std/std"
-cp flintc flint *.o "$STAGE/"
-cp std/*.fl "$STAGE/std/std/"
-cp LICENSE "$STAGE/"
+mkdir -p "$STAGE/bin" "$STAGE/lib/flint/std"
+cp flintc flint flint-fmt "$STAGE/bin/"
+cp *.o "$STAGE/lib/flint/"
+cp std/*.fl "$STAGE/lib/flint/std/"
+cp LICENSE install.sh "$STAGE/"
 cp /opt/homebrew/opt/llvm@20/lib/libLLVM.dylib "$STAGE/lib/"
 cp /opt/homebrew/opt/zstd/lib/libzstd.1.dylib "$STAGE/lib/"
 strip -x "$STAGE/lib/libLLVM.dylib" "$STAGE/lib/libzstd.1.dylib"
 install_name_tool -id @rpath/libLLVM.dylib "$STAGE/lib/libLLVM.dylib"
 install_name_tool -change /opt/homebrew/opt/zstd/lib/libzstd.1.dylib @rpath/libzstd.1.dylib "$STAGE/lib/libLLVM.dylib"
 install_name_tool -id @rpath/libzstd.1.dylib "$STAGE/lib/libzstd.1.dylib"
-install_name_tool -change /opt/homebrew/opt/llvm@20/lib/libLLVM.dylib @rpath/libLLVM.dylib "$STAGE/flintc"
-install_name_tool -add_rpath @loader_path/lib "$STAGE/flintc"   # if no LC_RPATH yet
-codesign --force --sign - "$STAGE/lib/libLLVM.dylib" "$STAGE/lib/libzstd.1.dylib" "$STAGE/flintc" "$STAGE/flint"
+install_name_tool -change /opt/homebrew/opt/llvm@20/lib/libLLVM.dylib @rpath/libLLVM.dylib "$STAGE/bin/flintc"
+install_name_tool -add_rpath @loader_path/../lib "$STAGE/bin/flintc"   # if no LC_RPATH yet
+install_name_tool -add_rpath @loader_path/../lib "$STAGE/bin/flint" 2>/dev/null || true
+codesign --force --sign - "$STAGE/lib/libLLVM.dylib" "$STAGE/lib/libzstd.1.dylib" "$STAGE/bin/flintc" "$STAGE/bin/flint"
 ```
 
 Verify in a bare environment (no Homebrew on PATH), then tar + checksum:
 
 ```bash
 env -i HOME=/tmp/reltest/home PATH=/usr/bin:/bin TMPDIR=/tmp/reltest/tmp \
-  "$STAGE/flint" run hello.fl    # plus an arrays program and a std.json import
+  "$STAGE/bin/flint" run hello.fl    # plus an arrays program and a std.json import
+# and from an unrelated cwd with only the staged bin/ on PATH:
+(cd /tmp && env -i HOME=/tmp/reltest/home PATH="$STAGE/bin:/usr/bin:/bin" TMPDIR=/tmp/reltest/tmp \
+  flint run hello.fl)            # must print hello.fl's output, not a runtime.o error
 tar -czf flint-0.0.23-macos-arm64.tar.gz -C /tmp/flint-release flint-0.0.23-macos-arm64
 shasum -a 256 flint-0.0.23-macos-arm64.tar.gz > SHA256SUMS
 python3 tools/sbom.py > sbom.json
