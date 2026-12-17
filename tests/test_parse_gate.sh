@@ -12,10 +12,16 @@ SELF_DIR="${SELF_DIR:-}"
 if [ -n "$SELF_DIR" ] && [ -x "$SELF_DIR/parse.0" ] && [ -x "$SELF_DIR/lex.0" ]; then
   echo "using SELF_DIR $SELF_DIR for parse/lex" >&2
 fi
-# Portable 60s timeout: GNU timeout is absent on stock macOS runners
-# (exit 127 for every file). perl's alarm survives exec and kills the child.
+# Portable 60s timeout: GNU timeout may be absent (or a BSD variant
+# without -s KILL) on stock macOS runners (exit 127 for every file).
+# Probe capability once; perl's alarm survives exec and kills the child.
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
 with_timeout() {
-  if command -v timeout >/dev/null 2>&1; then
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
     timeout -s KILL 60 "$@"
   else
     perl -e 'alarm 60; exec @ARGV' -- "$@"

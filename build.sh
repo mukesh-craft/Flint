@@ -46,6 +46,7 @@ case "$OS" in
     # The JIT resolves runtime-object symbols from the flintc process
     # itself, so sqlite/curl users fail to materialize without these.
     Darwin*) LDFLAGS="$LDFLAGS -lsqlite3 -lcurl" ;;
+    *MINGW*|*MSYS*) LDFLAGS="$LDFLAGS -ldl" ;;
 esac
 
 # Runtime C files get the same hardening plus size-trimming sections.
