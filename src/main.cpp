@@ -2153,6 +2153,7 @@ static const std::unordered_map<std::string, std::string>& flintBuiltinAliases()
         {"png_encoded", "flint_png_encoded"},
         {"png_error", "flint_png_error"},
         {"png_height", "flint_png_height"},
+        {"print_str", "flint_print_str"},
         {"png_mean_luma", "flint_png_mean_luma"},
         {"png_pixel", "flint_png_pixel"},
         {"png_width", "flint_png_width"},
@@ -8596,6 +8597,7 @@ public:
         add("flint_input_f64", llvm::Type::getDoubleTy(*ctx), {i8PtrTy}, false);
         add("flint_print", voidTy, {i8PtrTy}, false);
         add("flint_println", voidTy, {i8PtrTy}, false);
+        add("flint_print_str", voidTy, {i8PtrTy}, false);
         add("flint_malloc", i8PtrTy, {i64Ty}, false);
         add("flint_free", voidTy, {i8PtrTy}, false);
         add("flint_ptr_to_int", i64Ty, {i8PtrTy}, false);

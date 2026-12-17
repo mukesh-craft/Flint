@@ -8,7 +8,7 @@
 
 /// Flint runtime builtins callable from user code (short names;
 /// the `flint_` prefix is dropped, matching compiler aliases).
-pub const BUILTINS: &[&str] = &[ // 529 names, generated
+pub const BUILTINS: &[&str] = &[ // 530 names, generated
     "abs_f64",
     "abs_i64",
     "accum_count",
@@ -298,6 +298,7 @@ pub const BUILTINS: &[&str] = &[ // 529 names, generated
     "png_width",
     "pow",
     "print",
+    "print_str",
     "println",
     "println_f64",
     "println_i64",
@@ -656,7 +657,7 @@ pub const RAW_EXTERNALS: &[&str] = &[ // 109 names, generated
 
 /// Signatures for BUILTINS, derived from the same registrations
 /// (parameter names are synthetic: registrations carry types only).
-pub const BUILTIN_SIGS: &[(&str, &str)] = &[ // 529 signatures, generated
+pub const BUILTIN_SIGS: &[(&str, &str)] = &[ // 530 signatures, generated
     ("abs_f64", "fn abs_f64(a0: f64) -> f64"),
     ("abs_i64", "fn abs_i64(a0: i64) -> i64"),
     ("accum_count", "fn accum_count(a0: ptr) -> i64"),
@@ -946,6 +947,7 @@ pub const BUILTIN_SIGS: &[(&str, &str)] = &[ // 529 signatures, generated
     ("png_width", "fn png_width() -> i64"),
     ("pow", "fn pow(a0: f64, a1: f64) -> f64"),
     ("print", "fn print(a0: str) -> void"),
+    ("print_str", "fn print_str(a0: str) -> void"),
     ("println", "fn println(a0: str) -> void"),
     ("println_f64", "fn println_f64(a0: f64) -> void"),
     ("println_i64", "fn println_i64(a0: i64) -> void"),

@@ -2258,7 +2258,7 @@ fn usage() -> i64 {
 fn cmd_fetch(url: str) -> i64 {
     mut body = http_get_follow(url)
     if g_load_failed == 1 { return 1 }
-    print(body)
+    print_str(body)
     free_str(body)
     0
 }
@@ -2269,7 +2269,7 @@ fn cmd_dump(path: str) -> i64 {
         print("prism: cannot read {path}")
         return 1
     }
-    print(body)
+    print_str(body)
     free_str(body)
     0
 }
