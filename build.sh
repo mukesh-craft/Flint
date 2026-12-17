@@ -55,7 +55,12 @@ esac
 # exist only as LOCAL symbols inside flintc's static compiler-rt copy — the
 # JIT dlsym can't see them (item 17). Inline ldaxr/stlxr needs nothing, and
 # these same .o files are what the JIT loads via addObjectFile.
-CFLAGS_RT="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE -ffunction-sections -fdata-sections -mno-outline-atomics -Werror"
+# -mno-outline-atomics is AArch64-only: x86 clang rejects it under -Werror.
+OUTLINE_ATOMICS_FLAG=""
+case "$ARCH" in
+    aarch64*) OUTLINE_ATOMICS_FLAG="-mno-outline-atomics" ;;
+esac
+CFLAGS_RT="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Wformat -Wformat-security -fPIE -ffunction-sections -fdata-sections $OUTLINE_ATOMICS_FLAG -Werror"
 
 # Incremental helper: skip rebuild when $1 (output) is newer than all $2... inputs.
 needs_rebuild() {

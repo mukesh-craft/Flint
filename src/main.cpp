@@ -31,7 +31,23 @@
 #include "llvm/Config/llvm-config.h"
 #include "llvm/ExecutionEngine/Orc/AbsoluteSymbols.h"
 #include "llvm/Passes/PassBuilder.h"
+#if defined(__has_include) && __has_include(<dlfcn.h>)
 #include <dlfcn.h>
+#else
+// CRTs without dlfcn.h (older MinGW-w64 headers): declare the POSIX
+// dynamic-loading API directly; mingw-w64's libdl provides these.
+extern "C" {
+void* dlopen(const char* filename, int flag);
+void* dlsym(void* handle, const char* symbol);
+char* dlerror(void);
+int dlclose(void* handle);
+}
+#ifndef RTLD_LAZY
+#define RTLD_LAZY 1
+#define RTLD_NOW 2
+#define RTLD_GLOBAL 0x100
+#endif
+#endif
 #include "llvm/Passes/OptimizationLevel.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 

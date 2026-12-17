@@ -28,13 +28,23 @@ expect_absent() {
 
 CURL_LIB="$(clang -print-file-name=libcurl.so 2>/dev/null || true)"
 [ -f "$CURL_LIB" ] || CURL_LIB=""
+if [ "$(uname -s)" = "Darwin" ] && [ -z "$CURL_LIB" ]; then
+    # macOS clang -print-file-name=libcurl.so just echoes the bare name
+    # (no such file), which silently dropped the link and left every
+    # curl symbol undefined. Link the system libcurl by flag instead.
+    CURL_LIB="-lcurl"
+fi
 
 if [ ! -x "$PRISM" ] || [ "$ROOT/prism/main.fl" -nt "$PRISM" ] \
     || [ "$ROOT/runtime/flint_net.c" -nt "$PRISM" ] || [ "$FLINTC" -nt "$PRISM" ]; then
     echo "building prism..."
     if [ -n "$CURL_LIB" ]; then
+        case "$(uname -s)" in
+            Darwin) CURL_LINK="$CURL_LIB" ;;  # macOS ld has no --no-as-needed
+            *) CURL_LINK="-Wl,--no-as-needed $CURL_LIB" ;;
+        esac
         "$FLINTC" "$ROOT/prism/main.fl" -o "$PRISM" --no-run \
-            --link "-Wl,--no-as-needed $CURL_LIB" || exit 1
+            --link "$CURL_LINK" || exit 1
     else
         "$FLINTC" "$ROOT/prism/main.fl" -o "$PRISM" --no-run || exit 1
     fi
