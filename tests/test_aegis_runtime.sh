@@ -4,7 +4,7 @@
 # runtime/flint_aegis.c so it can assert the ring/set invariants directly.
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 TMPD="$_TMPBASE/slipstream/aegis-runtime"
 mkdir -p "$TMPD"
 if ! clang -O2 -pthread -I"$ROOT/runtime" \

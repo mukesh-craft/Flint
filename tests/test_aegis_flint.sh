@@ -7,9 +7,24 @@
 # rejects BOTH outputs must contain the expected substring.
 # Usage: bash tests/test_aegis_flint.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 T="$_TMPBASE/slipstream/aegis-flint"
 mkdir -p "$T/cases"
 SELF_DIR="$_TMPBASE/slipstream/self"
@@ -18,7 +33,7 @@ if [ ! -x "$SELF_DIR/parse.0" ]; then
   bash "$REPO/tests/test_selfhost.sh" A > "$T/selfhost.log" 2>&1 || { echo "FAIL: selfhost build"; tail -5 "$T/selfhost.log"; exit 1; }
 fi
 if [ ! -x "$T/aegis_check" ] || [ "$REPO/tools/aegis_check.fl" -nt "$T/aegis_check" ]; then
-  timeout -s KILL 900 "$FLINTC" "$REPO/tools/aegis_check.fl" --no-run -o "$T/aegis_check" > "$T/build.log" 2>&1 \
+  with_timeout 900 "$FLINTC" "$REPO/tools/aegis_check.fl" --no-run -o "$T/aegis_check" > "$T/build.log" 2>&1 \
     || { echo "FAIL: aegis_check build"; tail -5 "$T/build.log"; exit 1; }
 fi
 # Extract reject/accept cases from tests/test_aegis.sh.
@@ -81,11 +96,11 @@ PYEOF
 pass=0; fail=0
 while IFS=$'\t' read -r name kind want; do
   src="$T/cases/$name.fl"
-  oout="$(timeout -s KILL 300 "$FLINTC" "$src" --emit-llvm -o "$T/$name.ll" 2>&1)"; orc=$?
+  oout="$(with_timeout 300 "$FLINTC" "$src" --emit-llvm -o "$T/$name.ll" 2>&1)"; orc=$?
   if ! "$SELF_DIR/parse.0" "$src" > "$T/$name.sexp" 2>/dev/null; then
     echo "FAIL $name: stage2 parse failed"; fail=$((fail+1)); continue
   fi
-  tout="$(timeout -s KILL 120 "$T/aegis_check" "$T/$name.sexp" 2>&1)"; trc=$?
+  tout="$(with_timeout 120 "$T/aegis_check" "$T/$name.sexp" 2>&1)"; trc=$?
   ok=1
   if [ "$kind" = "accept" ]; then
     if [ $orc -ne 0 ] || [ $trc -ne 0 ]; then ok=0; fi

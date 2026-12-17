@@ -8,6 +8,21 @@
 #
 # Usage: bash tests/test_rust_oracle.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -24,7 +39,7 @@ compare() { # $1=label $2=rust-src $3=flint-src $4=expected-line
     fi
     local rout fout
     rout="$("$WORK/$label.rs.bin" 2>&1)"; local rrc=$?
-    fout="$(timeout -s KILL 600 "$FLINTC" "$fsrc" 2>&1 | head -n 1)"; local frc=${PIPESTATUS[0]}
+    fout="$(with_timeout 600 "$FLINTC" "$fsrc" 2>&1 | head -n 1)"; local frc=${PIPESTATUS[0]}
     if [ "$rrc" -ne 0 ]; then
         echo "FAIL $label (rust exit $rrc): $rout"; fail=$((fail+1)); return
     fi

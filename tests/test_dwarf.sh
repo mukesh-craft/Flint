@@ -16,7 +16,7 @@
 # Usage: bash tests/test_dwarf.sh [path/to/flintc]   (default: ./flintc)
 set -u
 FLINTC="${1:-./flintc}"
-TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+TMPBASE="${TMPDIR:-/tmp}"
 TMPD="$TMPBASE/slipstream/dwarf"
 mkdir -p "$TMPD"
 pass=0; fail=0

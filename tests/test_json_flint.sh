@@ -9,9 +9,24 @@
 # control characters in strings (Flint rejects them).
 # Usage: bash tests/test_json_flint.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 T="$_TMPBASE/slipstream/json-flint"
 mkdir -p "$T/cases"
 SELF_DIR="$_TMPBASE/slipstream/self"
@@ -27,7 +42,7 @@ fi
 
 # Flint fixture (AOT).
 if [ ! -x "$T/t_json_flint" ] || [ "$REPO/tests/t_json_flint.fl" -nt "$T/t_json_flint" ] || [ "$REPO/std/json.fl" -nt "$T/t_json_flint" ]; then
-  if ! timeout -s KILL 600 "$FLINTC" --lib-path "$REPO" "$REPO/tests/t_json_flint.fl" --no-run -o "$T/t_json_flint" 2>"$T/build.log"; then
+  if ! with_timeout 600 "$FLINTC" --lib-path "$REPO" "$REPO/tests/t_json_flint.fl" --no-run -o "$T/t_json_flint" 2>"$T/build.log"; then
     echo "FAIL: Flint JSON fixture did not compile"; cat "$T/build.log"; exit 1
   fi
 fi
@@ -38,7 +53,7 @@ if [ ! -x "$SELF_DIR/parse.0" ] || [ ! -x "$SELF_DIR/emit.0" ]; then
   bash "$REPO/tests/test_selfhost.sh" A > "$T/selfhost.log" 2>&1 || { echo "FAIL: selfhost build"; tail -5 "$T/selfhost.log"; exit 1; }
 fi
 if [ ! -x "$T/merge_sexp" ] || [ "$REPO/tools/merge_sexp.fl" -nt "$T/merge_sexp" ]; then
-  timeout -s KILL 600 "$FLINTC" "$REPO/tools/merge_sexp.fl" --no-run -o "$T/merge_sexp" > "$T/merge_build.log" 2>&1 \
+  with_timeout 600 "$FLINTC" "$REPO/tools/merge_sexp.fl" --no-run -o "$T/merge_sexp" > "$T/merge_build.log" 2>&1 \
     || { echo "FAIL: merge_sexp build"; tail -5 "$T/merge_build.log"; exit 1; }
 fi
 

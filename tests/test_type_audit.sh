@@ -27,7 +27,7 @@
 set -u
 cd "$(dirname "$0")/.."
 FLINTC="${1:-./flintc}"
-T="${TMPDIR:-/data/data/com.termux/files/usr/tmp}/type_audit"
+T="${TMPDIR:-/tmp}/type_audit"
 mkdir -p "$T"
 pass=0; fail=0; skipped=0; facts=0
 

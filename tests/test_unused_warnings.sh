@@ -17,7 +17,7 @@
 # Usage: bash tests/test_unused_warnings.sh [path/to/flintc]  (default: ./flintc)
 set -u
 FLINTC="${1:-./flintc}"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 T="$(mktemp -d "$_TMPBASE/flint-warn.XXXXXX" 2>/dev/null || echo "$_TMPBASE/flint-warn.$$")"
 trap 'rm -rf "$T"' EXIT
 pass=0; fail=0

@@ -11,8 +11,23 @@
 #
 # Usage: bash tests/test_parallel_for.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 T="$(mktemp -d "$_TMPBASE/flint-pf.XXXXXX" 2>/dev/null || echo "$_TMPBASE/flint-pf.$$")"
 trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -60,10 +75,10 @@ want="0
 328350
 pf-ok"
 
-out="$(timeout -s KILL 300 "$FLINTC" "$T/pf.fl" 2>"$T/jit.err")"
+out="$(with_timeout 300 "$FLINTC" "$T/pf.fl" 2>"$T/jit.err")"
 check "JIT parallel_for output" "$want" "$out"
 
-if ! out="$(timeout -s KILL 600 "$FLINTC" "$T/pf.fl" -o "$T/pf.bin" 2>"$T/build.log")"; then
+if ! out="$(with_timeout 600 "$FLINTC" "$T/pf.fl" -o "$T/pf.bin" 2>"$T/build.log")"; then
     echo "FAIL: parallel_for fixture did not compile (AOT)"; cat "$T/build.log"; exit 1
 fi
 check "AOT parallel_for output (-o runs it)" "$want" "$out"

@@ -20,7 +20,7 @@
 # Usage: bash tests/test_ai.sh [path/to/flintc]   (default: ./flintc)
 set -u
 FLINTC="${1:-./flintc}"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 TMPD="$_TMPBASE/slipstream/ai"
 mkdir -p "$TMPD"
 pass=0; fail=0

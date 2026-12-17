@@ -14,7 +14,7 @@
 set -u
 cd "$(dirname "$0")/.."
 FLINTC="${1:-./flintc}"
-T="${TMPDIR:-/data/data/com.termux/files/usr/tmp}/one_error"
+T="${TMPDIR:-/tmp}/one_error"
 mkdir -p "$T"
 pass=0; fail=0
 

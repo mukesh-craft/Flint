@@ -18,6 +18,21 @@
 #
 # Usage: bash tests/test_no_hang.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -38,7 +53,7 @@ bad() { fail=$((fail+1)); echo "FAIL $1${2:+ — $2}"; }
 #              exit 0 from them would make this gate fail on correct code.
 run_case() {
     local label="$1" file="$2" expect="$3" out rc
-    out="$(timeout -s KILL 45 "$FLINTC" "$file" 2>&1)"
+    out="$(with_timeout 45 "$FLINTC" "$file" 2>&1)"
     rc=$?
     if [ "$rc" = "137" ] || [ "$rc" = "124" ]; then
         bad "$label terminates" "HUNG (killed after 45s)"

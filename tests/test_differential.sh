@@ -6,6 +6,21 @@
 # C2 hermetic tmp: $TMPDIR honored; fallback is the historical path (unchanged default).
 #      FLINT_JIT=1 falls back to JIT (slow: ~2 min per stage per file).
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 _TMPBASE="${TMPDIR:-/tmp}"
 if ! mkdir -p "$_TMPBASE/slipstream" 2>/dev/null; then _TMPBASE="$(mktemp -d)"; mkdir -p "$_TMPBASE/slipstream"; fi
@@ -102,7 +117,7 @@ run_cpp() { # $1=src $2=outbase ; echoes "emit_ok run_exit"
   # runtime/rust/src/array.rs now, so an emit that calls flint_array_* cannot
   # link against runtime.c alone. This is the same object build.sh links, so
   # the gate tests the artifact that actually ships rather than a subset.
-  if timeout -s KILL 300 "$FLINTC" "$1" --emit-llvm -o "$TMPD/$base.cpp.ll" > /dev/null 2>&1 \
+  if with_timeout 300 "$FLINTC" "$1" --emit-llvm -o "$TMPD/$base.cpp.ll" > /dev/null 2>&1 \
      && llvm-as "$TMPD/$base.cpp.ll" -o "$TMPD/$base.cpp.bc" > /dev/null 2>&1 \
      && clang -O2 "$TMPD/$base.cpp.ll" runtime/runtime.c runtime/flint_aegis.c flint_value.o flint_math.o flint_tensor.o flint_blas.o flint_std.o -lsqlite3 -lcurl -lm -o "$TMPD/$base.cpp" > /dev/null 2>&1; then
     "$TMPD/$base.cpp" > "$TMPD/$base.cpp.out" 2>&1
@@ -115,8 +130,8 @@ run_cpp() { # $1=src $2=outbase ; echoes "emit_ok run_exit"
 run_self() { # $1=src $2=outbase ; echoes "emit_ok run_exit"
   base="$2"
   if [ "${FLINT_JIT:-0}" = 1 ]; then
-    PARSE=(timeout -s KILL 600 "$FLINTC" stage2/parser.fl --)
-    EMIT=(timeout -s KILL 600 "$FLINTC" stage3/emitter.fl --)
+    PARSE=(with_timeout 600 "$FLINTC" stage2/parser.fl --)
+    EMIT=(with_timeout 600 "$FLINTC" stage3/emitter.fl --)
   else
     [ -x "$SELF_DIR/parse.0" ] && [ -x "$SELF_DIR/emit.0" ] \
       || { echo "MISSING self binaries (build via tests/test_selfhost.sh A or FLINT_JIT=1)"; echo "0 -1"; return; }

@@ -6,9 +6,24 @@
 # must agree exactly (it only drops traps, never changes values).
 # Usage: bash tests/test_opt_identity.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 # C2 hermetic tmp: $TMPDIR honored; fallback is the historical path (unchanged default).
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 TMPD="$_TMPBASE/slipstream/optident"
 mkdir -p "$TMPD"
 pass=0; fail=0
@@ -31,10 +46,10 @@ for src in $CASES; do
       unsafe) flag="--unsafe" ;;
     esac
     # shellcheck disable=SC2086
-    if ! timeout -s KILL 300 "$FLINTC" "$src" --no-run -o "$TMPD/p" $flag > /dev/null 2>&1; then
+    if ! with_timeout 300 "$FLINTC" "$src" --no-run -o "$TMPD/p" $flag > /dev/null 2>&1; then
       echo "FAIL $b/$cfg (build)"; fail=$((fail+1)); ref_ok=0; continue
     fi
-    out="$(timeout -s KILL 120 "$TMPD/p" 2>&1 | norm)"; rc=$?
+    out="$(with_timeout 120 "$TMPD/p" 2>&1 | norm)"; rc=$?
     if [ "$i" -eq 0 ]; then
       ref_out="$out"; ref_rc=$rc
     else

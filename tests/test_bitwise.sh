@@ -13,9 +13,24 @@
 #
 # Usage: bash tests/test_bitwise.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 T="$(mktemp -d "$_TMPBASE/flint-bitwise.XXXXXX" 2>/dev/null || echo "$_TMPBASE/flint-bitwise.$$")"
 trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -65,7 +80,7 @@ EOF
 FIX="$REPO/tests/t_bitwise.fl"
 
 # 1. One-command AOT: builds, runs once, keeps the executable.
-if ! out="$(timeout -s KILL 600 "$FLINTC" "$FIX" -o "$T/bitwise.bin" 2>"$T/build.log")"; then
+if ! out="$(with_timeout 600 "$FLINTC" "$FIX" -o "$T/bitwise.bin" 2>"$T/build.log")"; then
     echo "FAIL: bitwise fixture did not compile (AOT)"; cat "$T/build.log"; exit 1
 fi
 check "AOT bitwise output (-o runs it)" "$want" "$out"
@@ -75,7 +90,7 @@ out="$("$T/bitwise.bin" 2>"$T/run.err")"
 check "AOT bitwise output (rerun)" "$want" "$out"
 
 # 2. The JIT path produces the same answer.
-out="$(timeout -s KILL 300 "$FLINTC" "$FIX" 2>"$T/jit.err")"
+out="$(with_timeout 300 "$FLINTC" "$FIX" 2>"$T/jit.err")"
 check "JIT bitwise output" "$want" "$out"
 
 # 3. Loud failures: f64/str operands reject with E0295.
@@ -84,7 +99,7 @@ fn main() {
     print(1.5 & 2)
 }
 EOF
-timeout -s KILL 120 "$FLINTC" "$T/bad1.fl" >"$T/bad1.out" 2>"$T/bad1.err"
+with_timeout 120 "$FLINTC" "$T/bad1.fl" >"$T/bad1.out" 2>"$T/bad1.err"
 rc=$?
 if [ "$rc" -eq 0 ]; then
     fail=$((fail+1)); echo "FAIL: f64 & i64 accepted (expected compile-time rejection)"
@@ -98,7 +113,7 @@ fn main() {
     print(~2.5)
 }
 EOF
-timeout -s KILL 120 "$FLINTC" "$T/bad2.fl" >"$T/bad2.out" 2>"$T/bad2.err"
+with_timeout 120 "$FLINTC" "$T/bad2.fl" >"$T/bad2.out" 2>"$T/bad2.err"
 rc=$?
 if [ "$rc" -eq 0 ]; then
     fail=$((fail+1)); echo "FAIL: ~f64 accepted (expected compile-time rejection)"

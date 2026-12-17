@@ -13,7 +13,7 @@
 # Usage: bash tests/test_input.sh [path/to/flintc]   (default: ./flintc)
 set -u
 FLINTC="${1:-./flintc}"
-T="${TMPDIR:-/data/data/com.termux/files/usr/tmp}/flint-input-gate"
+T="${TMPDIR:-/tmp}/flint-input-gate"
 rm -rf "$T"
 mkdir -p "$T"
 

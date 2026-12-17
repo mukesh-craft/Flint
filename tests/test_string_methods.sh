@@ -18,8 +18,23 @@
 #
 # Usage: bash tests/test_string_methods.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 T="$(mktemp -d "$_TMPBASE/flint-strmeth.XXXXXX" 2>/dev/null || echo "$_TMPBASE/flint-strmeth.$$")"
 trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -129,7 +144,7 @@ HI
 B A"
 
 # 1. One-command AOT: builds, runs once, keeps the executable.
-if ! out="$(timeout -s KILL 300 "$FLINTC" "$T/methods.fl" -o "$T/methods.bin" 2>"$T/build.log")"; then
+if ! out="$(with_timeout 300 "$FLINTC" "$T/methods.fl" -o "$T/methods.bin" 2>"$T/build.log")"; then
     echo "FAIL: string-method fixture did not compile"; cat "$T/build.log"; exit 1
 fi
 check "AOT string-method output (-o runs it)" "$want" "$out"
@@ -139,7 +154,7 @@ out="$("$T/methods.bin" 2>"$T/run.err")"
 check "AOT string-method output (rerun)" "$want" "$out"
 
 # 2. The JIT path produces the same answer.
-out="$(timeout -s KILL 300 "$FLINTC" "$T/methods.fl" 2>"$T/jit.err")"
+out="$(with_timeout 300 "$FLINTC" "$T/methods.fl" 2>"$T/jit.err")"
 check "JIT string-method output" "$want" "$out"
 
 # 3. An unknown method is E0126 and names the available methods.
@@ -150,7 +165,7 @@ fn main() -> i64 {
     0
 }
 EOF
-if timeout -s KILL 300 "$FLINTC" "$T/unknown.fl" -o "$T/unknown.bin" >"$T/u.out" 2>"$T/u.err"; then
+if with_timeout 300 "$FLINTC" "$T/unknown.fl" -o "$T/unknown.bin" >"$T/u.out" 2>"$T/u.err"; then
     fail=$((fail+1)); echo "FAIL: unknown method compiled"
 else
     pass=$((pass+1))
@@ -170,7 +185,7 @@ fn main() -> i64 {
     0
 }
 EOF
-if timeout -s KILL 300 "$FLINTC" "$T/arity.fl" -o "$T/arity.bin" >"$T/a.out" 2>"$T/a.err"; then
+if with_timeout 300 "$FLINTC" "$T/arity.fl" -o "$T/arity.bin" >"$T/a.out" 2>"$T/a.err"; then
     fail=$((fail+1)); echo "FAIL: wrong-arity method compiled"
 else
     pass=$((pass+1))

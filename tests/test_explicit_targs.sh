@@ -16,7 +16,7 @@
 # Env: SELF_DIR with parse.0/emit.0 (default $TMPDIR/slipstream/self)
 set -u
 FLINTC="${1:-./flintc}"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 SELF_DIR="${SELF_DIR:-$_TMPBASE/slipstream/self}"
 TMPD="$_TMPBASE/slipstream/explicit"
 mkdir -p "$TMPD"

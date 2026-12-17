@@ -6,7 +6,7 @@
 # Usage: bash tests/test_release_gate.sh [path/to/flintc]
 set -u
 FLINTC="${1:-./flintc}"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 TMPD="$_TMPBASE/slipstream/release_gate"
 mkdir -p "$TMPD"
 fail=0

@@ -10,9 +10,24 @@
 #
 # Usage: bash tests/test_toml_flint.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 T="$(mktemp -d "$_TMPBASE/flint-toml.XXXXXX" 2>/dev/null || echo "$_TMPBASE/flint-toml.$$")"
 trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -36,7 +51,7 @@ fi
 check "C oracle passes" "0" "$?"
 
 # Flint fixture (AOT binary, then run like the C checker).
-if ! timeout -s KILL 600 "$FLINTC" --lib-path "$REPO" "$REPO/tests/t_toml_flint.fl" -o "$T/toml_flint" --no-run 2>"$T/build.log"; then
+if ! with_timeout 600 "$FLINTC" --lib-path "$REPO" "$REPO/tests/t_toml_flint.fl" -o "$T/toml_flint" --no-run 2>"$T/build.log"; then
     echo "FAIL: Flint TOML fixture did not compile"; cat "$T/build.log"; exit 1
 fi
 "$T/toml_flint" > "$T/fl.out" 2>&1

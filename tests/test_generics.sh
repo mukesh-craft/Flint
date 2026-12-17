@@ -16,6 +16,21 @@
 #
 # Usage: bash tests/test_generics.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -32,7 +47,7 @@ expect_clean_error() {
     local name="$1" source="$2"
     printf '%s' "$source" > "$WORK/case.fl"
     local err
-    err="$(timeout -s KILL 120 "$FLINTC" "$WORK/case.fl" 2>&1 >/dev/null)"
+    err="$(with_timeout 120 "$FLINTC" "$WORK/case.fl" 2>&1 >/dev/null)"
     local rc=$?
     if [ "$rc" = "0" ]; then
         bad "$name: rejected" "it compiled and ran"
@@ -50,7 +65,7 @@ expect_clean_error() {
 }
 
 # --- positive: generics across every instantiable type ----------------------
-if out="$(timeout -s KILL 120 "$FLINTC" tests/t_generics.fl 2>&1)"; then
+if out="$(with_timeout 120 "$FLINTC" tests/t_generics.fl 2>&1)"; then
     if [ "$(printf '%s' "$out" | grep -c '^0$')" = "0" ] &&
        [ "$(printf '%s' "$out" | grep -c '^1$')" = "7" ]; then
         ok "generics instantiate for f64, i64, str and structs"
@@ -67,7 +82,7 @@ fi
 expect_clean_error "str array literal" 'fn main() { a = ["x", "y"] print(a[0]) }'
 
 # --- inference: type parameters matched to the right argument ---------------
-if out="$(timeout -s KILL 120 "$FLINTC" tests/t_infer.fl 2>&1)"; then
+if out="$(with_timeout 120 "$FLINTC" tests/t_infer.fl 2>&1)"; then
     if [ "$(printf '%s' "$out" | grep -c '^0$')" = "0" ] &&
        [ "$(printf '%s' "$out" | grep -c '^1$')" = "8" ]; then
         ok "generic inference matches type params to the right argument"
@@ -79,7 +94,7 @@ else
 fi
 
 # --- monomorphization: nesting, cache reuse, no collisions ------------------
-if out="$(timeout -s KILL 120 "$FLINTC" tests/t_specialize.fl 2>&1)"; then
+if out="$(with_timeout 120 "$FLINTC" tests/t_specialize.fl 2>&1)"; then
     if [ "$(printf '%s' "$out" | grep -c '^0$')" = "0" ] &&
        [ "$(printf '%s' "$out" | grep -c '^1$')" = "9" ]; then
         ok "monomorphization handles nesting, depth and cache reuse"
@@ -95,7 +110,7 @@ fi
 # stalls until the timeout. Every case here is wrapped in an explicit KILL so a
 # regression is reported rather than hanging the gate.
 for case_file in tests/t_specialize.fl tests/t_generics.fl examples/enums.fl examples/arrays.fl; do
-    if timeout -s KILL 60 "$FLINTC" "$case_file" >/dev/null 2>&1; then
+    if with_timeout 60 "$FLINTC" "$case_file" >/dev/null 2>&1; then
         :
     else
         status=$?
@@ -119,7 +134,7 @@ ok "compiler does not hang on the corpus"
 # i64, so `a[0]` reinterprets float bits and yields a wrong number with no
 # diagnostic. That is a real, still-open defect tracked in memory.md; this gate
 # deliberately does not assert a fix that does not exist yet.
-if timeout -s KILL 120 "$FLINTC" /dev/stdin >/dev/null 2>&1 <<'FL'
+if with_timeout 120 "$FLINTC" /dev/stdin >/dev/null 2>&1 <<'FL'
 fn main() { a = [1.5, 2.5] print(a) }
 FL
 then

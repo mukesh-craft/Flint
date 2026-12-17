@@ -12,6 +12,21 @@
 #
 # Usage: bash tests/test_https.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -19,7 +34,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS $1"; }
 bad() { fail=$((fail+1)); echo "FAIL $1${2:+ — $2}"; }
 
-if ! out="$(timeout -s KILL 120 "$FLINTC" tests/t_https.fl 2>&1)"; then
+if ! out="$(with_timeout 120 "$FLINTC" tests/t_https.fl 2>&1)"; then
     bad "tests/t_https.fl runs" "$(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
     echo "https: $pass passed, $fail failed"
     exit 1

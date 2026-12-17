@@ -16,6 +16,21 @@
 #
 # Usage: bash tests/test_rust_stdlib.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -69,13 +84,13 @@ expect_all() { # $1=label $2=output — every marker must be present
 }
 
 # --- JIT path ---------------------------------------------------------------
-if out="$(timeout -s KILL 300 "$FLINTC" tests/t_csv.fl 2>&1)"; then
+if out="$(with_timeout 300 "$FLINTC" tests/t_csv.fl 2>&1)"; then
     expect_all "JIT: csv parse, rows, cols, quoted field, error path" "$out" \
         "3" "widget, large" "42" "-1" \
         "csv: unterminated quoted field at end of input" "0" "csv-ok"
 
 # Crypto: published vectors through the Flint surface, not just in cargo tests.
-if out="$(timeout -s KILL 300 "$FLINTC" tests/t_crypto.fl 2>&1)"; then
+if out="$(with_timeout 300 "$FLINTC" tests/t_crypto.fl 2>&1)"; then
     expect_all "JIT: sha256/hmac vectors, GCM round trip, tamper rejection" "$out" \
         "64" "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" \
         "60" "28" "-1" \
@@ -90,7 +105,7 @@ fi
 # SQLite: a Rust wrapper over the system libsqlite3. This is the check that
 # proves the JIT can reach a NON-libc shared library at all -- the compiler
 # dlopens libsqlite3 and publishes the sqlite3_* symbols into the ORC session.
-if out="$(timeout -s KILL 300 "$FLINTC" tests/t_sqlite.fl 2>&1)"; then
+if out="$(with_timeout 300 "$FLINTC" tests/t_sqlite.fl 2>&1)"; then
     expect_all "JIT: sqlite create/insert/select/NULL/bad-sql" "$out" \
         "bolt" "42" "-1" "sqlite: cannot prepare statement" "sqlite-ok"
     case "$out" in
@@ -103,7 +118,7 @@ fi
 
 # Encoders, password hashing and system info, called from Flint (not just in
 # the crate's own tests).
-if out="$(timeout -s KILL 600 "$FLINTC" tests/t_stdlib_ext.fl 2>&1)"; then
+if out="$(with_timeout 600 "$FLINTC" tests/t_stdlib_ext.fl 2>&1)"; then
     expect_all "JIT: encoders, Argon2id, system info" "$out" \
         "3808858755" "MZXW6YTBOI======" "hello%20world" \
         "\$argon2id\$" "android" "stdlib-ok"
@@ -114,7 +129,7 @@ fi
 # FTS5, snippet() and the math functions: the SQLite build on this device has
 # them compiled in, and this proves a Flint program can actually use them --
 # "the library supports it" and "a language can reach it" are different claims.
-if out="$(timeout -s KILL 300 "$FLINTC" tests/t_fts5.fl 2>&1)"; then
+if out="$(with_timeout 300 "$FLINTC" tests/t_fts5.fl 2>&1)"; then
     expect_all "JIT: FTS5 match, snippet, zero-result, math" "$out" \
         "Flint" "transfer data over the [network]" "4" "fts5-ok"
 else
@@ -124,7 +139,7 @@ fi
 # --- PNG --------------------------------------------------------------------
 # A PNG written by Python's zlib: decoding it proves interoperability, and
 # encode/decode round-trip proves our own writer matches our own reader.
-if out="$(timeout -s KILL 600 "$FLINTC" tests/t_png.fl 2>&1)"; then
+if out="$(with_timeout 600 "$FLINTC" tests/t_png.fl 2>&1)"; then
     expect_all "JIT: png decodes a foreign file and round-trips" "$out" \
         "3" "2" "3" "1"
     if [ "$(printf '%s' "$out" | grep -c '^0$')" = "0" ]; then
@@ -139,7 +154,7 @@ fi
 # --- Brotli ------------------------------------------------------------------
 # Decodes a stream produced by the reference `brotli` CLI, and checks the
 # output bound and the rejection paths that matter for untrusted .br assets.
-if out="$(timeout -s KILL 600 "$FLINTC" tests/t_brotli.fl 2>&1)"; then
+if out="$(with_timeout 600 "$FLINTC" tests/t_brotli.fl 2>&1)"; then
     if [ "$(printf '%s' "$out" | grep -c '^0$')" = "0" ] && [ "$(printf '%s' "$out" | grep -c '^1$')" = "8" ]; then
         ok "JIT: brotli decodes a reference CLI stream, bounds output, rejects junk"
     else
@@ -150,7 +165,7 @@ else
 fi
 
 # --- AOT path ---------------------------------------------------------------
-if timeout -s KILL 600 "$FLINTC" tests/t_csv.fl --no-run -o "$WORK/t_csv.bin" > "$WORK/aot.log" 2>&1; then
+if with_timeout 600 "$FLINTC" tests/t_csv.fl --no-run -o "$WORK/t_csv.bin" > "$WORK/aot.log" 2>&1; then
     if out="$("$WORK/t_csv.bin" 2>&1)"; then
         expect_all "AOT: csv behaves as in JIT" "$out" "3" "widget, large" "42" "-1" "csv-ok"
     else
@@ -160,7 +175,7 @@ else
     bad "AOT: csv links" "$(tail -n 3 "$WORK/aot.log" | tr '\n' ' ')"
 fi
 
-if timeout -s KILL 600 "$FLINTC" tests/t_brotli.fl --no-run -o "$WORK/t_brotli.bin" > "$WORK/aot_brotli.log" 2>&1; then
+if with_timeout 600 "$FLINTC" tests/t_brotli.fl --no-run -o "$WORK/t_brotli.bin" > "$WORK/aot_brotli.log" 2>&1; then
     if out="$("$WORK/t_brotli.bin" 2>&1)"; then
         if [ "$(printf '%s' "$out" | grep -c '^0$')" = "0" ]; then
             ok "AOT: brotli behaves as in JIT"
@@ -174,7 +189,7 @@ else
     bad "AOT: brotli links" "$(tail -n 3 "$WORK/aot_brotli.log" | tr '\n' ' ')"
 fi
 
-if timeout -s KILL 600 "$FLINTC" tests/t_png.fl --no-run -o "$WORK/t_png.bin" > "$WORK/aot_png.log" 2>&1; then
+if with_timeout 600 "$FLINTC" tests/t_png.fl --no-run -o "$WORK/t_png.bin" > "$WORK/aot_png.log" 2>&1; then
     if out="$("$WORK/t_png.bin" 2>&1)"; then
         if [ "$(printf '%s' "$out" | grep -c '^0$')" = "0" ]; then
             ok "AOT: png behaves as in JIT"
@@ -188,7 +203,7 @@ else
     bad "AOT: png links" "$(tail -n 3 "$WORK/aot_png.log" | tr '\n' ' ')"
 fi
 
-if timeout -s KILL 600 "$FLINTC" tests/t_sqlite.fl --no-run -o "$WORK/t_sqlite.bin" > "$WORK/aot3.log" 2>&1; then
+if with_timeout 600 "$FLINTC" tests/t_sqlite.fl --no-run -o "$WORK/t_sqlite.bin" > "$WORK/aot3.log" 2>&1; then
     if out="$("$WORK/t_sqlite.bin" 2>&1)"; then
         expect_all "AOT: sqlite behaves as in JIT" "$out" "bolt" "42" "sqlite-ok"
     else
@@ -198,7 +213,7 @@ else
     bad "AOT: sqlite links" "$(tail -n 3 "$WORK/aot3.log" | tr '\n' ' ')"
 fi
 
-if timeout -s KILL 600 "$FLINTC" tests/t_crypto.fl --no-run -o "$WORK/t_crypto.bin" > "$WORK/aot2.log" 2>&1; then
+if with_timeout 600 "$FLINTC" tests/t_crypto.fl --no-run -o "$WORK/t_crypto.bin" > "$WORK/aot2.log" 2>&1; then
     if out="$("$WORK/t_crypto.bin" 2>&1)"; then
         expect_all "AOT: crypto behaves as in JIT" "$out" \
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" \
@@ -211,7 +226,7 @@ else
 fi
 
 # --- JIT and AOT must agree exactly ---------------------------------------
-jit_out="$(timeout -s KILL 300 "$FLINTC" tests/t_csv.fl 2>&1 || true)"
+jit_out="$(with_timeout 300 "$FLINTC" tests/t_csv.fl 2>&1 || true)"
 if [ -x "$WORK/t_csv.bin" ]; then
     aot_out="$("$WORK/t_csv.bin" 2>&1 || true)"
     if [ "$jit_out" = "$aot_out" ]; then ok "JIT output == AOT output"
@@ -231,7 +246,7 @@ fi
 # A typo in a Flint extern must still fail loudly: the JIT defines only the
 # explicitly listed module symbols, not the whole process image.
 printf 'extern "C" {\n    fn flint_csv_typo_symbol(a: i64) -> i64\n}\nfn main() {\n    print(flint_csv_typo_symbol(1))\n}\n' > "$WORK/typo.fl"
-if timeout -s KILL 120 "$FLINTC" "$WORK/typo.fl" > "$WORK/typo.log" 2>&1; then
+if with_timeout 120 "$FLINTC" "$WORK/typo.fl" > "$WORK/typo.log" 2>&1; then
     bad "a typo'd module symbol still fails loudly"
 else
     ok "a typo'd module symbol still fails loudly"

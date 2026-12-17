@@ -7,9 +7,24 @@
 # with no sanitizer ERROR lines.
 # Usage: bash tests/test_sanitizers.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 # C2 hermetic tmp: $TMPDIR honored; fallback is the historical path (unchanged default).
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 TMPD="$_TMPBASE/slipstream/sanitizers"
 mkdir -p "$TMPD"
 export ASAN_OPTIONS=detect_leaks=0
@@ -17,7 +32,7 @@ export UBSAN_OPTIONS=print_stacktrace=1
 pass=0; fail=0
 build_run() { # $1=label $2=fl $3=want_exit $4=want_grep(optional)
   label="$1"; src="$2"; want="$3"; wantgrep="${4:-}"
-  if ! timeout -s KILL 300 "$FLINTC" "$src" --emit-llvm -o "$TMPD/t.ll" > /dev/null 2>&1; then
+  if ! with_timeout 300 "$FLINTC" "$src" --emit-llvm -o "$TMPD/t.ll" > /dev/null 2>&1; then
     echo "FAIL $label (emit)"; fail=$((fail+1)); return
   fi
   # flint_std.o carries the array primitives (runtime/rust/src/array.rs),
@@ -52,7 +67,7 @@ build_run "arrays-ex" examples/arrays.fl 0 ""
 # and no sanitizer ERROR lines.
 panic_run() { # $1=label $2=fl $3=message
   label="$1"; src="$2"; msg="$3"
-  if ! timeout -s KILL 300 "$FLINTC" "$src" --emit-llvm -o "$TMPD/t.ll" > /dev/null 2>&1; then
+  if ! with_timeout 300 "$FLINTC" "$src" --emit-llvm -o "$TMPD/t.ll" > /dev/null 2>&1; then
     echo "FAIL $label (emit)"; fail=$((fail+1)); return
   fi
   # flint_std.o carries the array primitives (runtime/rust/src/array.rs),

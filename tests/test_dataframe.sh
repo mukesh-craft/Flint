@@ -15,9 +15,24 @@
 #
 # Usage: bash tests/test_dataframe.sh [path/to/flintc]   (default: ./flintc)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 T="$(mktemp -d "$_TMPBASE/flint-df.XXXXXX" 2>/dev/null || echo "$_TMPBASE/flint-df.$$")"
 trap 'rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -276,7 +291,7 @@ EOF
 FIX="$REPO/tests/t_dataframe.fl"
 
 # 1. One-command AOT: builds, runs once, keeps the executable.
-if ! out="$(timeout -s KILL 600 "$FLINTC" --lib-path "$REPO" "$FIX" -o "$T/df.bin" 2>"$T/build.log")"; then
+if ! out="$(with_timeout 600 "$FLINTC" --lib-path "$REPO" "$FIX" -o "$T/df.bin" 2>"$T/build.log")"; then
     echo "FAIL: dataframe fixture did not compile (AOT)"; cat "$T/build.log"; exit 1
 fi
 check "AOT dataframe output (-o runs it)" "$want" "$out"
@@ -286,7 +301,7 @@ out="$("$T/df.bin" 2>"$T/run.err")"
 check "AOT dataframe output (rerun)" "$want" "$out"
 
 # 2. The JIT path produces the same answer.
-out="$(timeout -s KILL 300 "$FLINTC" --lib-path "$REPO" "$FIX" 2>"$T/jit.err")"
+out="$(with_timeout 300 "$FLINTC" --lib-path "$REPO" "$FIX" 2>"$T/jit.err")"
 check "JIT dataframe output" "$want" "$out"
 
 # 3. File round-trips through CSV and JSON on disk.
@@ -321,9 +336,9 @@ bob
 amy
 i64
 files-ok"
-out="$(timeout -s KILL 300 "$FLINTC" --lib-path "$REPO" "$T/files.fl" 2>"$T/files.err")"
+out="$(with_timeout 300 "$FLINTC" --lib-path "$REPO" "$T/files.fl" 2>"$T/files.err")"
 check "file round-trip output (JIT)" "$want_files" "$out"
-if ! out="$(timeout -s KILL 600 "$FLINTC" --lib-path "$REPO" "$T/files.fl" -o "$T/files.bin" 2>"$T/files-build.log")"; then
+if ! out="$(with_timeout 600 "$FLINTC" --lib-path "$REPO" "$T/files.fl" -o "$T/files.bin" 2>"$T/files-build.log")"; then
     echo "FAIL: file round-trip fixture did not compile (AOT)"; cat "$T/files-build.log"; exit 1
 fi
 check "file round-trip output (AOT)" "$want_files" "$out"
@@ -339,7 +354,7 @@ $2
     0
 }
 EOF
-    timeout -s KILL 120 "$FLINTC" --lib-path "$REPO" "$T/err.fl" >"$T/err.out" 2>"$T/err.err"
+    with_timeout 120 "$FLINTC" --lib-path "$REPO" "$T/err.fl" >"$T/err.out" 2>"$T/err.err"
     rc=$?
     if [ "$rc" -eq 0 ]; then
         fail=$((fail+1)); echo "FAIL: $1 (exit 0, expected panic)"; return

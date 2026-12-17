@@ -7,6 +7,21 @@
 # Phases: A (AOT builds) B (self-compile emit.1) C (fixed point)
 #         stable (verify + promote emit.1 to $STABLE_DIR)
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${FLINTC:-./flintc}"
 # C2 hermetic tmp: $TMPDIR honored; fallback is the historical path (unchanged default).
 _TMPBASE="${TMPDIR:-/tmp}"
@@ -79,31 +94,31 @@ PYEOF
 
 if [ "$PHASE" = all ] || [ "$PHASE" = A ]; then
   echo "=== Phase A: AOT builds"
-  timeout -s KILL 1200 "$FLINTC" stage1/lexer.fl --no-run -o "$OUT/lex.0" || { echo "FAIL lex.0 build"; exit 1; }
-  timeout -s KILL 1800 "$FLINTC" stage2/parser.fl --no-run -o "$OUT/parse.0" || { echo "FAIL parse.0 build"; exit 1; }
-  timeout -s KILL 1800 "$FLINTC" stage3/emitter.fl --no-run -o "$OUT/emit.0" || { echo "FAIL emit.0 build"; exit 1; }
+  with_timeout 1200 "$FLINTC" stage1/lexer.fl --no-run -o "$OUT/lex.0" || { echo "FAIL lex.0 build"; exit 1; }
+  with_timeout 1800 "$FLINTC" stage2/parser.fl --no-run -o "$OUT/parse.0" || { echo "FAIL parse.0 build"; exit 1; }
+  with_timeout 1800 "$FLINTC" stage3/emitter.fl --no-run -o "$OUT/emit.0" || { echo "FAIL emit.0 build"; exit 1; }
   ls -la "$OUT"/lex.0 "$OUT"/parse.0 "$OUT"/emit.0
   # smoke: pipeline compiles g0_hello
   "$OUT/parse.0" stage3/ladder/g0_hello.sexp > /dev/null 2>&1 || true
-  timeout -s KILL 300 "$FLINTC" stage3/emitter.fl -- stage3/ladder/g0_hello.sexp "$OUT/smoke.ll" || { echo "FAIL smoke"; exit 1; }
+  with_timeout 300 "$FLINTC" stage3/emitter.fl -- stage3/ladder/g0_hello.sexp "$OUT/smoke.ll" || { echo "FAIL smoke"; exit 1; }
   echo "Phase A OK"
 fi
 
 if [ "$PHASE" = all ] || [ "$PHASE" = B ]; then
   echo "=== Phase B: self-compile emit"
-  timeout -s KILL 900 "$OUT/parse.0" stage3/emitter.fl > "$OUT/emit.main.sexp" || { echo "FAIL parse emit"; exit 1; }
-  timeout -s KILL 900 "$OUT/parse.0" stage1/lexer.fl > "$OUT/lex.main.sexp" || { echo "FAIL parse lex"; exit 1; }
+  with_timeout 900 "$OUT/parse.0" stage3/emitter.fl > "$OUT/emit.main.sexp" || { echo "FAIL parse emit"; exit 1; }
+  with_timeout 900 "$OUT/parse.0" stage1/lexer.fl > "$OUT/lex.main.sexp" || { echo "FAIL parse lex"; exit 1; }
   merge_sexp "$OUT/emit.main.sexp" "$OUT/emit.merged.sexp" "$OUT/lex.main.sexp"
-  timeout -s KILL 900 "$OUT/emit.0" "$OUT/emit.merged.sexp" "$OUT/emit_self.ll" || { echo "FAIL emit self"; exit 1; }
+  with_timeout 900 "$OUT/emit.0" "$OUT/emit.merged.sexp" "$OUT/emit_self.ll" || { echo "FAIL emit self"; exit 1; }
   clang -O2 "$OUT/emit_self.ll" runtime/runtime.c runtime/flint_aegis.c -lm -o "$OUT/emit.1" || { echo "FAIL link emit.1"; exit 1; }
   # emit.1 must compile the ladder
-  timeout -s KILL 300 "$OUT/emit.1" stage3/ladder/g0_hello.sexp "$OUT/smoke1.ll" || { echo "FAIL emit.1 smoke"; exit 1; }
+  with_timeout 300 "$OUT/emit.1" stage3/ladder/g0_hello.sexp "$OUT/smoke1.ll" || { echo "FAIL emit.1 smoke"; exit 1; }
   echo "Phase B OK"
 fi
 
 if [ "$PHASE" = all ] || [ "$PHASE" = C ]; then
   echo "=== Phase C: fixed point"
-  timeout -s KILL 900 "$OUT/emit.1" "$OUT/emit.merged.sexp" "$OUT/emit_self2.ll" || { echo "FAIL emit.1 self"; exit 1; }
+  with_timeout 900 "$OUT/emit.1" "$OUT/emit.merged.sexp" "$OUT/emit_self2.ll" || { echo "FAIL emit.1 self"; exit 1; }
   if diff -q "$OUT/emit_self.ll" "$OUT/emit_self2.ll" > /dev/null; then
     echo "Phase C OK: fixed point byte-identical"
   else
@@ -118,7 +133,7 @@ if [ "$PHASE" = all ] || [ "$PHASE" = stable ]; then
   # Re-verify before promoting: fixed point + ladder smoke through emit.1.
   diff -q "$OUT/emit_self.ll" "$OUT/emit_self2.ll" > /dev/null \
     || { echo "FAIL stable (no fixed point; run phases B C first)"; exit 1; }
-  timeout -s KILL 300 "$OUT/emit.1" stage3/ladder/g0_hello.sexp "$STABLE_DIR/smoke.ll" \
+  with_timeout 300 "$OUT/emit.1" stage3/ladder/g0_hello.sexp "$STABLE_DIR/smoke.ll" \
     || { echo "FAIL stable (emit.1 smoke)"; exit 1; }
   if [ -f stage3/ladder/g0_hello.ll ]; then
     diff -q stage3/ladder/g0_hello.ll "$STABLE_DIR/smoke.ll" > /dev/null \

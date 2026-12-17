@@ -11,6 +11,21 @@
 #
 # Usage: bash tests/test_diagnostic_codes.sh [path/to/flintc]
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 FLINTC="${1:-./flintc}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -104,7 +119,7 @@ fn main() {
     y = )
 }
 FL
-out="$(timeout -s KILL 120 "$FLINTC" "$WORK/bad.fl" 2>&1)"
+out="$(with_timeout 120 "$FLINTC" "$WORK/bad.fl" 2>&1)"
 if printf '%s' "$out" | grep -qE '^error\[E[0-9]{4}\]: '; then
   ok "the rendered form carries the code"
 else
@@ -127,7 +142,7 @@ else
 fi
 
 # --- 4. the JSON form: one object per line, and it parses --------------
-json="$(timeout -s KILL 120 "$FLINTC" --error-format json "$WORK/bad.fl" 2>&1)"
+json="$(with_timeout 120 "$FLINTC" --error-format json "$WORK/bad.fl" 2>&1)"
 printf '%s\n' "$json" > "$WORK/out.jsonl"
 if python3 - "$WORK/out.jsonl" <<'PY'
 import json, re, sys
@@ -172,7 +187,7 @@ fn main() {
     print(helo())
 }
 FL
-out="$(timeout -s KILL 120 "$FLINTC" "$WORK/typo_fn.fl" 2>&1)"
+out="$(with_timeout 120 "$FLINTC" "$WORK/typo_fn.fl" 2>&1)"
 if printf '%s' "$out" | grep -q 'there is a name with a similar spelling: `hello`'; then
   ok "a mistyped function gets a suggestion"
 else
@@ -184,7 +199,7 @@ fn main() {
     print(countr)
 }
 FL
-outv="$(timeout -s KILL 120 "$FLINTC" "$WORK/typo_var.fl" 2>&1)"
+outv="$(with_timeout 120 "$FLINTC" "$WORK/typo_var.fl" 2>&1)"
 if printf '%s' "$outv" | grep -q 'there is a name with a similar spelling: `counter`'; then
   ok "a mistyped variable gets a suggestion"
 else
@@ -198,7 +213,7 @@ fn main() {
     print(qqqqqqqq)
 }
 FL
-out2="$(timeout -s KILL 120 "$FLINTC" "$WORK/noty.po" 2>&1)"
+out2="$(with_timeout 120 "$FLINTC" "$WORK/noty.po" 2>&1)"
 if printf '%s' "$out2" | grep -q 'similar spelling'; then
   bad "an unrelated name gets no suggestion" "it suggested something"
 else
@@ -247,7 +262,7 @@ fi
 echo "  $(grep '^PIPE' "$WORK/pipe_codes.txt")"
 
 # --- 7. an unknown format is refused -----------------------------------
-if timeout -s KILL 120 "$FLINTC" --error-format nope "$WORK/bad.fl" >/dev/null 2>&1; then
+if with_timeout 120 "$FLINTC" --error-format nope "$WORK/bad.fl" >/dev/null 2>&1; then
   bad "an unknown --error-format is refused" "it was accepted"
 else
   ok "an unknown --error-format is refused"

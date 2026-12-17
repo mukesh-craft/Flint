@@ -17,7 +17,7 @@
 # C2 hermetic tmp: $TMPDIR honored; fallback is the historical path.
 set -u
 FLINTC="${1:-./flintc}"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 SELF_DIR="${SELF_DIR:-$_TMPBASE/slipstream/self}"
 TMPD="$_TMPBASE/slipstream/sig"
 mkdir -p "$TMPD"

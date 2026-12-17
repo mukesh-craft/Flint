@@ -5,7 +5,7 @@
 # emitter exists. Usage: bash tests/test_emit.sh
 set -u
 # C2 hermetic tmp: $TMPDIR honored; fallback is the historical path (unchanged default).
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 TMPD="$_TMPBASE/slipstream"
 mkdir -p "$TMPD"
 pass=0; fail=0; skip=0

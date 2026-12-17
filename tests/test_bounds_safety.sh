@@ -12,7 +12,7 @@
 set -u
 cd "$(dirname "$0")/.."
 FLINTC="${1:-./flintc}"
-T="${TMPDIR:-/data/data/com.termux/files/usr/tmp}/bounds_safety"
+T="${TMPDIR:-/tmp}/bounds_safety"
 mkdir -p "$T"
 pass=0; fail=0
 

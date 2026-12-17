@@ -6,20 +6,35 @@
 # the presence of the expected profile ops is asserted.
 # Usage: bash tests/test_perf_audit.sh [path/to/flintc] | --update
 set -u
+# Portable timeout: probe GNU timeout -s support once, else perl alarm
+# (stock macOS may lack timeout entirely or ship a variant without -s).
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  _wt_secs="$1"; shift
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL "$_wt_secs" "$@"
+  else
+    perl -e 'my $t = shift @ARGV; alarm $t; exec @ARGV' -- "$_wt_secs" "$@"
+  fi
+}
 UPDATE=0
 if [ "${1:-}" = "--update" ]; then UPDATE=1; FLINTC="./flintc"; else FLINTC="${1:-./flintc}"; fi
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+_TMPBASE="${TMPDIR:-/tmp}"
 T="$_TMPBASE/slipstream/perf-audit"
 mkdir -p "$T/data"
 BASELINE="$REPO/tests/perf_baseline.txt"
 
 python3 "$REPO/benchmarks/gen_df_data.py" 2000 "$T/data/df" || { echo "FAIL: data generation"; exit 1; }
 if [ ! -x "$T/perf_audit" ] || [ "$REPO/tools/perf_audit.fl" -nt "$T/perf_audit" ]; then
-  timeout -s KILL 600 "$FLINTC" --lib-path "$REPO" "$REPO/tools/perf_audit.fl" --no-run -o "$T/perf_audit" > "$T/build.log" 2>&1 \
+  with_timeout 600 "$FLINTC" --lib-path "$REPO" "$REPO/tools/perf_audit.fl" --no-run -o "$T/perf_audit" > "$T/build.log" 2>&1 \
     || { echo "FAIL: perf_audit build"; tail -5 "$T/build.log"; exit 1; }
 fi
-timeout -s KILL 300 "$T/perf_audit" "$T/data/df_sales.csv" "$T/data/df_users.csv" "$T/data/df_targets.csv" > "$T/out.txt" 2>&1 \
+with_timeout 300 "$T/perf_audit" "$T/data/df_sales.csv" "$T/data/df_users.csv" "$T/data/df_targets.csv" > "$T/out.txt" 2>&1 \
   || { echo "FAIL: perf_audit run"; cat "$T/out.txt"; exit 1; }
 
 extract() { # label -> value on following line

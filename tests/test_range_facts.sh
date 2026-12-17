@@ -18,7 +18,7 @@
 set -u
 cd "$(dirname "$0")/.."
 FLINTC="${1:-./flintc}"
-T="${TMPDIR:-/data/data/com.termux/files/usr/tmp}/range_facts"
+T="${TMPDIR:-/tmp}/range_facts"
 mkdir -p "$T"
 pass=0; fail=0
 
