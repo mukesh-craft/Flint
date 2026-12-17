@@ -53,8 +53,7 @@ Read it slowly:
    shared changing box, the compiler rejects the program. Pass values
    by copy (the `i64` argument) or through channels instead.
 
-These rules sound strict, and that is the point: most thread bugs in
-other languages come from two workers changing the same box at the same
+These rules sound strict, and that is the point: most thread bugs come from two workers changing the same box at the same
 time. Flint simply refuses that shape of program.
 
 Honest limits: `parallel for` does not compile in this version; channels

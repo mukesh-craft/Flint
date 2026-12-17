@@ -98,7 +98,7 @@ empty search) stay as values you handle.
 
 - Using `try` where "not found" is normal. Handle it with `match`.
 - Ignoring `err_occurred()` after a file call and trusting the result.
-- Expecting to catch panics like exceptions in other languages.
+- Expecting to catch panics. There is no catch — design so panics mean bugs.
   There is no catch — design so panics mean "bug", loudly.
 
 **Exercises**
