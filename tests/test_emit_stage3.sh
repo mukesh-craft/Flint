@@ -10,9 +10,26 @@ if [ -n "$SELF_DIR" ] && [ -x "$SELF_DIR/emit.0" ]; then
   EMIT_CMD=("$SELF_DIR/emit.0")
 fi
 pass=0; fail=0; skip=0
-# C2 hermetic tmp: $TMPDIR honored; fallback is the historical path (unchanged default).
-_TMPBASE="${TMPDIR:-/data/data/com.termux/files/usr/tmp}"
+# C2 hermetic tmp: $TMPDIR honored (Termux sets it); portable fallbacks.
+_TMPBASE="${TMPDIR:-/tmp}"
+if ! mkdir -p "$_TMPBASE/slipstream" 2>/dev/null; then
+  _TMPBASE="$(mktemp -d)"
+  mkdir -p "$_TMPBASE/slipstream"
+fi
 TMPD="$_TMPBASE/slipstream/ladder"
+# Portable 120s timeout: probe GNU timeout -s support, else perl alarm.
+if command -v timeout >/dev/null 2>&1 && timeout -s KILL 0 true >/dev/null 2>&1; then
+  USE_GNU_TIMEOUT=1
+else
+  USE_GNU_TIMEOUT=0
+fi
+with_timeout() {
+  if [ "$USE_GNU_TIMEOUT" = "1" ]; then
+    timeout -s KILL 120 "$@"
+  else
+    perl -e 'alarm 120; exec @ARGV' -- "$@"
+  fi
+}
 mkdir -p "$TMPD"
 while read -r want name code; do
   case "$want" in
@@ -20,7 +37,7 @@ while read -r want name code; do
   esac
   base="${name%.sexp}"
   # 1. emit
-  if ! timeout -s KILL 120 "${EMIT_CMD[@]}" "stage3/ladder/$name" "$TMPD/$base.ll" > /dev/null 2>&1; then echo "FAIL $name (emit)"; fail=$((fail+1)); continue; fi
+  if ! with_timeout "${EMIT_CMD[@]}" "stage3/ladder/$name" "$TMPD/$base.ll" > /dev/null 2>&1; then echo "FAIL $name (emit)"; fail=$((fail+1)); continue; fi
   # 2. diff golden (the .ll goldens are not in every checkout; when absent,
   # still validate the emitted IR end to end).
   if [ -f "stage3/ladder/$base.ll" ]; then

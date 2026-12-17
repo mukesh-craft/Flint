@@ -46,7 +46,13 @@ case "$OS" in
     # The JIT resolves runtime-object symbols from the flintc process
     # itself, so sqlite/curl users fail to materialize without these.
     Darwin*) LDFLAGS="$LDFLAGS -lsqlite3 -lcurl" ;;
-    *MINGW*|*MSYS*) LDFLAGS="$LDFLAGS -ldl" ;;
+    *MINGW*|*MSYS*)
+        # Link libdl only when dlfcn.h exists; otherwise main.cpp provides
+        # LoadLibrary-based dlopen/dlsym itself (older MinGW-w64 headers).
+        if printf '#include <dlfcn.h>\n' | ${CC:-clang} -E -x c - >/dev/null 2>&1; then
+            LDFLAGS="$LDFLAGS -ldl"
+        fi
+        ;;
 esac
 
 # Runtime C files get the same hardening plus size-trimming sections.

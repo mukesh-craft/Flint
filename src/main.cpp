@@ -34,14 +34,35 @@
 #if defined(__has_include) && __has_include(<dlfcn.h>)
 #include <dlfcn.h>
 #else
-// CRTs without dlfcn.h (older MinGW-w64 headers): declare the POSIX
-// dynamic-loading API directly; mingw-w64's libdl provides these.
+// CRTs without dlfcn.h (older MinGW-w64 headers). On Windows, provide the
+// POSIX dynamic-loading API over LoadLibrary/GetProcAddress (MINGW64 has
+// no libdl to link); elsewhere declare it (libdl provides these).
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+extern "C" {
+void* dlopen(const char* filename, int) {
+    return (void*)LoadLibraryA(filename);
+}
+void* dlsym(void* handle, const char* symbol) {
+    return (void*)GetProcAddress((HMODULE)handle, symbol);
+}
+char* dlerror(void) { return (char*)""; }
+int dlclose(void* handle) { return FreeLibrary((HMODULE)handle) ? 0 : -1; }
+}
+#else
 extern "C" {
 void* dlopen(const char* filename, int flag);
 void* dlsym(void* handle, const char* symbol);
 char* dlerror(void);
 int dlclose(void* handle);
 }
+#endif
 #ifndef RTLD_LAZY
 #define RTLD_LAZY 1
 #define RTLD_NOW 2
