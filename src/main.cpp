@@ -563,7 +563,52 @@ static bool readSizeReport(const std::string& path, SizeReport& out) {
     llvm::StringRef bytes = mb.get()->getBuffer();
     bool isElf = bytes.size() > 6 && bytes[0] == 0x7F && bytes[1] == 'E' &&
                  bytes[2] == 'L' && bytes[3] == 'F';
-    if (!isElf) return true;
+    if (!isElf) {
+        // Mach-O dynamic dependencies from load commands (LC_LOAD_DYLIB
+        // family). Thin binaries only (no fat archives); both 32/64-bit
+        // headers, either byte order.
+        auto rd32 = [&bytes](size_t off, bool swap) -> uint32_t {
+            uint32_t v = 0;
+            if (off + 4 <= bytes.size()) std::memcpy(&v, bytes.data() + off, 4);
+            if (swap) v = __builtin_bswap32(v);
+            return v;
+        };
+        const bool machLe64 = bytes.size() >= 4 && (uint8_t)bytes[0] == 0xCF &&
+                              (uint8_t)bytes[1] == 0xFA && (uint8_t)bytes[2] == 0xED &&
+                              (uint8_t)bytes[3] == 0xFE;
+        const bool machBe64 = bytes.size() >= 4 && (uint8_t)bytes[0] == 0xFE &&
+                              (uint8_t)bytes[1] == 0xED && (uint8_t)bytes[2] == 0xFA &&
+                              (uint8_t)bytes[3] == 0xCF;
+        const bool machLe32 = bytes.size() >= 4 && (uint8_t)bytes[0] == 0xCE &&
+                              (uint8_t)bytes[1] == 0xFA && (uint8_t)bytes[2] == 0xED &&
+                              (uint8_t)bytes[3] == 0xFE;
+        const bool machBe32 = bytes.size() >= 4 && (uint8_t)bytes[0] == 0xFE &&
+                              (uint8_t)bytes[1] == 0xED && (uint8_t)bytes[2] == 0xFA &&
+                              (uint8_t)bytes[3] == 0xCE;
+        if (machLe64 || machBe64 || machLe32 || machBe32) {
+            const bool swap = machBe64 || machBe32;
+            const bool is64m = machLe64 || machBe64;
+            const uint32_t ncmds = rd32(16, swap);
+            size_t off = is64m ? 32 : 28;
+            for (uint32_t i = 0; i < ncmds; i++) {
+                uint32_t cmd = rd32(off, swap);
+                uint32_t cmdsize = rd32(off + 4, swap);
+                if (cmdsize == 0) break;
+                const uint32_t LC_LOAD_DYLIB = 0xC;
+                const uint32_t LC_LOAD_WEAK_DYLIB = 0x80000018;
+                const uint32_t LC_REEXPORT_DYLIB = 0x1F;
+                if (cmd == LC_LOAD_DYLIB || cmd == LC_LOAD_WEAK_DYLIB ||
+                    cmd == LC_REEXPORT_DYLIB) {
+                    uint32_t nameOff = rd32(off + 8, swap);
+                    size_t at = off + nameOff;
+                    if (at < bytes.size())
+                        out.needed.push_back(bytes.substr(at).split('\0').first.str());
+                }
+                off += cmdsize;
+            }
+        }
+        return true;
+    }
     bool is64 = bytes[4] == 2;   // EI_CLASS: 1 = 32-bit, 2 = 64-bit
 
     // Section contents by name, for .symtab / .strtab / .dynamic / .dynstr.
@@ -1203,6 +1248,13 @@ static void* preloadPython() {
 // for JIT execution — strip it before handing the module to ORC (the JIT
 // engine with an unfinalized DIBuilder hung; stripping is also simply the
 // right scope: no debugger attaches to JIT-computed code).
+#ifdef _WIN32
+// MinGW CRT objects reference __main (the constructor walker), which is not
+// exported from the flintc process symbol table; JITed C objects have no
+// global constructors to walk, so a no-op stub satisfies the reference.
+static void flintJitMainStub() {}
+#endif
+
 static int runWithJIT(std::unique_ptr<llvm::Module> mod, std::unique_ptr<llvm::LLVMContext> ctx,
                       const std::vector<char*>& progArgs,
                       const std::vector<std::string>& extraObjs = {}) {
@@ -1244,6 +1296,19 @@ static int runWithJIT(std::unique_ptr<llvm::Module> mod, std::unique_ptr<llvm::L
     }
     auto JIT = std::move(*createJIT);
 
+#ifdef _WIN32
+    {
+        auto stubName = JIT->mangleAndIntern("__main");
+        JITEvaluatedSymbol stubSym(
+            (uint64_t)(uintptr_t)(void*)&flintJitMainStub,
+            JITSymbolFlags::Exported | JITSymbolFlags::Global);
+        if (auto err = JIT->getMainJITDylib().define(
+                absoluteSymbols({{stubName, stubSym}}))) {
+            std::cerr << "JIT error: " << toString(std::move(err)) << "\n";
+            return 1;
+        }
+    }
+#endif
     if (!loadJITObjects(*JIT, extraObjs)) return 1;
 
     // Move module + its own context into JIT (they must be paired)

@@ -44,7 +44,7 @@ for src in hello bigger; do
         continue
     fi
     if [ ! -f "$out" ]; then bad "$src: no artifact"; continue; fi
-    real=$(stat -c %s "$out")
+    real=$(stat -c %s "$out" 2>/dev/null || stat -f %z "$out")
     reported=$(awk '/file bytes:/ {print $3}' "$T/$src.report")
     if [ -z "$reported" ]; then bad "$src: no file size in the report"; continue; fi
     if [ "$reported" != "$real" ]; then
@@ -63,7 +63,7 @@ for src in hello bigger; do
     if ! grep -q "dynamic deps:" "$T/$src.report"; then
         bad "$src: no dependency list"; continue
     fi
-    if ! grep -q "libc" "$T/$src.report"; then
+    if ! grep -qE "libc|libSystem" "$T/$src.report"; then
         bad "$src: dependency list does not mention libc"; continue
     fi
     ok
