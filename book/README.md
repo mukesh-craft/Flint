@@ -7,12 +7,12 @@ takes them to the whole language: functions, collections, structs, enums,
 error handling, memory safety, concurrency, modules, files, databases,
 networking, generics, machine learning, and calling C and Python.
 
-The order follows S. L. Arora's Class XI–XII textbooks for Python —
-problem solving, fundamentals, types, operators, flow of control, strings,
-lists, dictionaries, functions, scope, modules, file handling, exception
+The chapters follow a deliberate progression: problem solving,
+fundamentals, types, operators, flow of control, strings, lists,
+dictionaries, functions, scope, modules, file handling, exception
 handling, data structures, database work, networking, and a closing
-project — adapted to Flint, which replaces tuples with structs and adds
-chapters Python books do not need (memory safety, concurrency, ML).
+project. Flint replaces tuples with structs, and adds chapters other
+languages rarely need (memory safety, concurrency, ML).
 Each chapter can be read on its own after the earlier ones; later
 chapters assume earlier ones, as they should.
 
