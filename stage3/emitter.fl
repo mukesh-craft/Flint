@@ -858,7 +858,14 @@ fn e_lambda_call(name: str) -> str {
     base = vec_get(EFNPB, fidx)
     nuser = n - 1
     envv = e_fresh()
-    e_emit("  " + envv + " = load ptr, ptr " + e_var_addr(name) + "\n")
+    if ELAMCUR >= 0 && lidx == ELAMCUR {
+        # Self-call inside the outlined lambda: env is our own lam.env
+        # parameter slot, not the defining function's %<name>.addr alloca
+        # (cross-function loads are invalid IR).
+        e_emit("  " + envv + " = load ptr, ptr " + e_var_addr("lam.env") + "\n")
+    } else {
+        e_emit("  " + envv + " = load ptr, ptr " + e_var_addr(name) + "\n")
+    }
     sb = sb_new()
     sb_append(sb, "ptr " + envv)
     mut ne: i64 = 1
@@ -5723,7 +5730,11 @@ fn e_var_rd(name: str) -> str {
     if ELAMMAP.has(name) == 1 {
         lh9 = ELAMMAP.get(name)
         envv9 = e_fresh()
-        e_emit("  " + envv9 + " = load ptr, ptr " + e_var_addr(name) + "\n")
+        if ELAMCUR >= 0 && lh9 == ELAMCUR {
+            e_emit("  " + envv9 + " = load ptr, ptr " + e_var_addr("lam.env") + "\n")
+        } else {
+            e_emit("  " + envv9 + " = load ptr, ptr " + e_var_addr(name) + "\n")
+        }
         box9 = e_lam_box(lh9, envv9)
         ETYPE = EFSCODE + vec_get(ELAMSYM, lh9)
         return box9
