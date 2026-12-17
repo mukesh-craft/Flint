@@ -1,23 +1,17 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 17 — Handling Errors
 
+Programs fail. Files go missing. Numbers overflow. Flint's answer is
+simple and strict: **expected problems are values you check; unexpected
+problems stop the program loudly.** There are no exceptions to catch,
+and no `null` keyword anywhere.
 
-- Flint has **no exceptions and no null**. Absence/failure is a value: `Option`, a custom enum, or an error flag you check.
-- `try x` and `x?` unwrap an `Option` — and panic loudly on `None`.
-- Many runtime functions report failure through an error flag: check `err_occurred()`.
-- Unrecoverable misuse (out-of-bounds, overflow, division by zero, stale lease) **panics**: loud stop, nonzero exit, never silent corruption.
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| Option | An enum with `None` and `Some(value)` — "maybe a value" |
-| Panic | Runtime stop with a diagnostic; the program ends nonzero |
-| Error flag | A per-operation flag set by runtime calls; read via `err_occurred()` |
-| Exit code | `main`'s return value as seen by the shell (`0` = success) |
+- How `Option` (“maybe a value”) models missing answers
+- How `try` and `?` take the value out — and panic when it is missing
+- The error flag for file-style calls, and the panic catalogue
 
-## try and ? unwrap an Option
+## 17.1 try and ? take the value out
 
 ```flint
 enum Option {
@@ -43,10 +37,13 @@ fn main() -> i64 {
 1
 ```
 
-`try x` and `x?` mean the same thing: "give me the payload; if it's
-`None`, panic — I have promised the caller a value exists." Use them when
-`None` would be a *bug*, not a normal outcome. Normal outcomes deserve
-`match` (Chapter 9), which forces you to handle `None` explicitly.
+`try x` and `x?` mean the same thing: "give me the number inside". Use
+them only when a missing value would be a *bug*. When missing is a
+normal, expected answer (not found, empty list), use `match` instead
+(Chapter 11) and handle both cases yourself.
+
+On `None`, `try` stops the program (this is a deliberate *panic* — the
+program ends at once with a nonzero code):
 
 ```flint-panic
 enum Option {
@@ -62,13 +59,9 @@ fn main() -> i64 {
 }
 ```
 
-This compiles — then panics at runtime. That is the design: impossible
-states stop the program immediately instead of flowing downstream as
-silently wrong values.
+## 17.2 The error flag
 
-## The error flag for runtime calls
-
-File functions don't panic on a missing file; they set a flag:
+File functions do not panic when a file is missing. They set a flag:
 
 ```flint
 fn main() -> i64 {
@@ -84,36 +77,36 @@ fn main() -> i64 {
 0
 ```
 
-The pattern to memorize: **call → check `err_occurred()` → then use the
-result.** Chapter 18 builds real file handling on this. (The flag is
-per-operation: check it immediately after the call you care about.)
+The rule: **call → check `err_occurred()` → then use the result.**
+The flag is per call: check it immediately after the call you care about.
 
-## Panics: the loud failure catalogue
+## 17.3 Panics: loud stops for bugs
 
-| Mistake | What happens (default checks) |
+| Mistake | What happens (checks on) |
 |---|---|
-| Array/string index out of bounds | Panic |
-| Integer overflow (`max + 1`) | Panic |
-| Division or modulo by zero | Panic |
-| `try`/`?` on `None` | Panic |
-| Use-after-free of a lease (Ch. 11) | Panic |
+| List index past the end | Stops with a message |
+| Whole number overflow | Stops |
+| Division or `%` by zero | Stops |
+| `try` / `?` on `None` | Stops |
+| Reading freed memory (Chapter 18) | Stops |
 
-All of these stop the program with a diagnostic and a nonzero exit code.
-Compare C, where most are silent memory corruption. Flint's philosophy:
-**loud and early beats silent and wrong** — but note panics are for
-*bugs*, not for expected user errors. Expected errors stay values
-(`Option`, `match`, error flags) that callers handle.
+All of these end the program at once with a nonzero end number. They are
+for *bugs* — mistakes in your code. Expected problems (missing file,
+empty search) stay as values you handle.
 
-**Common traps**
+**Watch out**
 
-- Using `try` where `None` is a perfectly normal answer (empty search, EOF) — use `match`.
-- Ignoring `err_occurred()` after file calls — you'll read an empty/garbage result as if it were data.
-- Catching panics mentally like exceptions — there is no try/catch; design so panics mean "bug".
+- Using `try` where "not found" is normal. Handle it with `match`.
+- Ignoring `err_occurred()` after a file call and trusting the result.
+- Expecting to catch panics like exceptions in other languages.
+  There is no catch — design so panics mean "bug", loudly.
 
-## Exercises
+**Exercises**
 
-1. Predict then run: `try` on `Option.Some(5)` inside `print(...)` directly.
-2. Rewrite the panic demo with `match` so `None` prints `-1` instead. Run both versions.
-3. Read a missing file, then a real one (Chapter 18's `temp_dir()` pattern): compare `err_occurred()` after each.
-4. Spot the bug: `x = Option.None` then `print(x?)`. What happens, and what's the fix if `None` is expected here?
-
+1. Guess, then run: `try` on `Option.Some(5)` printed directly.
+2. Rewrite the §17.1 panic program with `match` so `None` prints `-1`.
+   Run both versions.
+3. Read a missing file, then a real one (Chapter 16's pattern).
+   Compare `err_occurred()` after each.
+4. Spot the problem: `x = Option.None`, then `print(x?)`. What happens,
+   and what is the fix if `None` is expected here?

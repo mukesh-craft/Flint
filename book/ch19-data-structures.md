@@ -1,22 +1,23 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 19 — Data Structures: Stack, Queue, Sorting, Searching
 
-# Chapter 19 — Data structures: stack, queue, sorting, searching
+So far you have used lists. This chapter puts two classic shapes on
+them — a **stack** (last in, first out) and a **queue** (first in,
+first out) — and then sorting and searching, the two jobs every
+program eventually needs.
 
+**In this chapter you will learn**
 
-- A **stack** is last-in-first-out (LIFO): `push`/`pop` on one end — a `vec` *is* a stack.
-- A **queue** is first-in-first-out (FIFO): enqueue at the back, dequeue from the front.
-- Sorting orders data for fast searching; linear search scans, binary search halves (needs sorted data).
+- How to build a stack on a list, and one thing stacks are perfect for (reversing)
+- How a queue differs, and how to fake one with a moving head pointer
+- How to sort a list, and how to find a value in a sorted list
 
-| Term | Meaning |
-|---|---|
-| Stack | LIFO structure — last pushed, first popped |
-| Queue | FIFO structure — first in, first out |
-| Sorted | Ascending (`sort_i64`) so binary search applies |
-| Linear search | Check each element in order until found |
+## 19.1 A stack: last in, first out
 
-## A stack on a vec
+Picture a stack of plates in a kitchen. You put a plate on top; you
+take the top plate off. The last plate placed is the first taken.
+That is a **stack**: push on top, pop from the top.
+
+A list (`vec`, Chapter 8) already works this way:
 
 ```flint
 fn main() -> i64 {
@@ -38,11 +39,13 @@ fn main() -> i64 {
 10
 ```
 
-Push 10, 20, 30 → pop yields 30, 20 (last in, first out). Peeking is
-`vec_get` at the last index. Classic use: reversing (next section),
-undo stacks, and parenthesis matching.
+Push 10, 20, 30 → pop gives 30, then 20. The top item left is 10
+(read it with `vec_get` at the last index — "peek" without popping).
 
-## Reversing text with a stack
+## 19.2 Reversing text with a stack
+
+Read the word backwards by pushing every letter, then popping them all
+into a builder:
 
 ```flint
 fn main() -> i64 {
@@ -68,16 +71,19 @@ fn main() -> i64 {
 tnilf
 ```
 
-Push every byte, pop them all into the builder — order flips. (Bytes, not
-characters — Chapter 6's byte rule applies to `get` too.)
+Push `f l i n t`, pop into the builder: `t n i l f`. (Bytes again —
+Chapter 7's rule: `get` gives byte values, and the builder takes them
+back one by one.)
 
-## Queues, sorting, searching
+## 19.3 Queues, sorting, searching
 
-A queue over a vec with a head index: enqueue appends, dequeue advances
-the head — first in, first out. Sorting a vec in place is one builtin
-call, `sort_i64(v)`; searching a *sorted* vec can halve the range each
-step (binary search, `bsearch_i64` in the runtime — Chapter 2), while an
-unsorted vec needs a plain linear scan you write yourself:
+A **queue** is the waiting line at a ticket counter: first in, first
+out. On a list, keep a *head* index: dequeue reads `vec_get(head)` and
+moves the head up by one. Items never really leave the list — the head
+just passes them. (Chapter 8's list also has ready-made deque helpers in
+the runtime; the head-index version above is enough to learn the idea.)
+
+Sorting puts items in order. Flint sorts a `vec` in place:
 
 ```flint
 fn main() -> i64 {
@@ -114,17 +120,27 @@ fn main() -> i64 {
 3
 ```
 
-**Common traps**
+After sorting, `9` sits at index 3 — the plain scan above finds it.
+On sorted data you can also search by halving (check the middle, keep
+the half that can still hold the target) — faster on long lists, and
+the runtime's `bsearch_i64` does exactly that. Binary search only works
+on **sorted** data; on unsorted data it quietly gives wrong answers.
 
-- Stack vs queue confusion: pop order tells you which you built (30-before-10 = stack).
-- Binary-searching unsorted data — undefined answers, no error. Sort first.
-- Popping/peeking an empty stack — guard with `vec_len(st) > 0` (as above).
-- Queue-by-shifting (`vec_pop` from the front doesn't exist) — head index or `flint_deque_*` (Chapter 2).
+**Watch out**
 
-## Exercises
+- Mixing up stack and queue order — check with the numbers: pop order
+  30-before-10 means stack.
+- Popping or peeking an empty stack. Guard with `vec_len(st) > 0`.
+- Binary-searching unsorted data. Sort first.
+- Queue-by-shifting (removing the front item again and again) — use
+  the head-index trick instead.
 
-1. Predict then run §19.1 with pushes 1, 2, 3, 4 — write the pop order first.
-2. Reverse `"abc"` with the stack; then reverse a palindrome and confirm it matches itself.
-3. Implement FIFO with head index over `[10, 20, 30]`: dequeue twice, print both.
-4. Linear-search `[5, 2, 9, 1]` for `7` (absent): print the index variable. Why `-1`?
+**Exercises**
 
+1. Guess, then run: push 1, 2, 3, 4 on a stack. Write the pop order first.
+2. Reverse `"abc"` with a stack. Then reverse a palindrome (`"racecar"`)
+   and confirm it prints itself.
+3. Build a queue with a head index over `[10, 20, 30]`: dequeue twice
+   and print both values.
+4. Search `[5, 2, 9, 1]` (unsorted) for `7` with a plain scan.
+   What index prints, and why `-1`?

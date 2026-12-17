@@ -1,21 +1,17 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 16 — File Handling
 
-# Chapter 16 — File handling
+Programs usually need files: reading marks from a text file, saving
+results for later. Flint reads and writes whole files as text, and
+reports problems through a flag you must check — never by crashing.
 
+**In this chapter you will learn**
 
-- `write_file(path, text)` / `read_file(path)` move whole files as strings; failures set the error flag — check `err_occurred()`.
-- `temp_dir()` gives a portable scratch location (no hardcoded `/tmp` — Android lacks it).
-- `exists` / `is_file` / `is_dir` / `file_size` answer questions before you act.
+- How to write text to a file and read it back
+- How to check whether the file work succeeded (`err_occurred()`)
+- How to ask about files (`exists`, `is_file`, `file_size`)
+- Why `temp_dir()` is the right place for scratch files
 
-| Term | Meaning |
-|---|---|
-| Path | Where a file lives, e.g. `temp_dir() + "/note.txt"` |
-| Error flag | Set by file calls on failure; read with `err_occurred()` |
-| Round-trip | Write a file, read it back, compare |
-
-## Write, check, read back
+## 16.1 Write, check, read back
 
 ```flint
 fn main() -> i64 {
@@ -48,29 +44,35 @@ line2
 
 ```
 
-`read_file` returns a heap string — free it. A missing file sets the flag
-and returns `""` (Chapter 11): never use the result before checking.
+Step by step: build a path in the temp folder, write two lines, **check
+the flag**, then ask questions (`exists` → 1, `is_file` → 1, size → 12
+bytes: six per line), read the whole file back as one string, check
+again, print it, and free the string (`read_file` hands you an owned
+string — Chapter 14's freeing rule applies).
 
-## Working with real files
+## 16.2 Working with real files
 
-Programs take paths from arguments (Chapter 2): `path = get_arg(1)`,
-guard with `arg_count()`, check `exists(path)` before reading, and report
-failure with a nonzero exit — the pattern every serious CLI uses.
-Directories: create them with your shell (`mkdir -p`) in scripts; Flint's
-runtime answers `is_dir`/`is_file` questions but file *creation* here is
-whole-file write (build larger tools on the patterns in Chapter 19's
-DataFrame CSV round-trips).
+Real programs take the path from the command line (Chapter 2):
+`path = get_arg(1)`, guarded by `arg_count()`. Check `exists(path)`
+before reading, print a clear message and end nonzero when something is
+wrong. Directories are made with your shell (`mkdir -p`) in scripts;
+Flint's file helpers answer questions (`is_dir`, `file_size`) and move
+whole files in and out as text.
 
-**Common traps**
+**Watch out**
 
-- Hardcoded `/tmp/...` paths — breaks on Android/Termux. Use `temp_dir()`.
-- Using `read_file` result without the `err_occurred()` check.
-- Forgetting `str_free(content)` in loops (one leak per file read).
+- Hardcoding `/tmp/...` paths. Many systems (Android included) have no
+  `/tmp`. `temp_dir()` always works.
+- Using the read result before checking `err_occurred()`. A missing file
+  gives back an empty string — Chapter 17's flag pattern.
+- Forgetting `str_free(content)` — one leak per file read.
 
-## Exercises
+**Exercises**
 
-1. Predict then run §16.1. Why is `file_size` exactly 12?
-2. Read a missing temp path; print `err_occurred()` and `str_length` of the result.
-3. Append-style: read existing content (if any), concat a new line, write back. Guard the first run (missing file) correctly.
-4. Take a path from `get_arg(1)`; if `exists` is 0 print `no such file` and return 1.
-
+1. Guess, then run §16.1. Why is the size exactly 12?
+2. Read a path that does not exist. Print `err_occurred()` and the
+   length of what came back.
+3. Append-style program: read the file if it exists (else start empty),
+   add a line, write it back. Run it twice; predict the file afterwards.
+4. Take a path from `get_arg(1)`; if `exists(path)` is 0, print
+   `no such file` and end with 1 — before any reading.

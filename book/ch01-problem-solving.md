@@ -1,89 +1,91 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 1 — Your first program
 
+This book will teach you to write programs in a language called Flint.
+You do not need to know anything before this chapter. We will go step by
+step, slowly, and you will run every program yourself.
 
-- A program is a list of instructions the computer follows exactly.
-- Flint programs live in `.fl` files and start at `fn main`.
-- You build the compiler once, then run programs with `flint run` or `flintc`.
-- `print(...)` shows a value on the screen. The number `main` returns is the program's exit code (`0` = success).
+A **program** is a list of steps. The computer follows the steps exactly
+as written. It never guesses what you meant. If a step is wrong, the
+computer will show you an error. That is normal. Everyone gets errors
+when they learn. You will fix them, one by one.
 
-| Term | Meaning |
-|---|---|
-| Program | Instructions written for a computer to follow |
-| Source file | The text file containing your program (Flint: `.fl`) |
-| Compile | Translate your program into machine instructions (the compiler does this) |
-| Terminal | The app where you type commands to the operating system |
-| Exit code | The number your program ends with; `0` means success |
+**In this chapter you will learn**
 
-## Problem solving: think first, code second
+- What a program is
+- How to install Flint on your computer
+- How to write your first program and run it
+- What to do when something goes wrong
 
-Every program in this book follows the same rhythm, the one professional
-problem-solvers use:
+## 1.1 Think first, code second
 
-1. **Understand the problem in plain English.** Restate it with input →
-   process → output. Example: "Given a name and an age, print a greeting
-   and the age next year." Input: name, age. Process: add 1. Output:
-   two lines.
-2. **Work a tiny example by hand** (dry-run): name `Bo`, age `30` →
-   output is already obvious before any code exists.
-3. **Only then write code**, translating your English step by step.
-4. **Test with the hand-worked example.** If output differs, your English
-   plan or your code is muddled — fix the plan first.
+Before writing any program, say in plain words what it must do. Take
+this problem:
 
-That order — English, dry-run, code, test — is the spine of this book.
-If you cannot explain your algorithm in plain English, you are not ready
-to code it yet.
+> Given a name and an age, print a greeting, and print the age after
+> one year.
 
-## Installing Flint (once)
+Say the steps in English first:
 
-Flint is built from source (it is a young, experimental compiler — version
-0.0.23). You need LLVM 18 or newer, Clang, Python 3, `make`, and `bash`.
+1. Ask for a name. Store it.
+2. Ask for an age. Store it.
+3. Print "hello" and the name.
+4. Add 1 to the age and print it.
+
+Now test those steps with one example in your head: name `Bo`, age `30`.
+The output must be `hello Bo` and `31`. If your plan gives that, your plan
+is good. *Then* you write the code. This book always works in this order:
+**English first, then code, then run and check.**
+
+## 1.2 Installing Flint (once)
+
+Flint is built from its source code. You need LLVM 18 or newer, Clang,
+Python 3, `make`, and `bash`. Open your terminal (the app where you type
+commands) and run:
 
 ```bash
 git clone https://github.com/mukesh-craft/Flint.git
 cd Flint
 ```
 
-<details><summary>Dependencies per platform (click to expand)</summary>
+<details><summary>What to install on each kind of computer</summary>
 
-Termux (Android):
+Android phone (Termux):
 ```bash
 pkg update && pkg install clang llvm python make bash
 ```
 
-Debian / Ubuntu:
+Windows with WSL or Git Bash, and Linux (Debian/Ubuntu):
 ```bash
 sudo apt-get update && sudo apt-get install -y clang llvm python3 make
 ```
 
-macOS (Apple silicon):
+Mac (Apple silicon):
 ```bash
 brew install llvm python make
 export PATH="$(brew --prefix llvm)/bin:$PATH"
 ```
 
-Windows: use WSL or Git Bash with the Linux dependencies above; native
-Windows support is Tier 3 (see `REQUIREMENTS.md` in the repo).
-
 </details>
+
+Now build the compiler. Building means turning Flint's own source code
+into a ready-to-use program:
 
 ```bash
 bash build.sh
 ```
 
-This builds `./flintc` (the compiler) and `./flint` (a friendlier driver)
-next to the other files. It takes a few minutes the first time.
+This takes a few minutes the first time. When it finishes, you will see
+two new programs in the folder: `flintc` (the compiler) and `flint` (a
+friendlier way to run programs).
 
-> **Terminal basics (30 seconds).** `pwd` shows where you are. `cd folder`
-> moves into a folder. `ls` lists files. Everything in this book happens
-> from the folder you cloned into (`cd Flint`).
+> **Three terminal words you will use all the time.**
+> `pwd` shows where you are. `cd folder` moves into a folder. `ls` lists
+> the files here. You are working inside the `Flint` folder for this
+> chapter.
 
-## Hello, Flint
+## 1.3 Your first program
 
-Create a file called `hello.fl` with exactly this text:
+Make a new file called `hello.fl` and type this in it, exactly:
 
 ```flint
 fn main() -> i64 {
@@ -109,42 +111,43 @@ hello, flint!
 15
 ```
 
-Read it line by line — this pattern (declarations, actions, final value)
-is the shape of almost every program in this book:
+Now read the program line by line:
 
-- `fn main() -> i64 { ... }` — the entry point. `main` is where execution
-  starts; `-> i64` means "main returns an integer". The last expression
-  (`0`) is that return value: the exit code.
-- `print(...)` — show a value on the screen.
-- `x = 41` — make a variable named `x` holding `41`. Note: by default a
-  variable **cannot be changed again**. `mut y = 10` opts into changeable
-  (`mut` = mutable), and `y += 5` adds to it.
-- Comments start with `#` or `//` and are ignored by the computer.
+- `fn main() -> i64 {` … `}` — every program starts here. `main` is the
+  first step the computer runs.
+- `print("hello, flint!")` — show this text on the screen. The quotes
+  mean "these are words to show, not a name". They are not printed.
+- `x = 41` — put the number 41 into a box named `x`. Programmers call
+  this a *variable*: a named box that holds a value.
+- `print(x + 1)` — show 41 + 1, which is 42.
+- `mut y = 10` — a box named `y`. The word `mut` means this box is
+  allowed to change. A box without `mut` cannot change after it is made.
+- `y += 5` — add 5 to `y`. Now `y` is 15.
+- `0` at the end — the number `main` ends with. `0` means "finished
+  well". Any other ending number means something went wrong.
 
-**Predict before you run (a habit this book will train):** look at the
-program again. What is `x + 1`? If `y` starts at 10 and grows by 5, what
-prints last? Write your predictions, *then* run. Every chapter asks this.
+Lines starting with `#` or `//` are comments. The computer ignores
+them. They are for humans (you) to read.
 
-## Ways to run a program
+**Stop and predict.** Cover the output above. Look at the program and
+write down what you think it prints. Only then run it. This habit —
+guess first, then check — is how you will learn fastest in this book.
 
-Flint gives you three run modes (same program, different trade-offs):
+## 1.4 Three ways to run a program
 
 ```bash
-./flint run hello.fl        # driver: build if needed (cached), then run
-./flintc hello.fl           # JIT: compile in memory and run, nothing kept
-./flintc hello.fl -o hello  # AOT: build a native binary, run it, keep it
-./hello                     # run the kept binary directly
+./flint run hello.fl        # build if needed (saved for next time), then run
+./flintc hello.fl           # build in memory and run now; nothing is saved
+./flintc hello.fl -o hello  # build a real program file named hello, run it, keep it
+./hello                     # run that saved file directly
 ```
 
-`flint run` is the beginner path: unchanged modules are cached, so repeat
-runs are fast. `flintc` bare (JIT) recompiles every time — best for quick
-experiments on Linux/Termux. On macOS the JIT path is limited; use
-`flint run` or `-o` there. `./flintc --help` lists every flag.
+For learning, `./flint run hello.fl` is the easiest. It remembers what it
+already built, so the second run is fast. Try it again and notice.
 
-## When things go wrong (your first error)
+## 1.5 Your first error
 
-Everyone writes a wrong program first. Here is this book's first deliberate
-mistake — a type that does not exist in Flint:
+Here is a small deliberate mistake. Type it into a file called `bad.fl`:
 
 ```flint-error
 fn main() -> i32 {
@@ -157,25 +160,27 @@ fn main() -> i32 {
 error[E0129]: unknown type 'i32'
 ```
 
-Run it and you get a diagnostic like the one above: a stable code
-(`E0129`), a message, and the position. Flint types are `i64`, `f64`,
-`str`, `bool`, `ptr`, `bytes` (Chapter 3) — there is no `i32`. Reading
-diagnostics calmly, one at a time, is a core programming skill; Chapter 21
-covers the full catalog.
+Run `./flint run bad.fl` and you will see a message like this. Do not
+panic. The message tells you three things: there is an error, its code
+(`E0129`), and where (`unknown type 'i32'`). Flint has no type called
+`i32`. Its number types are `i64` (whole numbers) and `f64` (decimal
+numbers). Chapter 3 explains them.
 
-**Common traps**
+Learning to program is mostly this loop: write, run, read the error,
+fix one thing, run again.
 
-- Running from the wrong folder: `./flint` only exists inside the Flint
-  directory. `cd` there first (or use the absolute path).
-- Expecting the computer to guess: `print("hello")` prints with quotes
-  *removed* — the quotes mark text, they aren't printed. Check Chapter 7.
+**Watch out**
+
+- Running commands in the wrong folder. `./flint` only exists inside the
+  `Flint` folder. Go there first with `cd Flint`.
+- Expecting the computer to guess. It does exactly what you wrote —
+  nothing more, nothing less.
 
 ## Exercises
 
-1. Change the greeting to your own name. Predict, then run.
-2. Change `x` to 99. What prints? Why?
-3. Remove `mut` from `y`'s declaration. What error do you get? (Hint:
-   keep the error — Chapter 3 explains it.)
-4. Make `main` return `3`. What exit code does the terminal report?
-   (Try: `./flint run hello.fl; echo $?` on Linux/macOS.)
-
+1. Change the greeting to your own name. Guess the output, then run.
+2. Change `x` to 99. What prints now? Why?
+3. Remove the word `mut` before `y`. Run it. What error do you get?
+   (Chapter 3 explains why.)
+4. Change the last `0` to `3`. Run `./flint run hello.fl`, then type
+   `echo $?` — this shows the exit code. What number do you see?

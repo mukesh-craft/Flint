@@ -5,7 +5,7 @@
 # Appendix A — Syntax reference
 
 The program below is the reference syntax example from the top-level
-the top-level README, executed verbatim there. Read it as a catalogue: every form
+executed verbatim against this compiler version. Read it as a catalogue: every form
 it uses is taught in the chapter noted in the forms index after it.
 Run it — its output is the exercises of Chapters 3–11 in one file.
 

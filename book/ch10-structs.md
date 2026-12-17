@@ -1,22 +1,16 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 10 — Structs
 
+A **struct** groups several values under one name, each with its own
+field name. Think of a point on a map: it has an `x` and a `y`. A struct
+lets you keep them together as one thing.
 
-- `struct` groups named fields of possibly different types.
-- Literals name every field: `Pt { x: 3, y: 4 }`. Access with dots: `p.x`.
-- Structs are values: assigning copies the fields into a new value.
-- A struct groups several typed fields under one name.
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| Field | A named slot inside a struct |
-| Literal | A constructed value: `Pt { x: 3, y: 4 }` |
-| Dot access | `p.x` reads a field |
+- How to declare a struct and make values of it
+- How to read and write its fields with dots
+- How to pass structs into functions
 
-## Declaring and using structs
+## 10.1 Making points
 
 ```flint
 struct Pt {
@@ -42,13 +36,16 @@ fn main() -> i64 {
 3
 ```
 
-The declaration lists field names and types once. Each literal must name
-every field. `q` is a *new* point built from `p`'s fields — structs are
-values you construct, not references to a shared object.
+- The `struct` declaration lists the field names and kinds once.
+- `Pt { x: 3, y: 4 }` makes a value. Every field must be named.
+- `p.x` reads one field. `q` is a new point built from `p`'s fields,
+  swapped: `q.x` is `p`'s old `y`.
 
-## Structs inside functions
+## 10.2 Structs inside functions
 
-Functions take and return structs like any other type:
+Functions take and return structs like any other value. First say it in
+English — "`area` takes a rectangle and gives back width times height" —
+then the code is obvious:
 
 ```flint
 struct Rect {
@@ -73,20 +70,18 @@ fn main() -> i64 {
 25
 ```
 
-Explain-before-code: "`area` takes a rectangle and hands back width times
-height." Then the code is obvious. Field types may differ per field —
-`name: str` beside `score: i64` is normal (Chapter 18's records use this).
+Fields may have different kinds: a book struct can hold `title: str`
+beside `pages: i64`.
 
-**Common traps**
+**Watch out**
 
-- Field-name typos in literals — the compiler catches missing/extra fields; read its message.
-- Expecting packed anonymous values — declare a named struct with named fields instead.
-- Mutating a struct field requires the variable to be `mut` (try `mut p = Pt {…}` then `p.x = 9` in Practice).
+- Forgetting a field in a literal — the compiler stops you and names it.
+- Dot names must match the declaration exactly (`p.X` is not `p.x`).
+- Changing a field needs the box to be `mut` (try it in the exercises).
 
-## Exercises
+**Exercises**
 
-1. Predict then run: a `Book` struct (`title: str`, `pages: i64`); print pages × 2.
-2. Write `fn describe(p: Pt) -> i64` returning `p.x - p.y`; call it for `(10, 4)`.
-3. Spot the bug: `Pt { x: 1 }` (missing field). What does the compiler say?
-4. Make `p` mutable and set `p.x = 99`; print it. Now remove `mut` — what error?
-
+1. Make a `Book` struct (`title: str`, `pages: i64`). Print `pages` doubled.
+2. Write `fn describe(p: Pt) -> i64` returning `p.x - p.y`. Call it with `(10, 4)`.
+3. Spot the bug: `Pt { x: 1 }` with no `y`. Read the compiler's message.
+4. Make `p` a `mut` box and set `p.x = 99`; print it. Now remove `mut` — what error do you get?

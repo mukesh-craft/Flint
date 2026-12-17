@@ -1,21 +1,15 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 6 — Loops
 
+Loops let the computer do the same work many times, so you do not have
+to write the same lines again and again.
 
-- `while cond { … }` repeats while the condition holds; `for i in range(n)` counts.
-- `break` exits a loop; `continue` skips to the next iteration.
-- Loop counters that change must be `mut`. Forgetting the increment is an infinite loop — the computer will happily obey forever.
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| Iteration | One pass through a loop body |
-| Range | `range(n)` = `0..n-1`; `range(a, b)` = `a..b-1` |
-| Infinite loop | A loop whose condition never becomes false |
+- Repeating steps with `while` and with `for`
+- Counting with `range`
+- Stopping early with `break`, and skipping a turn with `continue`
 
-## Counting with for
+## 6.1 Counting with for
 
 ```flint
 fn main() -> i64 {
@@ -41,11 +35,17 @@ fn main() -> i64 {
 4
 ```
 
-Dry-run it before running (the CSE habit): `total` adds only odd `i`:
-0(skip) 1→1, 2(skip), 3→4, 4(skip), 5→9, 6(skip), 7→16, 8(skip), 9→25.
-`range(10)` is `0..9`; `range(2, 5)` is `2, 3, 4` — end excluded.
+Work it out on paper before you run it (this habit matters more than
+speed): `total` adds only the odd numbers — 1, then +3 = 4, +5 = 9,
++7 = 16, +9 = 25. `range(10)` gives 0, 1, …, 9 (ten numbers, starting
+at 0). `range(2, 5)` gives 2, 3, 4 — the last number is *not* included.
+If you need 1 to 100 inclusive, write `range(1, 101)`.
 
-## Repeating with while
+The loop box `i` is made fresh each turn. You cannot use it after the
+loop ends (Chapter 13). The box `total` is made with `mut` because it
+must change each turn.
+
+## 6.2 Repeating with while
 
 ```flint
 fn main() -> i64 {
@@ -74,11 +74,11 @@ fn main() -> i64 {
 go
 ```
 
-Every `while` needs visible progress toward `false` — here `k += 1` and
-`countdown -= 1`. Remove one and the program runs forever (you'd stop it
-with Ctrl+C; the *task* at the end of this chapter won't ask you to).
+`while` keeps going as long as its question stays true. Every `while`
+must move toward false, or the program loops forever. Here `k += 1`
+does that job. If you ever forget, press Ctrl+C to stop the program.
 
-## break, and for-in over a collection
+## 6.3 break, and visiting every item in a list
 
 ```flint
 fn main() -> i64 {
@@ -107,21 +107,24 @@ fn main() -> i64 {
 30
 ```
 
-`for x in a` visits each element — and **consumes** the array: iterating
-the same array twice is a compile error (Chapter 12 explains moves).
-Gather everything you need in one pass.
+`break` leaves the loop at once. `for x in a` visits each item in turn.
+One warning that will matter in Chapter 8: this loop *uses up* `a`.
+You cannot loop over the same list twice. Collect everything you need
+in one pass.
 
-**Common traps**
+**Watch out**
 
-- Off-by-one: `range(10)` stops at 9. If you need 1..100 inclusive, it's `range(1, 101)`.
-- Forgetting `mut` on the accumulator (`total += i` fails to compile without it).
-- Infinite loops: no progress in the body = forever. Ctrl+C is your friend while learning.
-- Iterating a collection twice with `for x in a` — plan one pass.
+- `range(10)` stops at 9. Count the numbers, not the size.
+- Forgetting `mut` on a changing box — the compiler will stop you; let it.
+- A `while` loop with no step toward false. It runs forever. Ctrl+C is your friend while learning.
+- Looping over a list twice with `for x in a`. One pass only.
 
-## Exercises
+**Exercises**
 
-1. Predict then run: sum of `range(1, 11)` with a `while` loop. (Answer should be 55 — check *before* running.)
+1. Guess, then run: sum of `range(1, 11)` with a `while` loop.
+   (The answer should be 55 — check before running.)
 2. Print only the even numbers from 1 to 20, one per line, using `continue`.
-3. Spot the bug: `mut n = 0` then `while n < 5 { print(n) }` — what's missing? Fix it.
+3. Spot the bug: `mut n = 0` then `while n < 5 { print(n) }`.
+   What is missing? Fix it.
 4. Write the countdown from §6.2 with a `for` loop instead of `while`.
-
+   Hint: print `3 - i` inside `for i in range(3)`.

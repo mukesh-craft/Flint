@@ -1,21 +1,16 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 9 — Maps and Dictionaries
 
+A **map** (also called a dictionary) stores values under names called
+*keys*, instead of under numbers. You look a value up by its key:
+`scores.get("alice")` gives you Alice's score.
 
-- Maps: `map{"k": v}` — string keys, `get`/`set`/`has`/`len` methods.
-- `get` on a missing key returns `0` in 0.0.23 — guard with `has` first.
-- `bytes` is a checked byte buffer (`bytes_alloc`…`bytes_free`); assignments keep only the low 8 bits.
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| Key | The lookup label in a map |
-| Dictionary | Another word for a key→value map |
-| Byte buffer | Fixed mutable storage of raw bytes |
+- How to make a map, add items, and look items up by key
+- Why you must check `has` before trusting `get`
+- How `bytes` store raw numbers, one byte at a time
 
-## Maps: counting with a dictionary
+## 9.1 Counting with a map
 
 ```flint
 fn main() -> i64 {
@@ -38,13 +33,19 @@ fn main() -> i64 {
 0
 ```
 
-The classic dictionary use — counting: read the key, add one, store back.
-`has` distinguishes "absent" from "stored 0", because `get` returns `0`
-for missing keys in this version. (A runtime-level `map_new`/`map_get`/
-`map_set`/`map_has`/`map_len`/`map_free` API also exists, used in
-Chapter 2's collections tour.)
+Read it slowly:
 
-## Bytes: raw storage, still checked
+- `map{"alice": 10, "bob": 20}` makes a map with two items.
+- `get("alice")` fetches the value stored under `"alice"`: `10`.
+- `set("carol", 30)` adds a new item, or replaces an old one.
+- `len()` counts items. `has("bob")` answers yes (1), `has("zoe")` no (0).
+- `get("zoe")` on a missing key gives `0`. That is a trap: `0` might be a
+  real stored value. Always check `has` first in real programs.
+
+The classic map job is *counting*: read a key, add one, store it back.
+You will do exactly that in the exercises.
+
+## 9.2 Bytes: raw numbers, still checked
 
 ```flint
 fn main() -> i64 {
@@ -65,21 +66,23 @@ fn main() -> i64 {
 65
 ```
 
-`bytes` is distinct from `[i64]` (the type checker rejects mixing them):
-reads zero-extend to 0–255, writes keep the low 8 bits (`300` → `44`),
-and every access is bounds-checked unless `--unsafe` (Chapter 18).
-`for x in b` is not supported — index with a loop counter.
+`bytes` is a row of single bytes (numbers from 0 to 255). Writing `300`
+keeps only the low part: `44`. Reading gives back 0–255. Every access is
+checked — reading index 4 of this 4-byte buffer stops the program
+loudly, just like arrays. When done, `bytes_free(b)` returns the memory.
 
-**Common traps**
+**Watch out**
 
-- Trusting `get` for absence — `has` first, always.
-- `bytes`/`[i64]` mixing — pick one representation per buffer.
-- Forgetting `bytes_free` in loops (leaks), or using after free (Aegis/panic territory, Chapter 18).
+- Trusting `get` for "is it there?" — use `has`.
+- Mixing `bytes` and `[i64]` arrays — they are different kinds of boxes.
+  The compiler will complain if you mix them.
+- Forgetting `bytes_free` in a long-running program.
 
-## Exercises
+**Exercises**
 
-1. Count word frequencies in `["a", "b", "a", "c", "a"]` with a map; print counts for "a" and "z" (guarded by `has`).
-2. Predict then run: store `511` in a bytes slot; print it back.
-3. Spot the bug: `print(m.get("missing"))` used as a real score. Fix with `has`.
-4. Set `b[3] = 7` on the §9.2 buffer before freeing; print `len(b)` and `b[3]`.
-
+1. Count the words `a`, `b`, `a`, `c`, `a` with a map. Print the count
+   for `"a"` and for `"z"` (guard the second with `has`).
+2. Guess, then run: put `511` into a bytes slot. What comes back?
+3. Spot the bug: using `get("missing")` as if it were a real score.
+   Fix it with `has`.
+4. In §9.2, set `b[3] = 7` before freeing. Print `len(b)` and `b[3]`.

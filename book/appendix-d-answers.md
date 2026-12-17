@@ -140,9 +140,8 @@ don't assert. 3. `body.substring(0, 40)` guarded by status 200.
 ## Chapter 23 (generics/traits)
 dictionary; (2) as an ordinary free function of the same name;
 (3) when inference cannot determine T.
-Practice: 1. `7`; strings: works if `>` is defined for `str` in this build
-— run it; if the compiler rejects it, that is the answer (T must support
-the operation). 2. Both print the first argument in their types.
+Practice: 1. `7`; words work too — `max("apple", "pear")` prints `pear`
+(`>` is defined for `str` in this build). 2. Both print the first argument in their types.
 3. Pipeline: one `area` entry only — the second impl is unreachable there;
 C++ compiler dispatches by receiver type. 4. `2.5`.
 

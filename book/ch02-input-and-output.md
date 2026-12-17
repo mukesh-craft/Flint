@@ -1,21 +1,19 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 2 — Input and output
 
-# Chapter 2 — Input and Output
+A program becomes much more fun when it can talk back and forth with
+you. It asks a question. You type an answer. The program uses your
+answer. That is **input** (the program reads from you) and **output**
+(the program shows things to you). This chapter teaches both, right at
+the start, because even tiny programs feel alive once they can ask
+questions.
 
+**In this chapter you will learn**
 
-- `input`/`input_i64`/`input_f64` read exactly one bounded line (1 MiB cap); `input_status()` reports what happened.
-- Program arguments: `arg_count()`, `get_arg(n)`, `get_argv()`.
-- The `cli_*` runtime parses flags/options with loud errors on unknown options.
+- How to ask the user a question and read the answer
+- How to read whole numbers safely, and what to do when the typing is bad
+- How to get words the user typed after the program name (arguments)
 
-| Term | Meaning |
-|---|---|
-| Prompt | The text printed before reading (`"Name: "`) |
-| Status code | `input_status()` result: 0 ok, 1 EOF, 2 too-long, 5 not-a-number, … |
-| argv | The argument vector your program was launched with |
-
-## Bounded line input
+## 2.1 Asking a question
 
 ```flint
 // stdin: Bo|30
@@ -42,18 +40,42 @@ Name: hello Bo
 Age: 31
 ```
 
-Each call consumes exactly one line, strips CRLF, drains over-long lines
-instead of desynchronising the next read, and reports EOF / too-long /
-invalid / out-of-range via `input_status()` (0 ok · 1 EOF before any byte ·
-2 over 1 MiB · 3 read error · 4 out of memory · 5 not a number · 6 out of
-range · 7 embedded NULs skipped). Numeric helpers require the *whole* line
-to parse — `"12abc"` is an error, never a partial `12`. The caller owns
-the string from `input()` (`str_free` it).
+Read it step by step:
 
-## Arguments
+- `input("Name: ")` shows `Name: ` and waits. You type, then press Enter.
+  The line you typed comes back as a value. The computer stores it in boxes.
+- `input_status()` tells you if the reading worked. `0` means ok.
+  If it is not `0`, we print a sorry message and stop with a nonzero end
+  number (`return 1` / `return 2`).
+- `print("hello {name}")` — the `{name}` inside the text is replaced by
+  the value in the box `name`. This is called *interpolation*: words and
+  values mixed into one line of output.
+- `str_free(name)` — the string that `input` gave you is kept in a box
+  the computer manages. When you are done with it, free it so the memory
+  is not wasted. (You will see this pattern often.)
 
-Forward arguments after `--`: `./flint run app.fl -- one two`, or
-`./flintc app.fl -- one two` in JIT mode. Guard before indexing:
+`input_i64` is the same idea for whole numbers. It reads one line and
+turns it into a number for you. If the line is not a whole number —
+say the user typed `12abc` — the status is not `0` and no number is
+made. You decide the sorry message, as above.
+
+The status codes worth remembering: `0` ok · `1` nothing was typed
+(the line ended) · `2` line too long (over a million letters) ·
+`5` not a number · `6` number too big. One safe rule covers all of
+them: **always check the status right after reading.**
+
+## 2.2 Words given on the command line
+
+When you run a program you can give it extra words after `--`:
+
+```bash
+./flint run app.fl -- one two
+```
+
+Inside the program, `arg_count()` tells how many words there are in
+total (the program's own name counts as the first one), and
+`get_arg(1)`, `get_arg(2)` fetch them. Always check the count before
+fetching, like this:
 
 ```flint
 // argv: World
@@ -72,10 +94,14 @@ fn main() -> i64 {
 hi World
 ```
 
-(`get_arg(0)` is the program path; `get_argv()` hands the raw vector to
-the `cli_*` parser below.)
+Run it with no word after `--` and it prints the usage line and ends
+with `1`. That is polite behaviour every command-line tool should have.
 
-## The cli parser
+## 2.3 A small ready-made argument parser
+
+Checking flags by hand gets old fast. The runtime offers small helper
+functions (`cli_*`) that understand `--name=value`, `--name value`,
+short flags like `-v`, and a final `--`:
 
 ```flint
 fn main() -> i64 {
@@ -89,21 +115,22 @@ fn main() -> i64 {
 }
 ```
 
-Supports `--name=v` and `--name v`, bundled short flags, and `--`.
-An **unknown option is an error**, not a silent default — typos must not
-become defaults. (Run it with `--output result.txt -v` after `--`.)
+Run it with `--output result.txt -v` after `--`. An unknown option is
+an **error**, not silently ignored — a mistyped flag must never turn
+into a wrong default.
 
-**Common traps**
+**Watch out**
 
-- Reading numbers with `input()` + manual parsing when `input_i64` exists — use the bounded helpers and check status.
-- Indexing `get_arg(1)` without the `arg_count()` guard — decide your usage error first.
-- Forgetting `str_free(name)` in loops — one leak per prompt.
-- Treating prompts as output to compare in tests: prompts go to stdout, so expected transcripts include them (`Name: hello Bo`).
+- Reading a number with plain `input` and turning it into a number
+  yourself. Use `input_i64` and check the status.
+- Fetching `get_arg(1)` without checking `arg_count()` first.
+- Forgetting `str_free(name)` — one small leak per question, forever.
+- Forgetting that the prompt (`Name: `) is part of the output. When you
+  test programs, the expected output includes it, as you saw above.
 
-## Exercises
+**Exercises**
 
-1. Predict then run §17.1 with stdin `Cy|7`. Then feed `Cy` only (EOF) — what prints, what exit code?
-2. Feed `[]` (empty line) as the age. Status? Message?
-3. Extend §17.2: print `arg_count()` first. Run with zero, one, and three arguments after `--`.
-4. With §17.3, run with `--bogus`. What error surfaces? (Unknown options are errors by design.)
-
+1. Guess, then run §2.1 with the two input lines `Cy` and `7`. What prints?
+2. Feed only `Cy` (no second line). What message and end number do you get?
+3. Feed an empty second line. Which status code, and which message?
+4. §2.2: run with zero, one, and three words after `--`. Write down each output before running the next.

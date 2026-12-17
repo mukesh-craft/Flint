@@ -1,22 +1,28 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 28 — Capstone Project
 
+You have every piece. This chapter puts them together into one small,
+complete tool — a word counter — written the way Chapter 1 taught:
+English first, hand-checked example, code, tests.
 
-## Capstone: a word-count tool
+**In this chapter you will learn**
 
-**Problem (English first).** Given a file path and a word, print (a) how
-many times the word occurs in the file, case-insensitively, and (b) the
-file's size in bytes. If arguments are missing, print a usage line and
-exit 1. If the file cannot be read, print an error and exit 2.
-Inputs: two arguments. Process: read file → lower-case both texts →
-count occurrences → print. Output: two numbers.
+- How to plan a small program end to end (input → process → output)
+- How the pieces (arguments, files, strings, error checks) fit together
+- What Flint deliberately does not do — stated plainly, so you can
+  plan around it
 
-Create `book/sample.txt` yourself with three lines of prose containing
-your chosen word a known number of times — you need a hand-checked
-expected count before running anything (Chapter 1's method).
+## 28.1 The problem, in English
+
+**Problem.** Given a file path and a word, print (a) how many times the
+word occurs in the file, ignoring letter case, and (b) the file's size
+in bytes. If arguments are missing, print a usage line and end with 1.
+If the file cannot be read, print an error and end with 2.
+
+**Hand example.** The sample text has three lines and the word `flint`
+twice (once capitalised). Expected output: `2`, then the byte count.
+Work that count by hand before running anything.
+
+## 28.2 The program
 
 ```flint
 // argv: book/sample.txt flint
@@ -43,7 +49,7 @@ fn main() -> i64 {
 }
 ```
 
-Run from the repository root so the sample path resolves:
+Run it from the repository root (so the sample path resolves):
 
 ```bash
 ./flintc <capstone-file>.fl -o /tmp/wordcount --no-run
@@ -51,48 +57,52 @@ Run from the repository root so the sample path resolves:
 ./flint run <capstone-file>.fl -- book/sample.txt flint
 ```
 
-Extend it (each is a small, well-defined step): count lines
-(`content.count("\n")` — mind the final newline), count a *second* word
-from `get_arg(3)`, or make matching whole-word only (scan bytes with
-`get(i)` and check neighbours — Chapter 19's patience applies).
+Every line uses something you already learned: argument guard (Ch. 2),
+file read + flag check (Ch. 16), lower-casing and counting (Ch. 7),
+freeing owned strings (Ch. 18). Small improvements, each a safe next
+step: count lines too (`content.count("\n")` — mind the final newline),
+count a second word from `get_arg(3)`, or make matching whole-word only
+(scan bytes with `get(i)` and check the neighbours).
 
-## What Flint deliberately does not do
+## 28.3 What Flint deliberately does not do
 
-A book that only praises its language teaches nothing. The following are
-current, stated limits of Flint 0.0.23 — each is also recorded in
-the design-philosophy document and the compatibility matrix:
+A book that only praises its language teaches nothing. These are the
+current, stated limits of Flint 0.0.23:
 
-- **No tracing garbage collector, no exceptions, no async runtime, no
-  macros or compile-time reflection.** Errors are values (`Option`,
-  error flags); concurrency is threads + channels.
-- **No proven memory safety.** The checkers cover the model the compiler
-  implements; escaped closure environments are allocated but not freed
-  yet; C FFI and `--unsafe` sit outside the checked model.
-- **Self-host pipeline is not at parity with the C++ compiler.** One
-  function-table entry per method name (two trait impls of one name cannot
-  coexist there); lambda-as-value parsing is partial in the pipeline.
-- **Cross-target output is emit-only** (`.ll`/`.o`); linking/running a
-  cross-target executable through `flintc` is not supported.
-- **Generic `[T]` containers are deferred** by decision (typed literals
-  such as `[f64]` exist; the general container design is not yet chosen).
-- **Editor support has edges:** LSP definition/references are single-file;
-  there are no semantic tokens, type inlay hints, call hierarchies, or a
-  debug adapter. Windows/macOS are Tier 2/3 (see `REQUIREMENTS.md`).
-- **Experimental versioning:** 0.0.x — language and CLI may still change
-  between releases. Single-maintainer project; check `STATE.md` for the
-  live queue before relying on a roadmap item.
+- **No garbage collector, no exceptions, no async runtime, no macros.**
+  Errors are values you check; concurrency is threads and channels.
+- **No proof of memory safety.** The checks cover the model the compiler
+  implements. Escaped closures are allocated but not yet freed. Foreign
+  (C) code and `--unsafe` sit outside the checks.
+- **The self-written compiler half is not at full parity.** The pipeline
+  holds one function per method name (two implementations of one trait
+  method cannot coexist there); lambda-as-value parsing is partial there.
+- **Cross-target output is emit-only** (`.ll`/`.o` files). Linking and
+  running a program for another kind of computer through `flintc` is
+  not supported.
+- **General container types are deferred** by decision (typed lists like
+  `[f64]` exist; the general design is not yet chosen).
+- **Editor help has edges.** Go-to-definition and references work within
+  the current file; there are no semantic tokens, type hints, call
+  hierarchies, or a graphical debugger yet. Windows support is the
+  weakest tier.
+- **Version 0.0.x means change.** The language and commands may still
+  evolve between releases. One maintainer. Check the live status
+  document in the repository before betting a roadmap on a missing feature.
 
-## Where to go next
+## 28.4 Where to go next
 
 Re-read the chapters in order, writing each new program as you go, and
 keep this book beside the compiler — every chapter's examples are the
-reference. When a claim in this book and the compiler disagree,
-the compiler is right — report it as a book bug.
+reference. When a claim in this book and the compiler disagree, the
+compiler is right — report it as a book bug.
 
-## Exercises
+**Exercises**
 
 1. Build the capstone. Verify your hand count of the sample, then run.
-2. Feed it a missing file and a missing argument. Confirm exit codes 2 and 1.
-3. Pick one limit from §28.2 and find where this book first touched it. Write one paragraph: what you would design differently, and what it would cost.
-4. Re-run the full self-test: every chapter's closing questions, from memory, in order. Log the gaps — those are your priority reviews.
-
+2. Feed it a missing file and a missing argument. Confirm end codes 2 and 1.
+3. Pick one limit from §28.3 and find where this book first touched it.
+   Write one paragraph: what you would design differently, and what it
+   would cost.
+4. Full self-test: answer every chapter's closing questions from memory,
+   in order. Log the gaps — those are your priority reviews.

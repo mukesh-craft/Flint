@@ -1,24 +1,22 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 3 — Values, variables, and types
 
+Think of a variable as a **labelled box** on a shelf. You put a value in
+the box and write its name on the label. Later, the name finds the value.
+This chapter is about those boxes: what can go inside them, and the rule
+about changing what is inside.
 
-- Every value has a **type**. Flint's core types: `i64`, `f64`, `str`, `bool`, `ptr`, `bytes`.
-- Variables are **immutable by default**; `mut` makes one changeable.
-- You rarely write types: `x = 41` infers `i64` from the value.
-- Flint reports errors loudly: wrong type, reassignment of an immutable, or a missing value is a compile error, not a silent surprise.
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| Value | A piece of data: `41`, `"hi"`, `true` |
-| Variable | A name bound to a value (`x = 41`) |
-| Type | The kind of a value; controls what operations make sense |
-| Immutable | Cannot be reassigned after declaration |
-| Inference | The compiler figuring out the type from the value |
+- The kinds of values Flint holds: whole numbers, decimal numbers, words, yes/no answers
+- How to name boxes (variables) and when a box may change
+- How `print` shows each kind of value
 
-## Literals: writing values directly
+**Key words in this chapter:** value (a piece of data), type (what kind
+of value it is), variable (a named box), immutable (cannot change).
+
+## 3.1 Writing values directly
+
+A value written right in your code is called a **literal**:
 
 ```flint
 fn main() -> i64 {
@@ -43,17 +41,20 @@ text in quotes
 0
 ```
 
-Notes a beginner must internalize:
+Four kinds of literals appear here:
 
-- `i64` is a 64-bit signed integer: exact for whole numbers (note the big
-  literal above prints exactly — integers in Flint never "round").
-- `f64` is a 64-bit decimal float: `3.5`. Writing `3.0` makes a float even
-  when the value is whole.
-- `true`/`false` are bool literals. Printed, they show as `1`/`0` —
-  booleans behave as 0/1 values while keeping their own type.
-- Text needs double quotes: `"text"`. Bare words are names, not text.
+- `41`, `-7` — whole numbers. Flint's whole numbers are called `i64`.
+  They are exact: even the huge number above prints digit for digit.
+- `3.5` — a decimal number. Flint calls this kind `f64`.
+- `"text in quotes"` — words. This kind is called `str`.
+- `true` and `false` — yes/no answers. This kind is called `bool`.
+  When printed, they show as `1` and `0`.
 
-## Variables: naming values
+There are two more kinds you will meet later: `ptr` (a memory address,
+for advanced work) and `bytes` (raw byte storage, Chapter 9). That is
+the whole list — and notably, there is no `i32` (Chapter 1's error).
+
+## 3.2 Naming boxes
 
 ```flint
 fn main() -> i64 {
@@ -77,13 +78,12 @@ Ada
 3.5
 ```
 
-- `x = 41` declares an immutable `x`. The compiler infers `i64`.
-- `mut y = 10` declares a changeable `y`; `y = 20` reassigns it.
-- You may write the type explicitly — `mut total: i64 = 0` — the compiler
-  checks the value matches. Explicit types help when the intent matters.
-
-Try the mistake from Chapter 1's practice now — reassigning an immutable
-variable is a compile error, by design:
+- `x = 41` makes a box named `x` holding 41. You did not write its type:
+  the compiler sees `41` and knows the box holds an `i64`. This is called
+  *inference* — the compiler works the type out for you.
+- `mut y = 10` makes a box that is allowed to change. `y = 20` puts a new
+  value in it.
+- A box WITHOUT `mut` cannot be changed after it is made. Try it:
 
 ```flint-error
 fn main() -> i64 {
@@ -98,36 +98,42 @@ fn main() -> i64 {
 borrow/move error in 'main': cannot assign to immutable 'x'
 ```
 
-(Reassigning an immutable binding fails at compile time — the exact code
-is whatever your build reports; the lesson is *loud* failure, not silence.
-Variables you never read get a warning (`W0001`), and prefixing with `_`
-(`_scratch`) silences it, per the diagnostics chapter.)
+The error is clear and kind: it stops the program *before* running, at
+compile time, and tells you exactly which box and why. This is Flint
+being strict so your later code stays predictable.
 
-**Naming:** letters, digits, and `_`; must not start with a digit.
-Names are case-sensitive (`Total` and `total` differ).
+You may also write the type yourself when you want to be explicit:
+`mut total: i64 = 0`. The compiler then checks the value fits.
 
-## print shows types differently than you'd expect
+**Naming rules:** a name starts with a letter or `_`, then letters,
+digits, and underscores. Capital letters are different letters:
+`Total` and `total` are two different boxes.
 
-`print` takes strings, integers, and floats (Chapter 2 covers the
+## 3.3 Showing values with print
+
+`print` takes strings, integers, and floats (Chapter 18 covers the
 `format*` shims). Note that `print(3.0)` shows `3`: the value is an
 `f64`, but printing drops the trailing `.0` for whole floats. Predict
 `print(3.50)` before running it in Chapter 4's exercises.
 
-**Common traps**
+One more habit: if you make a box and never use it, Flint warns you
+(`W0001`). Prefix the name with `_` (`_scratch`) to say "I made this on
+purpose" and silence the warning.
 
-- `=` (bind/assign) vs `==` (compare for equality). `x = 5` creates/changes
-  a variable; `x == 5` asks a yes/no question. Mixing them is the #1
-  beginner bug in every language.
-- Forgetting `mut` and then reassigning — the compiler will stop you; let
-  it. Declare changeable only what truly changes.
-- Expecting `i32`/`int`/`string` type names. Flint's core set above
-  is the whole list — there is no `i32`.
+**Watch out**
 
-## Exercises
+- `=` puts a value into a box. `==` asks "are these equal?" and answers
+  yes (1) or no (0). Mixing them up is the most common beginner mistake
+  in every language.
+- Forgetting `mut` and then trying to change the box. The fix is one word.
+- Writing `i32`, `int`, or `string` type names. Flint's words are the
+  list in §3.1.
 
-1. Predict, then run: `a = 2`, `b = 3`, print `a + b`, print `a`.
-2. Write a program with an unused variable `tmp = 9`. What warning appears?
-   Now rename it `_tmp`. What changes?
-3. Spot the bug: `mut x: i64 = "hello"`. What error do you expect?
-4. Declare `price = 9.99` and print it twice. What type was inferred?
+**Exercises**
 
+1. Guess, then run: `a = 2`, `b = 3`, print `a + b`, print `a`.
+2. Make a box `tmp = 9` you never print. Run it and read the warning.
+   Rename it `_tmp`. What changes?
+3. Spot the bug before running: `mut x: i64 = "hello"`. What will the
+   compiler say?
+4. `price = 9.99`, print it twice. What kind of box did the compiler make?

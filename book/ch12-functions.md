@@ -1,24 +1,19 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 12 — Functions
 
+A **function** is a named block of steps you can run again and again.
+It takes inputs (called *parameters*), does its work, and gives back a
+result. Functions keep programs small: write the steps once, use them
+many times.
 
-- A function is a named, reusable block: parameters in, return value out.
-- `fn name(a: i64, b: i64) -> i64 { … }`; the last expression is the return value, or use `return`.
-- Functions can be defined in any order and can call themselves (recursion).
-- `fn test_*` functions run under `flintc --test` — your first test harness.
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| Parameter | A typed input name in the declaration |
-| Argument | The actual value passed at a call |
-| Return value | The value `main` (or any fn) hands back |
-| Recursion | A function calling itself on a smaller problem |
-| Scope | Where a name is visible (inside its function/block) |
+- How to define a function and call it with values
+- How a function hands a value back — as its last step, or with `return`
+- How a function can call itself (recursion), and why every such
+  function needs a stopping case
+- How to test your own functions with `test_` functions
 
-## Defining and calling
+## 12.1 Defining and calling
 
 ```flint
 fn add(a: i64, b: i64) -> i64 {
@@ -40,16 +35,22 @@ fn main() -> i64 {
 30
 ```
 
-Parameters without a declared type in a call are just values; the
-declaration pins the types. Functions may be defined *after* `main` —
-order doesn't matter. A function with no `-> type` returns nothing
-useful (`void`); `main` uses `-> i64` because its value is the exit code.
+Say it in English first: "`add` takes two whole numbers and gives back
+their sum." Then the code above says the same thing. Rules to notice:
 
-Explain-before-code drill: in plain English, `add` "takes two integers
-and hands back their sum". If you can't say that sentence, don't write
-the function yet — the code follows the English.
+- The declaration lists each parameter with its kind: `a: i64`.
+- `-> i64` says what kind of answer comes back.
+- The last step inside the braces *is* the answer (`a + b`). You may also
+  leave early with `return` (§12.2).
+- Functions can be written in any order — `add` may come before or after
+  `main`.
 
-## Recursion: trust the smaller case
+## 12.2 Calling yourself: recursion
+
+A function may call itself on a *smaller* problem. Two must-haves:
+
+1. A **stopping case** that does not call again.
+2. Each self-call must move toward that case.
 
 ```flint
 fn fib(n: i64) -> i64 {
@@ -72,13 +73,11 @@ fn main() -> i64 {
 120
 ```
 
-Trace `fact(4)` by hand before running: `4 * fact(3) = 4 * (3 * fact(2))
-= 4 * (3 * (2 * fact(1))) = 4 * (3 * (2 * 1)) = 24`. Every recursive
-function needs a **base case** that stops the chain (`n <= 1` here) —
-without it, recursion never ends. Naive `fib` recounts overlapping calls;
-fine for learning, exponential in cost — Chapter 2's loops beat it.
+Trace `fact(4)` on paper before running anything:
+`4 × fact(3) = 4 × (3 × fact(2)) = 4 × (3 × (2 × fact(1))) = 4 × (3 × 2) = 24`.
+Without the stopping case (`n <= 1`), the calls never end.
 
-Early `return` exits immediately, skipping the rest:
+`return` leaves at once, skipping the rest:
 
 ```flint
 fn sign(n: i64) -> i64 {
@@ -105,11 +104,9 @@ fn main() -> i64 {
 0
 ```
 
-## Testing your own functions
+## 12.3 Testing your own functions
 
-Prefix a function with `test_` and `flintc --test` runs it like a test
-case (printing its return value; `0` = pass by convention in these
-examples):
+Name a checking function `test_…` and run the file with `--test`:
 
 ```flint
 fn square(x: i64) -> i64 {
@@ -132,21 +129,23 @@ fn main() -> i64 {
 ./flintc --test <this file>.fl
 ```
 
-```text
-36
-```
+Every function whose name starts with `test_` runs. Returning `0` is the
+convention for "passed" in these examples.
 
-**Common traps**
+**Watch out**
 
-- Forgetting the return type arrow or mismatching it (`-> i64` but returning text) — the compiler stops you; listen to it.
-- Recursion without a base case (infinite regress, not infinite loop).
-- Expecting top-level statements to run: in Flint, everything executable lives inside a function (top-level statements parse but don't execute).
-- Shadowing confusion: a parameter named like an outer variable hides the outer one inside the function.
+- Recursion with no stopping case. It never ends.
+- Wrong answer kind: `-> i64` must hand back an `i64` on every path.
+- Expecting top-level steps to run: executable steps live inside
+  functions. Top-level text only declares globals, structs, enums,
+  and functions.
 
-## Exercises
+**Exercises**
 
-1. Predict then run: `fib(6)` by hand-trace (count the calls), then print it.
-2. Write `fn max2(a: i64, b: i64) -> i64` with early returns. Test `max2(3, 7)`, `max2(9, 9)`.
-3. Spot the bug: `fn loop(n: i64) -> i64 { loop(n) }` — what happens when called? Fix by adding a base case.
-4. Add `fn test_add()` checking `add(2, 3) == 5`; run with `--test`.
-
+1. Guess, then run: work out `fib(6)` by hand. How many calls does the
+   naive version make? (Count them in your trace.)
+2. Write `fn max2(a: i64, b: i64) -> i64` with early returns.
+   Test `max2(3, 7)` and `max2(9, 9)`.
+3. Spot the bug: `fn loop(n: i64) -> i64 { loop(n) }`. What happens when
+   called? Add a stopping case.
+4. Add `fn test_add()` checking `add(2, 3) == 5`. Run it with `--test`.

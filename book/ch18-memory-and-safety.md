@@ -1,23 +1,21 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 18 — Memory and Safety
 
+This chapter explains how Flint keeps your program safe without hiding
+what is happening. The short version: Flint checks a lot at compile
+time, checks more while running, and when something truly wrong
+happens it stops loudly instead of corrupting your data silently.
+It is *not* a proof that every program is safe — the last section says
+exactly where the edges are.
 
-- Assignment **moves** owned values (strings, arrays): the source name is spent.
-- `&x` borrows; while borrowed, the original can't be mutated.
-- Runtime **Aegis leases** backstop what static checking can't track: stale handles panic.
-- Bounds and overflow checks are on by default; `--unsafe` turns them off (loudly announced).
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| Move | Ownership transfers; the old name becomes unusable |
-| Borrow | A temporary reference (`&x`, read via `*ref`) |
-| Lease | A generational handle from `aegis_alloc` to tracked memory |
-| Generation | A counter bumped on free; stale tickets mismatch and panic |
+- What "moving" a value means, and why the old name stops working
+- Borrowing: looking at a value without owning it
+- Leases: ticket-like handles whose stale copies panic instead of
+  reading freed memory
+- The `--unsafe` switch, and when (if ever) to use it
 
-## Moves: using a string spends it
+## 18.1 Moving: using a string spends it
 
 ```flint
 fn main() -> i64 {
@@ -32,22 +30,25 @@ fn main() -> i64 {
 hello
 ```
 
-That works — `y` now owns the string. This doesn't:
+`y` now owns the string. It is fine to print `y`. It is **not** fine to
+print `x` — `x` was spent by the move:
 
 ```flint-error
 fn main() -> i64 {
     x = "hello"
     y = x
     print(x)
+    0
 }
 ```
 
-Chapter 10 hit the same rule with arrays (`for x in a` consumes `a`).
-Integers (`i64`) are plain copies — moving them copies the number. Owned
-heap values (strings, arrays, bytes, handles) move instead. The compiler
-tells you the moment you use a spent name; it is never a runtime surprise.
+Whole numbers (`i64`) are copies — using the source name afterwards is
+fine. Owned things (strings, lists, buffers, handles) move. The compiler
+tells you the moment you touch a spent name, before the program runs.
 
-## Borrows: look, don't touch
+## 18.2 Borrowing: look, don't touch
+
+`&x` makes a *reference* — a way to look at `x` through another name:
 
 ```flint
 fn main() -> i64 {
@@ -62,7 +63,7 @@ fn main() -> i64 {
 42
 ```
 
-While `ref` lives, `x` may not be mutated:
+While the reference lives, the original box must not change:
 
 ```flint-error
 fn main() -> i64 {
@@ -70,19 +71,17 @@ fn main() -> i64 {
     ref = &x
     x = 99
     print(*ref)
+    0
 }
 ```
 
-Borrow checking catches use-after-move and conflicting access at compile
-time. References are for *looking*; the codecision about who owns the data
-stays explicit (Chapter 15 threads lean on exactly these rules).
+## 18.3 Leases: tickets that expire loudly
 
-## Aegis leases: the runtime backstop
-
-Some misuse is invisible statically — a handle laundered through
-arithmetic, an FFI escape, a dynamic free. Aegis leases track allocations
-generationally: free a lease and its generation bumps, so any stale copy
-panics instead of reading freed memory.
+Some mistakes are invisible until runtime: a handle passed through
+arithmetic, a free done by foreign (C) code. Flint's runtime gives out
+**leases** — numbered tickets for memory blocks. Freeing a ticket bumps
+its number. A stale ticket (old number) no longer matches, and using it
+panics instead of reading whatever now lives there.
 
 ```flint
 fn main() -> i64 {
@@ -102,9 +101,10 @@ fn main() -> i64 {
 0
 ```
 
-`aegis_check` reports liveness (1 = alive, 0 = retired). Now the laundered
-stale read — this compiles (the compiler can't track `lease + 0`) and then
-the runtime lease table panics, exactly as designed:
+`aegis_check` answers "is this ticket still valid?" (1 yes, 0 retired).
+Now the sneaky version — the ticket is laundered through arithmetic
+(`lease + 0`), so the *compiler* cannot track it. It compiles… and the
+runtime still catches the stale read:
 
 ```flint-panic
 fn main() -> i64 {
@@ -118,31 +118,35 @@ fn main() -> i64 {
 }
 ```
 
-## Checks, `--unsafe`, and honest scope
+## 18.4 Checks, `--unsafe`, and honest limits
 
-Bounds, overflow, division-by-zero, and lease checks are **on by default**
-and this is a deliberate speed-for-safety trade (measured; Chapter 27 covers measuring honestly). `--unsafe` disables overflow and bounds checks — and
-prints a warning on *every* compile saying so. Reach for it only with
-measurements in hand, never by habit.
+Bounds checks, overflow checks, division-by-zero checks, and lease
+checks are **on by default**. They cost a little speed. `--unsafe`
+turns the overflow and bounds checks off — and the compiler prints a
+loud warning every single time you use it, so nobody enables it by
+accident. Use it only with measurements in hand (Chapter 27), never by
+habit, and never to silence a panic you don't understand — fix the bug.
 
-Honest scope, in the project's own words: these mechanisms cover the
-safe-code model the compiler implements — this is **not** a proof that
-every path is memory-safe. Escaped closure environments are allocated but
-not yet freed (Chapter 14), C FFI sits outside the checked model, and
-`--unsafe` opts out. Treat Flint as "loud failure by default", which is
-still a large step from C's silent corruption.
+Honest scope, plainly: these rules cover the kind of code the compiler
+checks. They are **not** a proof that every program is memory-safe.
+Closures that escape their function are allocated but not yet freed
+(Chapter 14). Code you call through FFI (Chapter 26) sits outside the
+checks. And `--unsafe` opts out by definition.
 
-**Common traps**
+**Watch out**
 
-- Use-after-move (`print(x)` after `y = x`) — restructure to one owner.
-- Mutating while borrowed — finish with the reference first.
-- Forgetting the matching free (`free`, `str_free`, `vec_free`…) in loops — leaks accumulate silently in long-running programs.
-- Reaching for `--unsafe` to "fix" a panic instead of fixing the bug.
+- Using a name after moving its value. Restructure so one name owns it.
+- Changing a box while a reference to it is alive.
+- Forgetting the matching free (`str_free`, `vec_free`, `bytes_free`) —
+  small leaks add up in long-running programs.
+- Reaching for `--unsafe` to make an error go away. Fix the bug.
 
-## Exercises
+**Exercises**
 
-1. Predict then run the move-error program. Read the compiler's exact complaint.
-2. Rewrite it legally two ways: print `y` only; or copy the value out as an `i64` first.
-3. Predict then run the borrow-error program. Which line does the compiler reject?
-4. Extend the lease demo: read via the stale `raw` *before* freeing — works. Free first, then read — panics. Run both.
-
+1. Guess, then run the move-error program. Read the compiler's exact words.
+2. Fix it two ways: print only `y`; or copy the length out as a number
+   (`n = str_length(x)`) *before* moving.
+3. Predict then run the borrow-error program. Which line does the
+   compiler reject?
+4. Extend the lease demo: read through the ticket *before* freeing
+   (works), free it, then read the old ticket (panics). Run both.

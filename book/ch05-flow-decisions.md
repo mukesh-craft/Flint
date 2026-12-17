@@ -1,21 +1,15 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 5 — Making decisions
 
+A program often must choose. "If the marks are 90 or more, print A.
+Otherwise print something else." That choosing is done with `if`.
 
-- `if` / `elif` / `else` choose a path; braces `{ }` group the statements.
-- `if` is also an *expression*: `x = if cond { a } else { b }` picks a value.
-- Conditions combine with `&&`, `||`, `!` (or `and`/`or`/`not`).
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| Branch | One path through an if/elif/else |
-| Condition | The boolean question an `if` asks |
-| Expression-if | `if` used as a value-producing expression |
+- How to ask a yes/no question and choose a path with `if`, `elif`, `else`
+- How to use `if` to pick a value in one line
+- How to combine questions with `&&`, `||`, and `!`
 
-## if / elif / else statements
+## 5.1 if, elif, else
 
 ```flint
 fn main() -> i64 {
@@ -35,11 +29,18 @@ fn main() -> i64 {
 medium
 ```
 
-Read it as a questionnaire: "Is `x > 10`? No. Is `x > 5`? Yes → run this
-block, skip the rest." Exactly one branch runs — or none, if there is no
-`else` and no condition holds. Comparisons: `== != < > <= >=`.
+Read it as a list of questions, in order:
 
-## if as an expression
+1. Is `x` bigger than 10? No.
+2. Is `x` bigger than 5? Yes → run this block, skip the rest.
+
+Exactly one block runs — or none, if there is no `else` and every answer
+is no. The questions use the comparison signs from Chapter 4
+(`==`, `!=`, `<`, `>`, `<=`, `>=`).
+
+## 5.2 if as a value
+
+`if` can also *give back* a value. Both sides must give one:
 
 ```flint
 fn main() -> i64 {
@@ -56,10 +57,11 @@ fn main() -> i64 {
 1
 ```
 
-An if-expression must produce a value on *both* sides — the value comes
-from a branch, not from a separate ternary syntax.
+## 5.3 Safe questions with `&&`
 
-## Guard patterns with short-circuiting
+`&&` means "and". It stops checking as soon as the answer is decided:
+in `a && b`, if `a` is false, `b` is never checked. That makes guards
+like this safe:
 
 ```flint
 fn main() -> i64 {
@@ -78,22 +80,23 @@ fn main() -> i64 {
 1
 ```
 
-`&&` stops at the first `false`, `||` at the first `true` — the right side
-is not evaluated. That makes `n != 0 && …` a guard against division by
-zero (which would panic, Chapter 4).
+When `n` is 0, the left side is already false, so the division never
+happens. (Dividing by zero would stop the program — Chapter 4.)
 
-**Common traps**
+**Watch out**
 
-- Assigning in a condition: `if x = 5` asks nothing — that's a binding,
-  not a comparison. Conditions need `==`.
-- Forgetting a branch's value in an if-expression (both sides must produce one).
-- Deep `elif` ladders that should be a `match` (Chapter 9) — if you're
-  comparing one variable against many constants, `match` says it better.
+- Writing `if x = 5`. That puts a value in a box; it does not ask a
+  question. Questions need `==`.
+- Forgetting that an if-value needs a value on *both* sides.
+- Long question chains about one variable. Chapter 11's `match` says
+  those cases better, and checks that you covered them all.
 
-## Exercises
+**Exercises**
 
-1. Predict then run: `x = 3`; if/elif/else printing "neg"/"zero"/"pos" for `x < 0` / `x == 0` / else. Then try `x = 0` and `x = -2`.
-2. One-liner it: `sign = if n > 0 { 1 } else { if n < 0 { -1 } else { 0 } }` — wait, can if-expressions nest like that? Test it (predict first!).
+1. Guess, then run: `x = 3` with if/elif/else printing "neg" / "zero" /
+   "pos". Then try `x = 0` and `x = -2`.
+2. Try this one-liner and check your guess by running it:
+   `sign = if n > 0 { 1 } else { if n < 0 { -1 } else { 0 } }` with `n = 5`.
 3. Spot the bug: `if x = 5 { print("five") }`. Fix it.
-4. Grade classifier: score ≥ 90 → "A", ≥ 80 → "B", ≥ 70 → "C", else "F". Print for 85.
-
+4. Grade classifier: 90+ → "A", 80+ → "B", 70+ → "C", else "F".
+   Print the grade for 85.

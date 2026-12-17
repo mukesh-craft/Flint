@@ -1,23 +1,17 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 25 — Machine Learning
 
-# Chapter 25 — Machine learning: tensors, autograd, layers
+Machine learning programs learn patterns from numbers in tables called
+**tensors**. Flint ships tensor maths, automatic learning from mistakes
+(called *autograd*), and small neural-network pieces — all running on
+your own machine, no server needed.
 
+**In this chapter you will learn**
 
-- Tensors: `flt_*` functions over f64 or f32 storage (`flt_create_2d`, `flt_matmul`, …).
-- Autograd: tape-based recording (`ag_*`) with explicit seeding (`ag_seed`/`ag_seed_scalar`) + `ag_backward`.
-- Layers/optimizers/loss ship in the runtime (`flint_nn.c`): conv, pooling, norms, softmax, Adam/SGD, MSE.
-- There is **no model serialization** — saving weights means writing tensors yourself.
+- What a tensor is, and the difference between `f64` and `f32` tensors
+- How autograd learns: it records your steps, then works backwards
+- The ready-made layers and optimisers, and two tiny programs that prove they work
 
-| Term | Meaning |
-|---|---|
-| Tensor | A multi-dimensional numeric array |
-| Autograd | Automatic differentiation via a recorded tape |
-| Tape | The graph of operations `ag_*` records for backward() |
-| f32 tensor | Half the memory; computes in double, narrows on store |
-
-## Tensors, f64 and f32
+## 25.1 Tensors: tables of numbers
 
 ```flint
 fn main() -> i64 {
@@ -34,15 +28,29 @@ fn main() -> i64 {
 24
 ```
 
-Same shape, half thebytes — f32 storage (mixed-width ops promote to f64;
-`flt_data` returns NULL for f32 tensors so a `double*` can't be forced
-onto f32 storage — `flt_data_f32` is the accessor). Elementwise ops,
-reductions, reshape/transpose, and matmul (`flt_matmul`, plus
-`flt_matmul_blas` — the deterministic reference implementation the gates
-compare against; `blas_available()` reports the live path) fill out the
-`flt_*` surface is listed in Appendix B.
+Both tables are 2 rows by 3 columns. The first stores decimal numbers
+8 bytes each (48 bytes total). The second stores them in 4 bytes each
+(24 total) — half the memory. The `f32` kind computes in the wider
+format and stores narrow, and the runtime refuses to hand you a wide
+pointer to narrow storage (`flt_data` gives nothing for `f32`; use
+`flt_data_f32`). Elementwise maths, sums, reshaping, and matrix
+multiplication (`flt_matmul`, plus `flt_matmul_blas`, the plain
+reference version the tests compare against) fill out the `flt_*`
+family — Appendix B lists the groups.
 
-## Autograd in six lines (and its two traps)
+## 25.2 Learning from mistakes, automatically
+
+Training a model means: guess, measure the error, adjust every knob a
+little *backwards* through the steps that led to the guess. Doing that
+by hand is misery; **autograd** records your steps on a *tape*, then
+walks the tape backwards computing how much each knob should move.
+Two traps, stated plainly because they fail silently:
+
+1. Name the recorded step with `ag_grad_id(result)`. Tracking the same
+   tensor twice (`ag_track_tensor` again) makes a *second* id, and
+   learning then silently does nothing.
+2. If your error number is not itself on the tape, attach it with
+   `ag_seed`. Forgetting this trains the model on a made-up goal.
 
 ```flint
 fn main() -> i64 {
@@ -61,38 +69,39 @@ fn main() -> i64 {
 0
 ```
 
-`d(x·x)/dx` at `x=0` is `0`. The two traps, stated plainly because they
-bite silently: (1) `ag_grad_id(a)` names the recorded node — re-tracking
-with `ag_track_tensor` allocates a *second* id and `ag_backward` finds
-nothing; (2) a loss gradient not on the tape must be attached with
-`ag_seed`, or backward starts at ones and trains a fabricated objective.
-Gradients are verified against central finite differences in
-the gradient checker included with the source (f64 and f32) — that check, not loss curves, is the
-evidence the tape is right.
+`x × x` at `x = 0` has slope `2 × 0 = 0`, so the gradient prints `0`.
+The gradients are proven correct by comparing them against careful
+hand-style estimates (`tests/gradcheck.c`, for both `f64` and `f32`) —
+that check, not a falling loss curve, is the evidence the learning works.
 
-## Layers, optimizers, and what "verified" means here
+## 25.3 Layers, optimisers, and two tiny proofs
 
-The runtime ships conv2d (NCHW), pooling, batch/layer/RMS norms, softmax,
-dropout, initializers, Adam, SGD-with-momentum, and MSE loss/gradient —
-the full name list is in the top-level README's Machine learning section
-Two runnable proofs are included with the source:
-`nn_two_layer.fl` trains `f(x) = 2x+1` and predicts exactly `3, 5, 7, 9`
-(checkable by hand); `xor_mlp.fl` solves XOR. Measured on the gate device
-(N=500): f32 matmul 22.3 ms vs f64 41.7 ms (1.86×) at half the footprint —
-a dated, device-specific measurement, not a universal promise (Chapter 27
-on measuring honestly).
+The runtime ships ready pieces — convolution, pooling, normalisation,
+softmax, initialisers (in `flint_nn.c`) — and two optimisers, Adam and
+SGD-with-momentum, plus a mean-squared-error loss. Two small complete
+programs prove the stack end to end: `nn_two_layer.fl` learns `2x + 1`
+and then predicts exactly `3, 5, 7, 9`; `xor_mlp.fl` learns the classic
+XOR puzzle. Run both from the repository root and check those numbers
+yourself.
 
-**Common traps**
+One honest limit: there is **no model saving**. To keep a trained
+model, write its numbers to a file yourself (Chapter 16) and read them
+back. On the recorded gate device (N=500), `f32` matrix multiplication
+took 22.3 ms against `f64`'s 41.7 ms at half the memory — a dated,
+device-specific measurement (Chapter 27 on measuring honestly).
 
-- Retracking tensors or forgetting `ag_seed` (above) — silent wrong gradients.
-- Forcing f64 pointers onto f32 tensors (`flt_data` returns NULL by design).
-- Expecting `blas_` in the name to mean BLAS: `flt_matmul_blas` is the portable reference.
-- Assuming saved models exist — serialize weights yourself.
+**Watch out**
 
-## Exercises
+- Re-tracking a tensor, or forgetting `ag_seed` (both silent — §25.2).
+- Forcing an `f64` pointer onto `f32` storage (`flt_data` returns
+  nothing there, by design).
+- Assuming `flt_matmul_blas` means BLAS — it is the plain reference
+  version the tests compare against. Check `blas_available()` for the live path.
 
-1. Predict then run §25.1 with shapes (3, 4): byte counts before running?
-2. Change §25.2's seed point: seed `x` itself and read `ag_grad_at(xid, 0)` after backward on `ag_mul(x,x)` — predict via calculus first.
-3. Run the included `nn_two_layer.fl` program and confirm predictions 3, 5, 7, 9.
-4. Convert a tensor: `flt_to_f32` then `flt_bytes` halving check.
+**Exercises**
 
+1. Guess the byte counts first, then run §25.1 with shape (3, 4).
+2. Predict with calculus, then run: seed `x` itself after
+   `a = ag_mul(x, x)` and read `ag_grad_at(xid, 0)` after backward.
+3. Run the included two-layer program; confirm it predicts 3, 5, 7, 9.
+4. Convert a tensor with `flt_to_f32` and check its byte count halves.

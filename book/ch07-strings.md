@@ -1,23 +1,30 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 7 — Strings (words and text)
 
-# Chapter 7 — Working with text: strings
+A **string** is a piece of text in double quotes: `"hello"`. Strings
+are the most used values in everyday programs — names, messages, file
+contents. This chapter teaches how to build them, join them, search
+them, and change them.
 
+**In this chapter you will learn**
 
-- Strings are `"..."` UTF-8 text. Lengths and indexes count **bytes**, not characters.
-- `{name}` inside a string interpolates a variable; `{{`/`}}` print literal braces.
-- String methods (`s.upper()`, `s.len()`…) are sugar over `str_*` functions and work in JIT and AOT.
-- Strings returned by `input()` (and some runtime calls) are heap-owned: free them with `str_free`.
+- How to write special characters inside text (new line, tab, quotes)
+- How to put a value into the middle of text
+- The most useful string helpers: size, upper/lower case, search, replace
 
-| Term | Meaning |
-|---|---|
-| Escape | A backslash sequence like `\n` meaning one special character |
-| Interpolation | Embedding `{name}` so its value is inserted |
-| Byte | One unit of storage; `é` is 2 bytes in UTF-8 |
-| Heap-owned | Allocated at runtime; the caller must free it |
+## 7.1 Special characters and putting values inside text
 
-## Escapes and interpolation
+Inside quotes, a backslash starts a *special code*:
+
+- `\n` — new line
+- `\t` — tab (a wide gap)
+- `\"` — a quote mark ("do not end the text here")
+- `\\` — one backslash
+- `\xHH` — a byte written in hex, like `\x41` for `A`
+- `\uHHHH` — a unicode character, like `é` for `é`
+
+And `{name}` inside the text is replaced by the value in the box called
+`name`. Braces can also be printed literally — double them: `{{` and
+`}}`:
 
 ```flint
 fn main() -> i64 {
@@ -43,22 +50,20 @@ json: {"a": 42}
 hi hi
 ```
 
-Read the rules off the example:
+Three rules to remember from this one example:
 
-- Escapes: `\n` (newline), `\t` (tab), `\r` (carriage return), `\\`
-  (backslash), `\"` (quote), `\xHH` (hex byte), `\uHHHH` (unicode code
-  point — written `e` above via its escape in the source).
-- `{identifier}` interpolates — **identifiers only**. `{1}` and `{a + b}`
-  are not interpolated expressions; they fail loudly, by design.
-- `{{` and `}}` are the literal-brace escapes. JSON/SQL/printf-style text
-  needs them. This is the single most surprising rule in Flint — learn it now.
-- Length counts bytes: `é` has length **2**, not 1. Indexes count bytes too.
+1. Only a **name** goes inside `{ }`. `{1}` or `{a + b}` cannot be put
+   there — first put the answer in a box, then use its name.
+2. Literal braces are doubled: `{{` and `}}`. Text like
+   `{"a": 42}` needs this.
+3. Length counts **bytes**, not letters. The letter `é` is stored as
+   2 bytes, so its length is 2. Indexes into a string count bytes too.
 
-## String methods
+## 7.2 Handy string helpers
 
-Methods are zero-cost sugar (`s.upper()` is exactly `str_to_upper(s)`),
-rewritten at parse time. Lengths/indexes are byte-based; case methods work
-on ASCII bytes and leave multi-byte UTF-8 unchanged.
+A *method* is a helper you call with a dot: `s.upper()`. Methods are
+shortcuts — `s.upper()` does exactly what `str_to_upper(s)` does. The
+most used ones:
 
 ```flint
 fn main() -> i64 {
@@ -80,11 +85,14 @@ fn main() -> i64 {
 }
 ```
 
-Predict each line on paper first (byte indexes! `substring(2, 7)` on
-`"  Hello, Flint  "` starts at the space before `H`), then run and compare.
-Multi-word methods accept both spellings (`startswith`/`starts_with`).
+Guess each line before running it. Watch `substring(2, 7)`: positions
+start at 0, and the two spaces at the front of `s` count. The method
+names come in pairs where spelling varies (`startswith` /
+`starts_with`); both work.
 
-## A palindrome check, and owning strings
+## 7.3 A palindrome check
+
+A *palindrome* is a word that reads the same backwards: `racecar`.
 
 ```flint
 fn main() -> i64 {
@@ -108,24 +116,26 @@ RACECAR
 fastcar
 ```
 
-(The `if … { } else { }` here is an if-*expression* — Chapter 5.)
+(The `if … else …` here picks a value — Chapter 5.)
 
-Strings from literals are static. Strings returned by `input()` are
-heap-owned: the caller frees them with `str_free` (Chapter 17 shows the
-pattern). Runtime calls such as `replace` likewise return owned strings —
-return values like `"42".to_i64()` are plain numbers, nothing to free.
+Some strings are stored in memory the computer manages for you
+(*heap strings* — input results and some helpers return these). You own
+them, and you free them with `str_free` when done (Chapter 2 showed
+`input`'s string). Text you typed directly in quotes is stored forever
+and never needs freeing.
 
-**Common traps**
+**Watch out**
 
-- Writing JSON `{"a": 1}` without doubling the braces → interpolation
-  error. Always `{{`/`}}` for literal braces.
-- Assuming `len()` counts characters. It counts bytes — plan indexing accordingly.
-- Interpolating expressions (`{a + b}`) — only identifiers interpolate. Compute first, bind a name, then interpolate.
+- Writing `{"a": 1}` in text without doubling the braces — the computer
+  will look for a name called `"a": 1` and fail. Double them.
+- Counting letters when the machine counts bytes (`é` = 2).
+- Putting sums inside `{ }` instead of a box name.
 
-## Exercises
+**Exercises**
 
-1. Predict then run: print the length of the 2-byte escape `é`, then print `é.upper()` — what happens to the accent?
-2. Print the literal text `{"count": 3}` (hint: double the braces).
-3. `s = "hello"`: print `s.get(1)` (a byte value) and `s.codepointat(0)`.
+1. Guess, then run: print the length of `é` (write it as `é`), then
+   print `é.upper()`. What happens to the accent?
+2. Print the literal text `{"count": 3}`.
+3. With `s = "hello"`: print `s.get(1)` (the byte value at position 1)
+   and `s.codepointat(0)` (the character code at position 0).
 4. Spot the bug: `print("sum is {a + b}")`. Fix it in two lines.
-

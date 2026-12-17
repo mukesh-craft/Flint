@@ -1,23 +1,19 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 15 — Modules and Packages
 
-# Chapter 15 — Modules, packages, and project layout
+Big programs are split into smaller files called **modules**. A module
+is just a `.fl` file whose functions other files can use. This chapter
+shows how to split your program, and how to borrow ready-made packages
+written by others.
 
+**In this chapter you will learn**
 
-- `import "helper"` loads `helper.fl` beside your file; `import "std.json"` loads the stdlib module.
-- A package is a folder with `flint.toml` next to your program; dependencies fetch on first build into `~/.cache/flint_pkgs`, pinned by `flint.lock`.
-- `--offline` means cache-only (fail if missing) — it is a flag, not a subcommand.
+- How to split a program into files with `import`
+- How to use a package: a folder with a `flint.toml` file
+- What `--offline` means
 
-| Term | Meaning |
-|---|---|
-| Module | A `.fl` file imported by another file |
-| Package | A folder with a `flint.toml` manifest of dependencies |
-| Cache | `~/.cache/flint_pkgs` — fetched dependencies live here |
+## 15.1 Your own modules
 
-## Local modules
-
-`helper.fl` (in the same folder as your program):
+Make a file `helper.fl` next to your main file:
 
 ```flint
 // file: helper.fl
@@ -26,7 +22,7 @@ fn answer() -> i64 {
 }
 ```
 
-`main.fl`:
+Then in `main.fl`:
 
 ```flint
 import "helper"
@@ -41,13 +37,20 @@ fn main() -> i64 {
 42
 ```
 
-Resolution order for dotted imports (`std.json` → `std/json.fl`): beside
-the importing file, then library paths (the compiler's own directory
-first — Chapter 22 notes why that matters), then the working directory.
-Plain path imports (`import "sub/helper"`) resolve relative to the
-importing file.
+`import "helper"` loads `helper.fl` from the same folder. The `.fl`
+ending is added for you — write only the module name.
 
-## Packages with flint.toml
+Modules built into Flint itself work the same way with dots:
+`import "std.json"` loads the standard JSON module (Chapter 20). The
+search order for a dotted name like `std.json` (which becomes
+`std/json.fl`) is: beside your file first, then library folders
+(including the folder the compiler itself lives in — so built-in modules
+work from **any** folder you run from), then the current folder.
+
+## 15.2 Packages: borrowing other people's code
+
+A **package** is a folder with a `flint.toml` file next to it listing
+what it needs:
 
 ```toml
 # flint.toml (next to your program)
@@ -55,41 +58,49 @@ importing file.
 calc = "https://github.com/you/flint-calc"
 ```
 
+The first time you build, the package is downloaded into a cache folder
+(`~/.cache/flint_pkgs`). A generated `flint.lock` file records the exact
+version fetched, so your build stays the same tomorrow. There are no
+package *commands* — fetching happens as part of building, and
+`--offline` is a flag (not a command) meaning "use only the cache; fail
+if something is missing":
+
 ```bash
 ./flintc main.fl            # first build fetches "calc"
 ./flintc --offline main.fl  # cache only; fail loudly if missing
 ```
 
-`flint.lock` (generated) pins the resolved revisions so builds are
-reproducible. There are no package subcommands — fetching is a build
-step, and `--offline` is a flag.
-
-## Project layout that scales
+## 15.3 A layout that grows well
 
 ```
 myapp/
   flint.toml          (only if you have dependencies)
-  main.fl             (entry point: fn main)
-  store.fl            (your modules, imported by main)
+  main.fl             (the entry point: fn main)
+  store.fl            (your own modules)
   util/
-    mathx.fl          (import "util/mathx" or dotted equivalents)
+    mathx.fl
 ```
 
-Rules of thumb: `main.fl` stays thin (wire-up + call into modules), one
-concern per module file, and stdlib imports (`std.json`, `std.dataframe`)
-always available. Build/run from the project root with `./flint run main.fl`
-(the driver finds the manifest).
+Keep `main.fl` thin: it wires things together and calls your modules.
+One job per module file.
 
-**Common traps**
+**Watch out**
 
-- Importing with the `.fl` extension or a wrong relative path — import names are module names (`"helper"`), resolution adds the rest.
-- Assuming `--offline` is a subcommand (`flintc --offline main.fl`, flag before the file works anywhere in the flag list).
-- Vendoring a `std/` folder in your project that shadows the real stdlib (source-relative resolution wins — usually not what you want).
+- Writing the `.fl` ending or a wrong path in `import`. Write the module
+  name (`"helper"`, `"std.json"`); resolution does the rest.
+- Putting your own `std/` folder beside your program. A same-named
+  folder next to your file wins over the built-in one — confusing on
+  purpose? Only if you meant it.
+- Assuming `--offline` is a command you type instead of the file. It is
+  a flag: `./flintc --offline main.fl`.
 
-## Exercises
+**Exercises**
 
-1. Split a program you wrote in earlier chapters into `main.fl` + one helper module. Run it.
-2. Add a deliberately wrong dependency URL to a scratch `flint.toml`; run with and without `--offline`. Compare errors.
-3. Import `std.json` in a scratch program in a *different* folder from the Flint repo (this is the Chapter-22 any-folder test). Does it resolve?
-4. Spot the issue: project has `./std/json.fl` of your own next to `main.fl`, and `import "std.json"` — which file wins? (Source-relative first.)
-
+1. Split a program from an earlier chapter into `main.fl` plus one helper
+   module. Run it.
+2. In a scratch folder, add a wrong package address to `flint.toml`.
+   Build with and without `--offline`. Compare the errors.
+3. From a folder that is *not* the Flint folder, run a program that does
+   `import "std.json"`. Does it resolve? (It should — Chapter 22 note.)
+4. Your project has its own `./std/json.fl`. Which file does
+   `import "std.json"` load? Why?

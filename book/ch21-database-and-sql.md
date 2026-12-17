@@ -1,22 +1,17 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 21 — Database and SQL
 
+A **database** stores data so you can ask questions of it: "show me
+everything over 7, biggest first." Flint talks to **SQLite**, a complete
+database that lives in a single file — no server to install. One table,
+a few SQL commands, and a handful of Flint functions are all you need.
 
-- Flint talks to SQLite through the runtime's Rust wrapper: `sqlite_open` / `sqlite_exec` / `sqlite_query` / `sqlite_get` / `sqlite_error` / `sqlite_close`.
-- `sqlite_exec` returns `0` for CREATE/DELETE and the rows-changed count for INSERT (3 observed); failures surface in `sqlite_error()` (a failed `sqlite_query` returns `-1`). Trust the error string, not the number.
-- Query results share one arena — copy a cell (`str_concat(x, "")`) before the next query if you need it later.
-- On macOS, add `--link "-lsqlite3"`; on Linux/Termux the toolchain finds the system library.
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| Table | Named rows under column names (`parts(name, qty)`) |
-| Row / column | One record / one field inside it |
-| NULL | SQL's "no value" — reads back as an empty string here |
+- How to create a table, add rows, and ask questions with `SELECT`
+- How Flint reports success and failure (values, not crashes)
+- Why you must never splice user typing into SQL
 
-## A complete database round-trip
+## 21.1 A complete round-trip
 
 ```flint
 // linkflags: -lsqlite3
@@ -54,36 +49,54 @@ bolt
 0
 ```
 
-Walk-through: create (idempotent), clear, insert three rows including a
-`NULL`, query ordered by quantity descending, then read cells:
-`sqlite_rows()`/`sqlite_cols()` describe the result set, `sqlite_get(r, c)`
-reads row/col (0-based). The bad query returns `-1`-style failure with
-text in `sqlite_error()` — errors are values here, never crashes, by deliberate design.
+Reading it through:
 
-**SQL safety:** never splice untrusted input into SQL strings
-(`"SELECT * FROM t WHERE name = '" + user + "'"` is an injection hole).
-This chapter uses fixed strings only; treat any future user-input query
-as a security design task, not a string-formatting exercise.
+- `sqlite_open(path)` opens (or creates) the database file.
+- `sqlite_exec` runs commands that don't return rows. Its return value
+  here is `0` for CREATE/DELETE and `3` for the INSERT — the number of
+  rows changed. Don't trust the number alone; on failure, read
+  `sqlite_error()`.
+- `sqlite_query` runs a `SELECT`. Afterwards `sqlite_rows()` and
+  `sqlite_cols()` describe the answer (3 rows, 2 columns).
+- `sqlite_get(row, col)` reads one cell. Copy a cell you need with
+  `str_concat(x, "")` *before* the next query — results share one
+  workspace, and the next query overwrites it. A `NULL` cell reads back
+  as an empty string (the blank line above).
+- A bad query returns `-1`-style failure and puts text in
+  `sqlite_error()`. Nothing crashes: errors are values (Chapter 17).
+- `sqlite_close(db)`, then `remove(path)` deletes the test file.
 
-## When to use a database (vs a file)
+On Linux/Termux the toolchain finds the system SQLite library by itself;
+on macOS add `--link "-lsqlite3"` when building (the comment at the top
+of this program is for the book's test harness).
 
-Files (Chapter 16) suit text you own end-to-end. Reach for SQLite when
-data must be *queried* (WHERE/ORDER BY), updated row-by-row, or kept
-consistent across runs — one file, no server, transactions handled by
-SQLite itself. That is the whole pitch: a real embedded database, no
-daemon to install.
+**SQL safety, in one paragraph:** never build SQL by joining in
+untrusted typing (`"... WHERE name = '" + user + "'"`). That lets a
+stranger rewrite your question — the classic *SQL injection* hole.
+The examples here use fixed strings only. Treat any future
+user-input query as a security task, not a formatting exercise.
 
-**Common traps**
+## 21.2 Files or database?
 
-- Printing handles (`db`, query results) — their numeric values are implementation details; print rows/cols/cells.
-- Holding a cell string across the next query — copy it first (`str_concat(x, "")`).
+Files (Chapter 16) suit text you own end-to-end. Reach for a database
+when data must be *queried* (WHERE, ORDER BY), updated one row at a
+time, or kept consistent across runs. One file, no server — that is
+the whole pitch.
+
+**Watch out**
+
+- Printing handles (`db`, query results) — their numbers are internals,
+  not answers. Print rows, columns, and cells.
+- Holding a cell across the next query (copy it first, above).
 - Ignoring `sqlite_error()` after a failed statement.
-- Building SQL from user input (see safety note above).
+- Splicing user input into SQL (see the safety note).
 
-## Exercises
+**Exercises**
 
-1. Predict then run: change `ORDER BY qty DESC` to `ASC` — which name prints first?
-2. Insert a fourth part; predict `sqlite_rows()` before running.
-3. Query a missing table; print `sqlite_error()` directly (in the editor/terminal, not in graded output) to read the exact message.
-4. Delete the `DELETE FROM` line and run twice: predict row counts on run 2 (idempotent CREATE + repeated INSERT).
-
+1. Guess, then run: change `ORDER BY qty DESC` to `ASC`. Which name
+   prints first? (NULL sorts first when ascending.)
+2. Insert a fourth part. Predict `sqlite_rows()` before running.
+3. Query a missing table and print `sqlite_error()` directly to read
+   the exact message.
+4. Remove the `DELETE FROM parts` line and run the program twice.
+   Predict the row count on the second run.

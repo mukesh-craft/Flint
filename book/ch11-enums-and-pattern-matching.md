@@ -1,23 +1,16 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 11 — Enums and Pattern Matching
 
-# Chapter 11 — Enums and pattern matching
+Sometimes a value can be one of a few *kinds*, and one kind carries extra
+data. An **enum** lists those kinds. A **match** then handles every kind —
+and the compiler checks that you handled them all.
 
+**In this chapter you will learn**
 
-- `enum` lists variants; variants may carry payloads (`Some(i64)`).
-- `match` must cover **every** variant (exhaustive) and yields a value.
-- Enum equality compares tag + payload.
-- The compiler proves every variant is handled; a missing arm does not compile.
+- How to declare an enum and make its values
+- How `match` picks a path for each kind, and gives back a value
+- Why the compiler insists every case is covered
 
-| Term | Meaning |
-|---|---|
-| Variant | One alternative of an enum |
-| Payload | Data carried by a variant |
-| Exhaustive | Every variant handled — compiler-enforced |
-| Pattern | The left side of a match arm (`Opt.Some(x)`) |
-
-## Variants with and without payloads
+## 11.1 Kinds, with and without extra data
 
 ```flint
 enum Opt { None, Some(i64) }
@@ -44,12 +37,15 @@ fn main() -> i64 {
 30
 ```
 
-Unit variants (`None`, `Red`) carry no data; payload variants (`Some(i64)`)
-carry values bound by the pattern (`x`). `match` as an expression returns
-the chosen arm's value. Forget an arm and the program does not compile —
-exhaustiveness is checked, which is the point.
+- `None`, `Red`, `Green`, `Blue` carry no data.
+- `Some(i64)` carries one whole number. In the match, `x` captures it:
+  `Opt.Some(x) => x + 2` means "if it is `Some`, name its number `x`,
+  and answer `x + 2`".
+- `match` gives back a value, here printed. Every kind must have an
+  arm — leave one out and the program does not compile. That check is
+  the whole point: no case can slip through silently.
 
-## Match as a statement, and equality
+## 11.2 Match as steps, and comparing enums
 
 ```flint
 enum Option {
@@ -75,19 +71,22 @@ fn main() -> i64 {
 0
 ```
 
-As a statement, arms hold blocks. Equality is structural: same tag *and*
-equal payload. (Chapter 17 builds error handling on exactly this type.)
+As a statement, match arms hold blocks of steps. Two enum values are
+equal when they are the same kind carrying the same data:
+`Option.Some(42) == Option.Some(42)` is true.
 
-**Common traps**
+**Watch out**
 
-- Non-exhaustive match — add the missing arm; the compiler names it.
-- Comparing enums from two different enum types — tags must belong to the same enum.
-- Long `if`/`elif` chains discriminating one enum — that's `match`'s job (exhaustiveness included).
+- Missing an arm. The compiler will name the missing kind — add the arm.
+- Comparing values from two different enums. Kinds belong to one enum.
+- Long `if` chains testing one value again and again. `match` says it
+  better, and checks it.
 
-## Exercises
+**Exercises**
 
-1. Predict then run: match `Opt.Some(7)` returning `x * x`.
-2. Print `1` if `Color.Red == Color.Red`, else `0` — via equality, then via match.
-3. Spot the bug: match with only the `Some` arm. Read the compiler's message.
-4. Model a traffic light: enum `Light { Red, Yellow, Green }`, match printing `stop`/`slow`/`go` for `Yellow`.
-
+1. Guess, then run: match `Opt.Some(7)` returning `x * x`.
+2. Print `1` if `Color.Red == Color.Red`, else `0` — first with `==`,
+   then with `match`.
+3. Spot the bug: a match with only the `Some` arm. Read the compiler's message.
+4. Traffic light: enum `Light { Red, Yellow, Green }`; match prints
+   `stop` / `slow` / `go`. Try it with `Yellow`.

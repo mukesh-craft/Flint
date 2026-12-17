@@ -1,32 +1,33 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 27 — Tooling, Testing, and Debugging
 
-# Chapter 27 — Tooling, testing, and debugging
+You have a language. Now meet the tools that come with it: how to run
+programs in each mode, how to format code, how the editor help works,
+how to read errors, and a calm procedure for hunting bugs.
 
+**In this chapter you will learn**
 
-- Run modes: driver (`flint run`/`build`), JIT (bare `flintc`), AOT (`-o`), emit-only (`.ll`/`.o` by extension).
-- `flint-fmt` formats; `flint-doc` extracts documentation; `flint-lsp` serves the editor.
-- Diagnostics come from fixed catalogs (167 fixed-pattern over 175 stable codes in the C++ compiler); warnings (`W0001`/`W0002`) never fail a build.
-- `fn test_*` functions run under `flintc --test`. There is no debug adapter (DAP) yet — debugging is diagnostics, prints, and small reproductions.
+- The run modes, and exactly what each command does
+- The formatter, the documentation extractor, and the language server
+- How to read a diagnostic, and a five-step debugging procedure
+- How to measure speed honestly (same session, medians, full details)
 
-## Run modes, stated exactly
+## 27.1 Run modes, stated exactly
 
-| Command | Behaviour |
+| Command | What it does |
 |---|---|
-| `./flint run app.fl` | Build through the content cache into `.flint/bin/app`, then execute it |
-| `./flint build app.fl` | Build only; the artifact remains runnable |
-| `./flintc app.fl` | JIT: compile in memory and run; nothing is kept |
-| `./flintc app.fl -o prog` | AOT: compile, link, run, and keep `prog` |
-| `./flintc app.fl -o prog --no-run` | AOT build only |
-| `./flintc app.fl out.ll` / `out.o` | Emit LLVM IR text / object file; never run |
-| `./flintc app.fl --target <triple> -o out.ll` | Cross-target emit only — linking/running cross-target is not supported |
+| `./flint run app.fl` | Build through the cache into `.flint/bin/app`, then run it |
+| `./flint build app.fl` | Build only; the file stays runnable |
+| `./flintc app.fl` | JIT: build in memory and run; nothing kept |
+| `./flintc app.fl -o prog` | Build a native program, run it, keep it |
+| `./flintc app.fl -o prog --no-run` | Build only |
+| `./flintc app.fl out.ll` / `out.o` | Emit LLVM IR text / an object file; never run |
+| `./flintc app.fl --target <triple> -o out.ll` | Cross-target emit only — cross-target linking/running is not supported |
 
-`./flintc --help` is authoritative for flags. Two details beginners miss:
-arguments after `--` go to your program (`./flint run app.fl -- a b`), and
-`-o` refuses to overwrite the source file itself.
+`./flintc --help` lists every flag and is never wrong. Two beginner
+details: words after `--` go to your program (`./flint run app.fl -- a b`),
+and `-o` refuses to overwrite the source file itself.
 
-## Formatting, documentation, and the editor
+## 27.2 Formatting, documentation, and the editor
 
 ```bash
 python3 flint-fmt app.fl            # formatted output to stdout
@@ -34,66 +35,75 @@ python3 flint-fmt app.fl --check    # exit nonzero if unformatted (CI gate)
 python3 flint-doc app.fl            # documentation comments to stdout
 ```
 
-Always invoke the Python tools through `python3` (direct execution fails
-on some platforms due to shebang handling). In VS Code, the bundled
-extension (`editors/vscode/`) provides TextMate highlighting and starts
-`flint-lsp`, which supplies diagnostics (by running the real compiler, in
-compile-only mode), context-aware completion, hover, go-to-definition and
-references **within the current file**, signature help, formatting, rename
-for top-level declarations, parameter inlay hints, folding, workspace
-symbol search, and a Run command. Its limits are stated in
-the extension documentation — read it before assuming a feature exists.
+Call the Python tools through `python3` (running them directly fails on
+some systems). The VS Code extension (`editors/vscode/`) adds colour
+highlighting and starts the language server, which gives: diagnostics
+from the real compiler (compile-only — your program is never executed by
+the editor), context-aware completion, hover, go-to-definition and
+references within the current file, signature help, formatting,
+top-level rename, parameter-name hints, folding, workspace symbol
+search, quick fixes, and a Run button. Read its README before assuming
+a feature exists (limits are listed there honestly).
 
-## Reading diagnostics
+## 27.3 Reading diagnostics
 
-A diagnostic carries a stable code, a message, a span
-(`file:line:column`), and often a `help:` line. The catalogues are the
-reference: the C++ compiler catalogue (167 fixed-pattern diagnostics
-over 175 stable codes; eight codes, `E0137`–`E0144`, build their
-message at runtime) and the corresponding emitter catalogue.
-Warnings `W0001` (unused variable) and `W0002` (assigned, never read) share
-the catalogue but never fail a build; silence them with `--no-warn-unused`
-or by prefixing the name with `_`. The compiler's design rule is one error
-per input — a rejected program produces one diagnostic, not a cascade.
+Every compiler message has a stable code, a message, and a place
+(`file:line:column`), often with a `help:` line. The full catalogues
+ship with the source (`docs/errors-cpp.md`: 167 fixed-pattern
+diagnostics over 175 stable codes, eight of them building their message
+at runtime). Two warnings deserve memory: `W0001` (a box made but never
+read) and `W0002` (written but never read). Warnings never fail a build;
+prefix the name with `_` or pass `--no-warn-unused` to silence them.
+Errors stop the build. Fix the *first* message only, then run again —
+later messages are usually knock-on effects.
 
-## A debugging procedure
+## 27.4 A debugging procedure
 
-1. **Read the first diagnostic only.** Note its code and span. Fix that; rerun. Later messages are usually consequences.
-2. **Shrink the program.** Delete halves until the failure remains in the smallest possible text (a "minimal reproduction"). Most bugs become obvious at this size.
-3. **Print values at the boundary** where behaviour first diverges from expectation — not everywhere. Remove the prints afterwards.
-4. **Check the usual suspects:** mutability (Chapter 3), move-after-use (17), off-by-one indexes (7), integer division (3), missing `has` before `get` (9).
-5. **Verify with a test.** Turn the reproduction into a `fn test_*` case (Chapter 12 style) so it stays fixed.
+1. **Read the first diagnostic.** Note its code and place. Fix that one thing; run again.
+2. **Shrink the program.** Delete half the lines, keeping the failure. Repeat until the failing text is tiny. Most bugs announce themselves at this size.
+3. **Print values at the boundary** where behaviour first differs from
+   your expectation — a few prints, not everywhere. Remove them after.
+4. **Check the usual suspects:** forgot `mut` (Chapter 3), used a spent
+   name (Chapter 18), off-by-one index (Chapter 8), whole-number
+   division (Chapter 4), `get` without `has` (Chapter 9).
+5. **Lock it down with a test.** Turn the small reproduction into a
+   `test_` function (Chapter 12) so it stays fixed.
 
-Useful flags: `--type-audit` (type-checker contract report; this tree
-reports zero violations), `--check-bce` (shows which safety checks survive
-optimisation), `--print-size` (attributes a freshly linked artifact's
-bytes), `--parallel N` (parallel import scanning).
+Flags that help: `--type-audit` (type-contract report), `--check-bce`
+(which safety checks survive optimisation), `--print-size` (where a
+finished program's bytes went), `--parallel N` (faster import scanning).
 
-## Measuring compile time honestly
+## 27.5 Measuring speed honestly
 
-Numbers without method are advertising. The repo's own rules, which this
-book follows: same-session medians, device and date recorded, controls
-(C/C++/Rust/Python mirrors) built with the same flags, and ratios rather
-than absolute milliseconds when comparing across machines. Commands:
+Numbers without method are advertising. This project's rules, which the
+whole book follows: compare **same-session medians** (never one lucky
+run), record device and date, build comparison programs (C, C++, Rust,
+Python mirrors) with the same settings, and prefer *ratios* over raw
+milliseconds across machines:
 
 ```bash
 bash tools/bench_compare.sh sum_array primes pi strrev
 bash bench/compile_time/bench.sh ./flintc 3 --out bench_result.csv
 ```
 
-Treat any single-session absolute number — including those quoted in
-earlier chapters — as indicative only.
+Treat every absolute number in this book — including Chapter 25's tensor
+timings — as "measured then, on that device", not as a promise.
 
-**Common traps**
+**Watch out**
 
-- Debugging ten errors at once. Fix the first; rerun.
-- Assuming a debugger exists. There is no DAP adapter; the procedure above is the workflow.
-- Quoting benchmark numbers from another device as your own.
+- Debugging ten errors at once. First one only, then rerun.
+- Assuming a graphical debugger exists. It does not yet; the procedure
+  above is the workflow (the compiler can emit DWARF with `--debug` for
+  `lldb`/`gdb` users).
+- Quoting someone else's benchmark numbers as your own machine's truth.
 
-## Exercises
+**Exercises**
 
-1. Run `./flintc --help` and find: the flag that skips execution after linking; the flag that runs `test_` functions; the flag that changes optimisation level.
-2. Format §27.2's examples with `flint-fmt --check` in the repo. What does it report on a deliberately mis-indented copy?
-3. Introduce three errors into a scratch program, fix them one at a time in diagnostic order.
-4. Run `bash tools/bench_compare.sh pi` and record device, date, and all five columns in your notebook.
-
+1. Run `./flintc --help`. Find: skipping execution after linking; running
+   `test_` functions; choosing optimisation level. Write each flag down.
+2. Mis-indent a copy of a program; run `flint-fmt --check` on it. What
+   exit code and message do you get?
+3. Put three different errors into a scratch program. Fix them one at a
+   time, in the order the compiler reports them.
+4. Run `bash tools/bench_compare.sh pi`. Record device, date, and all
+   five columns in a notebook.

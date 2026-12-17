@@ -1,23 +1,16 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 8 — Arrays and lists
 
-# Chapter 8 — Arrays, lists, vec, and the string builder
+An **array** is a row of boxes with numbers. The first box is number 0,
+the next is 1, and so on. Arrays are how you keep many values under one
+name — marks of a class, prices of items, daily temperatures.
 
+**In this chapter you will learn**
 
-- Arrays `[10, 20, 30]` are indexed from 0 and bounds-checked; `len(a)` is the count.
-- `for x in a` visits each element once and **consumes** the array.
-- `vec` is the growable list (`vec_push`/`vec_get`/`vec_pop`/`vec_len`/`vec_free`).
-- The `sb` string builder appends in place — use it instead of repeated concatenation in loops.
+- How to make an array, read its items by number, and walk through all of them
+- The one-pass rule: walking a list with `for x in a` uses the list up
+- The growable `vec` list and the `sb` string builder
 
-| Term | Meaning |
-|---|---|
-| List/array | Ordered elements under one name |
-| Index | Position, starting at 0 |
-| Consume | `for x in a` moves the array; it's spent after one pass |
-| Builder | A growable buffer you append to piece by piece |
-
-## Arrays: index, length, one pass
+## 8.1 Arrays: reading items by number
 
 ```flint
 fn main() -> i64 {
@@ -45,12 +38,21 @@ fn main() -> i64 {
 40
 ```
 
-Dry-run the loop on paper before running (§6 habit): sum 10+20+30+40=100,
-max climbs 10→20→30→40. Indexes are 0-based; `a[4]` panics (bounds check).
-Because `for x in a` consumes `a`, gather everything you need in that one
-pass — a second loop over `a` is a compile error (Chapter 18).
+Four things to notice:
 
-## vec: the growable list
+- Items are **numbered from 0**. The last item of a 4-item array is
+  index 3. Index 4 does not exist — asking for it stops the program
+  with a loud error (bounds check), never a silent wrong answer.
+- `len(a)` tells you how many items there are.
+- **One pass only.** `for x in a` walks the array *and uses it up*.
+  Need the sum and the biggest item? Get both in that single walk, as
+  above. A second walk is a compile error.
+- The walk copies each item into `x` for that turn.
+
+## 8.2 vec: a list that can grow
+
+An array's size is fixed when you make it. A `vec` starts empty and
+grows as you push:
 
 ```flint
 fn main() -> i64 {
@@ -76,15 +78,16 @@ fn main() -> i64 {
 1
 ```
 
-`vec` is the dynamic array: `push` grows it, `pop` removes and returns the
-last element, `get`/`set` index it. Note the *function-call* style —
-`vec_push(v, x)`, not `v.push(x)`. Free it with `vec_free` when done.
+Read it slowly: push 10, push 20 (size 2), read item 1 (20), replace
+item 0 with 99, read it back (99), pop the last item (20, and the size
+drops to 1). `vec_pop` hands you the item it removes. Notice the style:
+helpers are called like `vec_push(v, 10)`, not `v.push(10)`.
+`vec_free(v)` frees the list when you are done.
 
-## The string builder
+## 8.3 The string builder
 
-Repeated `s = s + piece` copies the whole string every time — quadratic
-in a loop (the compiler's own known limitation, stated in `REQUIREMENTS.md`).
-The builder appends in place:
+Joining text again and again with `+` copies the whole text every time
+— slow for long results. The *builder* grows in place:
 
 ```flint
 fn main() -> i64 {
@@ -102,20 +105,21 @@ fn main() -> i64 {
 count=42!
 ```
 
-`sb_build` returns the finished heap string (free it after use in longer
-programs). `sb_append_char(sb, 65)` appends the byte for `'A'`.
+`sb_append_i64` puts a number in as text. `sb_build` finishes the string
+(and gives you an owned string — free it after use in longer programs).
+`sb_free` frees the builder itself.
 
-**Common traps**
+**Watch out**
 
-- Off-by-one indexing and `range` endpoints (Chapter 6's trap, again).
-- Iterating an array twice — one pass, gather everything.
-- `+`-concatenating in a loop instead of `sb` — correct but quadratic.
-- Forgetting `vec_free`/`sb_free` in long-running programs.
+- Indexing past the end. Count your indexes.
+- Walking a list twice with `for x in a`. Gather everything in one pass.
+- Forgetting `vec_free` / `sb_free` in a long-running program — small
+  leaks add up.
 
-## Exercises
+**Exercises**
 
-1. Predict then run: sum and product in one `for-in` pass over `[2, 3, 4]`.
-2. Build a vec of 1..5 with a `for` loop; print them back with `vec_get` in a second loop over indexes (vecs are not consumed by indexing).
-3. Spot the bug: two consecutive `for x in a` loops. Fix to one pass.
-4. Join `["a", "b", "c"]` into `"a,b,c"` with `sb` (commas between, not trailing).
-
+1. Guess, then run: find the smallest of `[7, 2, 9, 4]` in one pass.
+2. Push 1, 2, 3, 4, 5 into a `vec`, then print them back in order with
+   `vec_get` in a counting loop.
+3. Spot the bug: two `for x in a` loops in a row. Fix to one pass.
+4. Join `"a"`, `"b"`, `"c"` with the builder into `a,b,c` (commas between, not at the end).

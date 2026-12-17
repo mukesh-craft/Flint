@@ -1,21 +1,18 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 20 — Data Formats: JSON, TOML, YAML, DataFrame
 
-# Chapter 20 — Data formats: JSON, TOML, YAML, DataFrame
+Programs constantly exchange data as **text files**: JSON (web data),
+TOML (settings), YAML (configuration). Flint reads all three into one
+kind of tree-shaped value, then lets you walk the tree with the same
+getter functions in every case. The same tree also underlies the
+built-in table tool, the DataFrame.
 
+**In this chapter you will learn**
 
-- One dynamic-value tree underlies JSON/TOML/YAML (C parsers and pure-Flint `std.*` modules): parse → walk with accessors → encode.
-- Typed accessors (`value_as_i64(v, default)`) never coerce silently.
-- The pure-Flint DataFrame (`std.dataframe`) handles CSV tables: expression filtering, grouping, joins, and pivots (§20.2).
+- How to read JSON text into a value tree and print pieces of it
+- How to turn a value tree back into text
+- How the DataFrame filters and groups a CSV table
 
-| Term | Meaning |
-|---|---|
-| Parse | Text → value tree |
-| Encode | Value tree → text |
-| Accessor | A typed getter with a default for mismatches |
-
-## JSON both ways
+## 20.1 JSON both ways
 
 ```flint
 import "std.json"
@@ -42,14 +39,24 @@ ada
 }
 ```
 
-Parsing validates strictly: malformed JSON panics loudly with a `json:`
-diagnostic (the pure-Flint parser also caps recursion depth). The C
-parsers (`toml_parse`, `yaml_parse`, serial JSON in `runtime/`) return the
-same tree — `value_path(v, "server.http.port")` walks dotted paths in all
-of them. Free what you parse (`value_free`) and what you encode
-(`value_free_string`) exactly once.
+Step by step: parse the text into a tree (`v`), pull out fields with
+typed getters (`value_as_*` — the second argument is the value to use
+when the field is missing or has the wrong kind; nothing is guessed or
+converted silently), then encode the tree back to text, pretty-printed.
+Free what you made: the encoded string and the tree, once each, at the
+end. Bad JSON stops the program with a clear error — malformed input
+never becomes a half-built tree.
 
-## A DataFrame in twenty lines
+The C parsers (`toml_parse` for TOML, `yaml_parse` for YAML, serial
+JSON) build the **same tree**, so `value_path(v, "server.http.port")`
+walks dotted paths identically in all three. Pure-Flint modules
+(`std.json`, `std.toml`, `std.yaml`) parse the same formats in Flint
+itself (Chapter 15's imports) — same tree, same getters.
+
+## 20.2 A DataFrame in twenty lines
+
+A **DataFrame** is a table: named columns, many rows — like a
+spreadsheet you can filter and group by in code.
 
 ```flint
 import "std.dataframe"
@@ -70,23 +77,28 @@ fn main() -> i64 {
 ```
 
 This prints the raw table, the filtered table (units ≥ 7), and revenue
-summed by region — run it and read the tables. The full demo
-adds joins, pivots, describe, sorting, and CSV/JSON round-trips.
-Measured against pandas in December 2026 (same session, checksums
-matched): faster on filter, groupby, `value_counts`, and `write_csv`;
-slower on CSV load.
+summed by region. Run it and read the tables — joins, pivots,
+describe, sorting, and CSV/JSON round-trips build on exactly these
+pieces. Measured against pandas in December 2026 (same session,
+checksums matched): faster on filter, groupby, `value_counts`, and
+`write_csv`; slower on CSV load. (Chapter 27 covers measuring honestly.)
 
-**Common traps**
+**Watch out**
 
-- Using a value after `value_free`, or freeing twice (leaks crash less often than double-free — both are bugs).
-- JSON braces in literals without `{{ }}` doubling (Chapter 6).
-- Comparing parsed floats with `==` — prefer tolerance checks (`isclose`-style) for computed floats.
-- Reading cells after the next query on the same arena (SQLite results share one arena — Chapter 21; DataFrame strings are column-owned, free the frame once).
+- Using a value after freeing it, or freeing twice. Free once, at the end.
+- Forgetting the doubled braces around JSON inside a string literal
+  (Chapter 7).
+- Comparing computed decimal results with `==` — floating-point results
+  can differ in the last digits; compare with a small tolerance instead.
 
-## Exercises
+**Exercises**
 
-1. Parse `{"a": [1, 2, 3]}`; print the array's length via the value accessors.
-2. Encode `{x: 1}` built by hand... (there is no literal-builder: construct via `json_build_object` per tests, or parse-then-encode a modified copy).
-3. Filter §20.2 to `region == "north"`; predict row count before running.
-4. Round-trip: write the frame to a temp file, read it back, print head rows.
-
+1. Parse `{"a": [1, 2, 3]}`; print the array's length through the value
+   getters (Appendix B lists them).
+2. Copy the §20.1 program and change the getter defaults: print the age
+   with default `-1`. Then delete the age field from the JSON text and
+   run again — what prints now, and why is that safe?
+3. Filter the §20.2 frame to `region == "north"`. Predict the row count
+   before running.
+4. Write the §20.2 CSV to a temp file (Chapter 16), read it back, and
+   print the first rows again. Same table?

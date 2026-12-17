@@ -1,22 +1,16 @@
-```{=typst}
-#pagebreak()
-```
-
 # Chapter 26 — Calling C and Python
 
+Flint does not live alone. It can call code written in **C** directly,
+C code can call Flint back, and it can run short **Python** snippets.
+This chapter shows all three, with their limits stated plainly.
 
-- Flint calls C via `extern "C"` declarations + `--link` objects.
-- C/Rust can call Flint: a module with no `main` compiles to an object exporting unmangled functions.
-- Python embedding (`python { }`, `py_eval`) works in **AOT builds only** — JIT cannot resolve Python symbols.
-- FFI sits outside the checked memory model — garbage in, garbage out, loudly at best.
+**In this chapter you will learn**
 
-| Term | Meaning |
-|---|---|
-| FFI | Foreign Function Interface — calling code in another language |
-| Extern declaration | Flint's promise of a C function's signature |
-| Object file | A compiled `.o` with exported symbols |
+- How to declare a C function in Flint and link its object file
+- How to export a Flint function for C to call
+- How Python blocks work, and why they need the AOT build
 
-## Calling C from Flint
+## 26.1 Calling C from Flint
 
 Write `ffi_helper.c` next to your program:
 
@@ -49,16 +43,17 @@ fn main() -> i64 {
 hello from C via flint
 ```
 
-Run: `./flintc main.fl --link ffi_helper.o`. Rules: signatures must match reality
-exactly (types here are the shared `i64`/`str` ABI); anything reachable
-by C is outside Flint's ownership/borrow guarantees — the dynamic
-Aegis checks still guard leases themselves, but a C bug can corrupt
-anything, including Flint memory.
+Run: `./flintc main.fl --link ffi_helper.o`. The `extern "C"` block is
+your promise about the C function's name and argument kinds. Break that
+promise (wrong kinds, wrong order) and the result is undefined behaviour
+— crashes with no friendly message. Rule: **foreign code sits outside
+Flint's safety checks.** Flint's own leases still guard Flint memory,
+but a careless C function can corrupt anything, including Flint's.
 
-## Calling Flint from C (reverse FFI)
+## 26.2 Calling Flint from C
 
-A Flint module with **no `main`** compiles to an object exporting
-unmangled functions (`./flintc lib.fl -o lib.o`):
+A Flint file with **no `main`** compiles to an object file full of
+plain, callable functions:
 
 ```flint
 fn answer() -> i64 {
@@ -66,9 +61,12 @@ fn answer() -> i64 {
 }
 ```
 
+Build it (`./flintc lib.fl -o lib.o`) and call it from C like any other
+function:
+
 ```c
 #include <stdio.h>
-long answer(void);          /* the Flint function, unmangled */
+long answer(void);          /* the Flint function, plain name */
 
 int main(void) {
     printf("%ld\n", answer());
@@ -76,9 +74,10 @@ int main(void) {
 }
 ```
 
-Link them together and C drives Flint code. Both directions are gated in the repository's FFI tests.
+Both directions are exercised by the repository's FFI tests
+(Flint↔C and Flint↔Rust).
 
-## Python blocks (AOT only)
+## 26.3 Python blocks (AOT builds only)
 
 ```flint
 fn main() -> i64 {
@@ -95,23 +94,25 @@ fn main() -> i64 {
 9
 ```
 
-`python { }` runs Python statements; `py_eval` evaluates an expression.
-Honest limits: this works in AOT builds (`-o`) only — JIT mode cannot
-resolve Python symbols — and needs Python headers at build time
-(`pyruntime.o` is skipped with a note when they're absent; see
-`REQUIREMENTS.md`). Treat the Python side as a library you call, with the
-same trust boundary as C: cross-language values are your responsibility.
+`python { }` runs Python statements; `py_eval(...)` evaluates one
+expression and hands back a whole number. Two honest limits: this works
+in **AOT builds (`-o`) only** — the in-memory JIT cannot resolve Python
+symbols — and it needs Python's development files present when *Flint*
+was built (a machine without them simply has no Python bridge; building
+Flint then still works, this chapter's last section just won't run).
 
-**Common traps**
+**Watch out**
 
-- Signature mismatches across FFI (wrong types/order) — undefined behavior, possibly crashes with no diagnostic.
-- Using Python blocks and then running bare `flintc file.fl` (JIT) — use `-o` AOT.
-- Assuming the checkers protect FFI memory — they don't (stated plainly in Chapter 18's scope too).
+- Signature mismatches across the FFI boundary — undefined behaviour.
+- Running Python blocks with bare `flintc file.fl` (JIT). Use `-o`.
+- Handing a Flint-owned string to C and freeing it on both sides.
+  One side owns; the other borrows. Write down which, every time.
 
-## Exercises
+**Exercises**
 
-1. Add `ffi_mul` to the helper; call it from Flint; predict then run.
-2. Build the §26.2 object and a C caller; run and confirm `42`.
-3. Change the Python to `py_eval("2 + 3 * 4")` — predict (14) then run AOT.
-4. Spot the risk: pass a Flint heap string pointer to C and free it on both sides. Explain the double-free danger in one paragraph (English first, per Chapter 1).
-
+1. Add a `ffi_mul` to the helper; call it from Flint. Predict, then run.
+2. Build the §26.2 object and its C caller; run and confirm `42`.
+3. Change the Python to `py_eval("2 + 3 * 4")`. Predict (careful:
+   Python rules), then run the AOT build.
+4. Deep-think (write, don't run): a Flint heap string passed to C and
+   freed on both sides. Explain the double-free danger in one paragraph.

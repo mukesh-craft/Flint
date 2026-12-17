@@ -1,22 +1,18 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 23 — Generics and Traits
 
-# Chapter 23 — Generics and traits
+Sometimes the same steps work for many kinds of values. A **generic**
+function is written once with a placeholder type, say `<T>`, and the
+compiler makes a ready copy for each real type you actually use.
+A **trait** is a list of method names that different types can promise
+to provide.
 
+**In this chapter you will learn**
 
-- Generics: write once with `<T>`, compile a specialized copy per concrete type (**monomorphization** — zero runtime cost, no boxing).
-- Explicit type arguments: `f::<i64>(…)` pin the type when inference can't.
-- Traits are signature contracts; implementations are ordinary functions resolved by name + arity (+ receiver type in the C++ compiler).
+- How to write one function that works for many types
+- How to pin the type yourself with `::<T>` when the compiler cannot guess
+- How traits declare methods, and where their implementations live
 
-| Term | Meaning |
-|---|---|
-| Type parameter (`<T>`) | A placeholder type in a generic declaration |
-| Monomorphization | Stamping out a concrete copy per used type |
-| Trait | A named set of method signatures |
-| Turbofish (`::<T>`) | Explicit type arguments at a call site |
-
-## Generic functions
+## 23.1 One function, many types
 
 ```flint
 fn max<T>(a: T, b: T) -> T {
@@ -30,6 +26,7 @@ fn max<T>(a: T, b: T) -> T {
 fn main() -> i64 {
     print(max(3, 5))
     print(max(1.5, 2.5))
+    print(max("apple", "pear"))
     0
 }
 ```
@@ -37,14 +34,18 @@ fn main() -> i64 {
 ```text
 5
 2.5
+pear
 ```
 
-One `max` serves both integers and floats: the compiler stamps out a
-`max<i64>` and a `max<f64>` copy. There is no runtime type dictionary and
-no boxing cost — the price is compile time and binary size per instance,
-which is why the repo tracks generic blowup in its benchmarks.
+`max` was written once. Used with whole numbers, the compiler makes a
+whole-number copy. Used with decimals, a decimal copy. Used with words,
+a word copy. Each copy is compiled separately — programmers call this
+*monomorphization*, a long word for the simple idea "stamp out a copy
+per type". There is no slowdown at runtime and no boxing of values.
 
-When inference can't decide (the argument doesn't determine `T`), pin it:
+Sometimes the values you pass do not tell the compiler which type you
+mean. Then you pin it at the call with `::<T>` (called "turbofish" by
+some programmers):
 
 ```flint
 fn idc<T>(x: T) -> T {
@@ -63,7 +64,7 @@ fn main() -> i64 {
 hi
 ```
 
-## Traits: signatures first, functions second
+## 23.2 Traits: a promise list of methods
 
 ```flint
 struct Circle { r: i64 }
@@ -87,24 +88,32 @@ fn main() -> i64 {
 12
 ```
 
-Read it carefully — this surprises everyone first time: the trait carries
-**signatures only**. The implementation is an ordinary function named
-`area` taking the receiver. `c.area()` resolves by name + arity (and, in
-the C++ compiler, receiver type) to that function. Honest limitation: the
-self-hosted pipeline's function table holds **one entry per method name**,
-so two trait impls of the same name cannot coexist there — the C++ compiler
-allows them and filters on the receiver. Design accordingly.
+Read this carefully — it surprises everyone the first time. The trait
+lists **method names only** (`fn area(self)`). The actual work lives in
+an ordinary function named `area` that takes the circle. When you write
+`c.area()`, the compiler finds the function of that name and calls it
+with `c` inside.
 
-**Common traps**
+One honest limit: the self-hosted pipeline (the Flint-written compiler
+half) keeps only one function per name, so two types cannot both have an
+`area` there. The main compiler can tell them apart by the receiver.
+Design with one implementation per name if you use the pipeline.
 
-- Expecting trait impls to live in an `impl` block (Rust style) — in Flint the impl is a free function.
-- Assuming one generic definition = one runtime function — it's per-type copies; watch binary size on generic-heavy code.
-- Forgetting that `T` must support the operations you use (`a > b` needs comparable `T`) — the error will name the operation.
+**Watch out**
 
-## Exercises
+- Expecting an `impl` block like in some languages. In Flint the
+  implementation is just a free function with the method's name.
+- Using `<T>` with operations `T` cannot do (like `>` on a kind that
+  has no ordering). The compiler will name the operation it cannot do.
+- Forgetting that each used type gets its own compiled copy — a library
+  used with ten types carries ten copies.
 
-1. Predict then run: `max(10, 2)`, `max("a", "b")` — does the second work? Why/why not?
-2. Write `fn first<T>(a: T, b: T) -> T { return a }` and call it with both `i64` and `str`.
-3. Add a `Square` struct + `area` for it. What breaks in the self-hosted pipeline (see above)? What does the C++ compiler do?
-4. Use turbofish to call `idc::<f64>(2.5)` and print it.
+**Exercises**
 
+1. Guess, then run: what does `max(10, 2)` print? What about
+   `max("a", "b")` — does it work, and why or why not?
+2. Write `fn first<T>(a: T, b: T) -> T { return a }`. Call it with whole
+   numbers and with words.
+3. Add a `Square` struct with its own `area` function. What breaks in
+   the self-hosted pipeline (see above)? What does the main compiler do?
+4. Pin the type yourself: call `idc::<f64>(2.5)` and print it.

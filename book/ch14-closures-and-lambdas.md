@@ -1,23 +1,17 @@
-```{=typst}
-#pagebreak()
-```
+# Chapter 14 — Closures and Lambdas
 
-# Chapter 14 — Closures and lambdas
+A **lambda** is a tiny unnamed function written right where you need it:
+`|x| x + x` means "a function that takes `x` and gives back `x + x`".
+A lambda can remember boxes from around it — that remembered copy is
+called a **capture**. A lambda that remembers is a **closure**.
 
+**In this chapter you will learn**
 
-- A lambda `|x| x + x` is an anonymous function value; it can be stored, passed, and called.
-- Lambdas capture surrounding variables **by value** (a snapshot at definition time).
-- Function types look like `fn(i64) -> i64`; ordinary named functions are values too.
-- A closure that *escapes* (returned, stored in a global, or retained by a callee) gets its environment heap-allocated at the escape site; frame-local closures allocate nothing. Escaped boxes are not freed yet (honest gap).
+- How to write and call a lambda
+- How captures work: the lambda keeps its own snapshot copy
+- How functions themselves can be values — passed, stored, returned
 
-| Term | Meaning |
-|---|---|
-| Lambda | An inline anonymous function (`\|x\| x * 2`) |
-| Capture | A lambda remembering variables from where it was defined |
-| Escape | A closure outliving its defining function |
-| Function value | A function used as data (passed, stored, returned) |
-
-## Lambdas and captures
+## 14.1 Lambdas remember a snapshot
 
 ```flint
 fn main() -> i64 {
@@ -37,11 +31,12 @@ fn main() -> i64 {
 200
 ```
 
-`addb` captured `base` **by value** at definition: later changes to `base`
-do not affect the closure. Parameters can be annotated: `|x: i64| x + x`.
-A lambda is a value like any other — assign it, copy it (`m = l`), call it.
+`addb` captured `base` **by value**: it took a snapshot copy (100) when
+it was made. Changing `base` later does not change what `addb` remembers.
+Parameters may carry types: `|x: i64| x + x`. A lambda is a value — you
+can store it in a box, copy it, and call it later.
 
-## Functions as values
+## 14.2 Functions are values too
 
 ```flint
 fn inc(x: i64) -> i64 { return x + 1 }
@@ -63,11 +58,12 @@ fn main() -> i64 {
 42
 ```
 
-`fn(i64) -> i64` is a type: functions taking one `i64` and returning one
-can be passed where that type is expected — including a lambda literal
-inline at the call.
+`fn(i64) -> i64` is a type that means "takes one whole number, gives one
+back". A named function (`inc`) fits that type, and so does a lambda.
+So functions can be passed to other functions, stored in boxes, and
+returned — watch:
 
-## Escaping closures
+## 14.3 A function that makes functions
 
 ```flint
 fn make_adder(k: i64) -> fn(i64) -> i64 {
@@ -91,22 +87,30 @@ fn main() -> i64 {
 42
 ```
 
-`make_adder` *escapes*. Each call creates an independent captured `k`.
-This is the honest caveat: escaped closure environments are heap-allocated
-and **not yet freed** (no closure destructor yet — creating escaping
-closures in a loop grows the heap; see Chapter 22). Frame-local closures
-allocate nothing.
+Each call to `make_adder` makes a new closure with its own captured `k`.
+`a` and `b` remember different numbers.
 
-**Common traps**
+One honest warning: a closure that **escapes** its function (returned,
+stored, handed to another function that keeps it) gets its snapshot put
+on the heap — and freed never, in this version. Making escaping closures
+in a tight loop leaks memory a little each time. Closures that stay
+inside their function cost nothing extra. (Chapter 24 threads cannot
+capture at all — entries take one plain number.)
 
-- Expecting capture-by-reference: Flint captures by value. Mutating `base` after defining `addb` does not change `addb`.
-- Passing closures to threads: thread entry takes a function pointer + one copied `i64` — no captures (Chapter 15).
-- Creating escaping closures in a hot loop (leak above) — keep them frame-local where possible.
+**Watch out**
 
-## Exercises
+- Expecting captures to see later changes. They snapshot at birth.
+  Set the box *before* making the lambda.
+- Making escaping closures in a hot loop (the leak above).
+- Trying to capture in a thread. Pass the number as the thread argument.
 
-1. Predict then run: `k = 10; c = |x| x + k; k = 100; print(c(5))` — capture timing matters. What do you get?
-2. Write `apply` twice: once passing `inc`, once passing a lambda that squares. Print both for input 9.
-3. Make `make_adder` variant `make_multiplier` returning `|x| x * k`; print `make_multiplier(6)(7)` equivalent via a variable.
-4. Spot the bug: store `a = make_adder(35)`, then call `a(7)` after `k` in caller changes — does the closure see it? Why not?
+**Exercises**
 
+1. Guess, then run: `k = 10`, `c = |x| x + k`, then `k = 100`, then
+   print `c(5)`. Snapshot or live view — which prints?
+2. Write `apply` calls: once with `inc`, once with a squaring lambda.
+   Print both results for input 9.
+3. Write `make_multiplier(k)` returning `|x| x * k`. Print
+   `make_multiplier(6)` applied to 7 (store it in a box first).
+4. Explain aloud: `a = make_adder(35)`, then the caller changes its own
+   box. Does `a` notice? Why not?
