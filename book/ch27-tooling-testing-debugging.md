@@ -1,11 +1,9 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 27 — Tooling, testing, and debugging
 
-> **Review first (from memory):**
-> 1. `flint run` vs bare `flintc` — when is each used?
-> 2. `--offline` is a flag or a subcommand?
-> 3. An escaped closure's environment: freed or not?
-
-**Must know**
 
 - Run modes: driver (`flint run`/`build`), JIT (bare `flintc`), AOT (`-o`), emit-only (`.ll`/`.o` by extension).
 - `flint-fmt` formats; `flint-doc` extracts documentation; `flint-lsp` serves the editor.
@@ -44,15 +42,15 @@ compile-only mode), context-aware completion, hover, go-to-definition and
 references **within the current file**, signature help, formatting, rename
 for top-level declarations, parameter inlay hints, folding, workspace
 symbol search, and a Run command. Its limits are stated in
-`editors/vscode/README.md` — read them before assuming a feature exists.
+its README — read it before assuming a feature exists.
 
 ## Reading diagnostics
 
 A diagnostic carries a stable code, a message, a span
 (`file:line:column`), and often a `help:` line. The catalogues are the
-reference: `docs/errors-cpp.md` (C++ compiler: 167 fixed-pattern
-diagnostics over 175 stable codes; eight codes, `E0137`–`E0144`, build
-their message at runtime) and `docs/errors.md` for the self-hosted emitter.
+reference: the C++ compiler catalogue (167 fixed-pattern diagnostics
+over 175 stable codes; eight codes, `E0137`–`E0144`, build their
+message at runtime) and the corresponding emitter catalogue.
 Warnings `W0001` (unused variable) and `W0002` (assigned, never read) share
 the catalogue but never fail a build; silence them with `--no-warn-unused`
 or by prefixing the name with `_`. The compiler's design rule is one error
@@ -92,15 +90,10 @@ earlier chapters — as indicative only.
 - Assuming a debugger exists. There is no DAP adapter; the procedure above is the workflow.
 - Quoting benchmark numbers from another device as your own.
 
-**Practice**
+## Exercises
 
 1. Run `./flintc --help` and find: the flag that skips execution after linking; the flag that runs `test_` functions; the flag that changes optimisation level.
 2. Format §27.2's examples with `flint-fmt --check` in the repo. What does it report on a deliberately mis-indented copy?
 3. Introduce three errors into a scratch program, fix them one at a time in diagnostic order.
-4. Run `bash tools/bench_compare.sh pi` and record device, date, and all five columns in your error log (Appendix E).
+4. Run `bash tools/bench_compare.sh pi` and record device, date, and all five columns in your notebook.
 
-**30-second recall**
-
-1. `.ll` vs `.o` vs executable — how chosen?
-2. `W0001` vs `E0121`: consequence difference?
-3. First debugging step, always?

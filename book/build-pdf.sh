@@ -31,11 +31,7 @@ pre = pathlib.Path(sys.argv[2]).read_text()
 s = p.read_text()
 anchor = "#outline("
 assert anchor in s, "outline not found in generated typst"
-s = s.replace(anchor, pre + "\n#pagebreak()\n" + anchor, 1)
-i = s.find(anchor)
-j = s.find(");", i)
-assert j != -1, "outline terminator not found"
-s = s[:j + 2] + "\n#pagebreak()\n" + s[j + 2:]
+s = s.replace(anchor, pre + "\n" + anchor, 1)
 p.write_text(s)
 PYEOF
 typst compile "$TMPD/book.typ" "$ROOT/book/flint-book.pdf"

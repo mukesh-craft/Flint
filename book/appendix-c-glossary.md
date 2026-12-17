@@ -1,3 +1,7 @@
+```{=typst}
+#pagebreak()
+```
+
 # Appendix C — Glossary
 
 | Term | Meaning |

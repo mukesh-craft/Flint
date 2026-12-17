@@ -1,17 +1,13 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 13 — Generics and traits
 
-> **Review first (from memory):**
-> 1. What does `for x in a` do to `a` afterwards?
-> 2. A borrow forbids what, while it lives?
-> 3. Name the three frees from Chapter 8's collections example.
-
-**Must know**
 
 - Generics: write once with `<T>`, compile a specialized copy per concrete type (**monomorphization** — zero runtime cost, no boxing).
 - Explicit type arguments: `f::<i64>(…)` pin the type when inference can't.
 - Traits are signature contracts; implementations are ordinary functions resolved by name + arity (+ receiver type in the C++ compiler).
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -105,15 +101,10 @@ allows them and filters on the receiver. Design accordingly.
 - Assuming one generic definition = one runtime function — it's per-type copies; watch binary size on generic-heavy code.
 - Forgetting that `T` must support the operations you use (`a > b` needs comparable `T`) — the error will name the operation.
 
-**Practice**
+## Exercises
 
 1. Predict then run: `max(10, 2)`, `max("a", "b")` — does the second work? Why/why not?
 2. Write `fn first<T>(a: T, b: T) -> T { return a }` and call it with both `i64` and `str`.
 3. Add a `Square` struct + `area` for it. What breaks in the self-hosted pipeline (see above)? What does the C++ compiler do?
 4. Use turbofish to call `idc::<f64>(2.5)` and print it.
 
-**30-second recall**
-
-1. Monomorphization in one sentence.
-2. Where does a trait implementation live in Flint?
-3. When do you need `::<T>`?

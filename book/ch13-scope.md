@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 13 — Scope: where names live
 
-> **Review first (from memory):**
-> 1. A closure captures `base` — by value or by reference?
-> 2. Global `mut` variables: reassignable where?
-> 3. `for x in a` spends what?
-
-**Must know**
 
 - A name declared inside a block `{ … }` dies at the closing brace.
 - Loop variables live only inside their loop.
 - Outer `mut` variables can be assigned from inner blocks; outer immutable ones cannot (error).
 - Globals (top-level declarations) live for the whole program; locals live for their function/block.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -104,15 +100,10 @@ globals, by design.
 - Assigning to an outer immutable from an inner block — declare it `mut` if it must change.
 - Expecting the loop variable after the loop — it ended with the loop; use an accumulator outside.
 
-**Practice**
+## Exercises
 
 1. Predict then run: declare `y` before the block, assign inside, print after. Which version compiles?
 2. Spot the bug: `for i in range(3) { … }` then `print(i)`. Fix by hoisting a `mut` counter if you need the final value.
 3. Shadowing probe: outer `x = 1`, inner block with a *new* `mut x = 2` declaration, print inside and after. Run it — does Flint shadow or assign? Adjust your mental model to the result.
 4. Explain aloud (60 seconds, no notes): the lifetime of a loop variable, a local, and a global.
 
-**30-second recall**
-
-1. A name declared in `{ }` — visible where?
-2. Inner block assigning outer immutable `x` → ?
-3. Loop variable after the loop → ?

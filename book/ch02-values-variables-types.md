@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 2 — Values, variables, and types
 
-> **Review first (from memory):**
-> 1. What does `fn main() -> i64` mean?
-> 2. What happens if you reassign a variable declared without `mut`?
-> 3. How do you build the compiler, and run a file with the driver?
-
-**Must know**
 
 - Every value has a **type**. Flint's core types: `i64`, `f64`, `str`, `bool`, `ptr`, `bytes`.
 - Variables are **immutable by default**; `mut` makes one changeable.
 - You rarely write types: `x = 41` infers `i64` from the value.
 - Flint reports errors loudly: wrong type, reassignment of an immutable, or a missing value is a compile error, not a silent surprise.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -127,7 +123,7 @@ Names are case-sensitive (`Total` and `total` differ).
 - Expecting `i32`/`int`/`string` types from other languages. Flint's set
   above is the whole core list.
 
-**Practice**
+## Exercises
 
 1. Predict, then run: `a = 2`, `b = 3`, print `a + b`, print `a`.
 2. Write a program with an unused variable `tmp = 9`. What warning appears?
@@ -135,8 +131,3 @@ Names are case-sensitive (`Total` and `total` differ).
 3. Spot the bug: `mut x: i64 = "hello"`. What error do you expect?
 4. Declare `price = 9.99` and print it twice. What type was inferred?
 
-**30-second recall**
-
-1. Name Flint's core types.
-2. Default: mutable or immutable? How do you opt into the other?
-3. `=` vs `==` — one sentence each.

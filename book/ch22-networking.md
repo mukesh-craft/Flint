@@ -1,17 +1,13 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 22 — Networking: HTTP clients
 
-> **Review first (from memory):**
-> 1. `sqlite_exec` success = ? Failure query = ?
-> 2. Copy a cell before what?
-> 3. NULL from SQLite reads as?
-
-**Must know**
 
 - `http_get(url, timeout_ms)` returns the body string; `http_status()` reports the HTTP status code.
 - HTTPS verification is always on; response bodies are capped at 8 MiB.
 - A status of 200 means success — everything else is a failure you handle, including total network failure (status `0`-style handling via the error flag).
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -38,7 +34,7 @@ harness (network access varies): with internet it prints `1` then `1` —
 status 200 and a non-empty body. Run it yourself with `flint run` (add
 `--link "-lcurl"` on macOS if the linker asks). The timeout argument is
 milliseconds; 15000 = 15 seconds, matching the repo's HTTPS gate
-(`tests/t_https.fl`, which also checks that a bogus host fails cleanly
+(the repository's HTTPS test also checks that a bogus host fails cleanly
 with a status, not a crash).
 
 Design rules that follow from the API shape:
@@ -47,8 +43,8 @@ Design rules that follow from the API shape:
 - **Timeouts are mandatory** — always pass one; networks hang.
 - **Prefer HTTPS** — verification is always on in this runtime; plaintext
   `http://` sends data unencrypted (fine for public reads, never for secrets).
-- `http_post` exists on the same runtime (see `tests/test_https.sh` for
-  the exact patterns) — same status-first discipline applies.
+- `http_post` exists on the same runtime — the repository's HTTPS test
+  shows the exact patterns; the same status-first discipline applies.
 
 A full networking stack (your own server, sockets programming) is beyond
 0.0.23's documented surface — this chapter covers the client side Flint
@@ -61,15 +57,10 @@ actually ships, honestly scoped.
 - Treating a failed fetch (empty body) as an empty *result set* — check status/flag first.
 - Sending secrets over `http://`.
 
-**Practice**
+## Exercises
 
 1. Run §22.1 with internet: confirm `1`/`1`. Then try `https://flint-gate.invalid/` — predict both prints, then run.
 2. Change the timeout to 1 millisecond. What status/prints result? (Race by design — observe, don't assert.)
 3. Fetch a URL you control (a local dev server if you have one) and print the first 40 bytes via `substring`.
-4. `http_post` exploration (ungraded): read `tests/test_https.sh`, run its POST case on the gate device pattern, report status only.
+4. `http_post` exploration: read the repository's HTTPS test, run its POST pattern, report the status only.
 
-**30-second recall**
-
-1. `http_get` returns what two things (and where's the second)?
-2. Timeout units and why mandatory?
-3. Status check order vs body use?

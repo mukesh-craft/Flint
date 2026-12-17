@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 11 — Memory and safety: ownership, borrows, leases
 
-> **Review first (from memory):**
-> 1. `try` on `None` — compiles? runs? outcome?
-> 2. `err_occurred()` — check it when, exactly?
-> 3. Enum equality compares what two parts?
-
-**Must know**
 
 - Assignment **moves** owned values (strings, arrays): the source name is spent.
 - `&x` borrows; while borrowed, the original can't be mutated.
 - Runtime **Aegis leases** backstop what static checking can't track: stale handles panic.
 - Bounds and overflow checks are on by default; `--unsafe` turns them off (loudly announced).
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -144,15 +140,10 @@ still a large step from C's silent corruption.
 - Forgetting the matching free (`free`, `str_free`, `vec_free`…) in loops — leaks accumulate silently in long-running programs.
 - Reaching for `--unsafe` to "fix" a panic instead of fixing the bug.
 
-**Practice**
+## Exercises
 
 1. Predict then run the move-error program. Read the compiler's exact complaint.
 2. Rewrite it legally two ways: print `y` only; or copy the value out as an `i64` first.
 3. Predict then run the borrow-error program. Which line does the compiler reject?
 4. Extend the lease demo: read via the stale `raw` *before* freeing — works. Free first, then read — panics. Run both.
 
-**30-second recall**
-
-1. `y = x` for a string does what to `x`?
-2. What does a borrow forbid while it lives?
-3. Why does the laundered-lease read panic instead of returning 123?

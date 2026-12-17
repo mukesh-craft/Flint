@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 10 — Enums and pattern matching
 
-> **Review first (from memory):**
-> 1. Struct literal: how are fields given?
-> 2. `has` before `get` — why?
-> 3. Bytes store the low bits: `300` becomes?
-
-**Must know**
 
 - `enum` lists variants; variants may carry payloads (`Some(i64)`).
 - `match` must cover **every** variant (exhaustive) and yields a value.
 - Enum equality compares tag + payload.
 - Python has no enum-match like this — it is one of Flint's defining features.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -88,15 +84,10 @@ equal payload. (Chapter 16 builds error handling on exactly this type.)
 - Comparing enums from two different enum types — tags must belong to the same enum.
 - Long `if`/`elif` chains discriminating one enum — that's `match`'s job (exhaustiveness included).
 
-**Practice**
+## Exercises
 
 1. Predict then run: match `Opt.Some(7)` returning `x * x`.
 2. Print `1` if `Color.Red == Color.Red`, else `0` — via equality, then via match.
 3. Spot the bug: match with only the `Some` arm. Read the compiler's message.
 4. Model a traffic light: enum `Light { Red, Yellow, Green }`, match printing `stop`/`slow`/`go` for `Yellow`.
 
-**30-second recall**
-
-1. Tag vs payload?
-2. Why does the compiler force every arm?
-3. `Some(42) == Some(42)` and `Some(42) == None`?

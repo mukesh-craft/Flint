@@ -1,17 +1,13 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 5 — Making decisions
 
-> **Review first (from memory):**
-> 1. What do `&&` and `||` short-circuit, and why is that useful?
-> 2. `=` vs `==` — which one asks a question?
-> 3. What does an expression return, in one sentence?
-
-**Must know**
 
 - `if` / `elif` / `else` choose a path; braces `{ }` group the statements.
 - `if` is also an *expression*: `x = if cond { a } else { b }` picks a value.
 - Conditions combine with `&&`, `||`, `!` (or `and`/`or`/`not`).
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -94,15 +90,10 @@ zero (which would panic, Chapter 3).
 - Deep `elif` ladders that should be a `match` (Chapter 9) — if you're
   comparing one variable against many constants, `match` says it better.
 
-**Practice**
+## Exercises
 
 1. Predict then run: `x = 3`; if/elif/else printing "neg"/"zero"/"pos" for `x < 0` / `x == 0` / else. Then try `x = 0` and `x = -2`.
 2. One-liner it: `sign = if n > 0 { 1 } else { if n < 0 { -1 } else { 0 } }` — wait, can if-expressions nest like that? Test it (predict first!).
 3. Spot the bug: `if x = 5 { print("five") }`. Fix it.
 4. Grade classifier: score ≥ 90 → "A", ≥ 80 → "B", ≥ 70 → "C", else "F". Print for 85.
 
-**30-second recall**
-
-1. How many branches of an if/elif/else run?
-2. What must both sides of an if-expression do?
-3. Why does `n != 0 && 100 / n > 1` not panic when `n` is 0?

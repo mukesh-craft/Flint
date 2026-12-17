@@ -1,17 +1,13 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 16 — Input, arguments, and command-line programs
 
-> **Review first (from memory):**
-> 1. `import "std.json"` — resolved relative to what, in what order?
-> 2. Flint's types: does `i32` exist?
-> 3. A moved string's old name: usable or spent?
-
-**Must know**
 
 - `input`/`input_i64`/`input_f64` read exactly one bounded line (1 MiB cap); `input_status()` reports what happened.
 - Program arguments: `arg_count()`, `get_arg(n)`, `get_argv()`.
 - The `cli_*` runtime parses flags/options with loud errors on unknown options.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -104,15 +100,10 @@ become defaults. (Run it with `--output result.txt -v` after `--`.)
 - Forgetting `str_free(name)` in loops — one leak per prompt.
 - Treating prompts as output to compare in tests: prompts go to stdout, so expected transcripts include them (`Name: hello Bo`).
 
-**Practice**
+## Exercises
 
 1. Predict then run §16.1 with stdin `Cy|7`. Then feed `Cy` only (EOF) — what prints, what exit code?
 2. Feed `[]` (empty line) as the age. Status? Message?
 3. Extend §16.2: print `arg_count()` first. Run with zero, one, and three arguments after `--`.
 4. With §16.3, run with `--bogus`. What error surfaces? (Unknown options are errors by design.)
 
-**30-second recall**
-
-1. `input_status()` — name three non-zero codes and their meanings.
-2. `get_arg(0)` is what?
-3. Why is "12abc" an error under `input_i64`, not 12?

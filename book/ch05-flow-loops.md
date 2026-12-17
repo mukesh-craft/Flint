@@ -1,17 +1,13 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 6 — Loops
 
-> **Review first (from memory):**
-> 1. `if` as an expression must produce what on both sides?
-> 2. Why is `n != 0 && 100 / n > 1` safe? (Chapter 5)
-> 3. What does a variable need to be reassignable inside a loop counter?
-
-**Must know**
 
 - `while cond { … }` repeats while the condition holds; `for i in range(n)` counts.
 - `break` exits a loop; `continue` skips to the next iteration.
 - Loop counters that change must be `mut`. Forgetting the increment is an infinite loop — the computer will happily obey forever.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -122,15 +118,10 @@ Gather everything you need in one pass.
 - Infinite loops: no progress in the body = forever. Ctrl+C is your friend while learning.
 - Iterating a collection twice with `for x in a` — plan one pass.
 
-**Practice**
+## Exercises
 
 1. Predict then run: sum of `range(1, 11)` with a `while` loop. (Answer should be 55 — check *before* running.)
 2. Print only the even numbers from 1 to 20, one per line, using `continue`.
 3. Spot the bug: `mut n = 0` then `while n < 5 { print(n) }` — what's missing? Fix it.
 4. Write the countdown from §6.2 with a `for` loop instead of `while`.
 
-**30-second recall**
-
-1. `range(3)` and `range(2, 5)` — what values?
-2. `break` vs `continue`, one line each.
-3. Why can't you `for x in a` twice?

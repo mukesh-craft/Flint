@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 10 — Handling failure
 
-> **Review first (from memory):**
-> 1. Enum equality: what does `Opt.Some(42) == Opt.Some(42)` give?
-> 2. Why must `match` cover every variant?
-> 3. What does `main`'s return value become in the terminal?
-
-**Must know**
 
 - Flint has **no exceptions and no null**. Absence/failure is a value: `Option`, a custom enum, or an error flag you check.
 - `try x` and `x?` unwrap an `Option` — and panic loudly on `None`.
 - Many runtime functions report failure through an error flag: check `err_occurred()`.
 - Unrecoverable misuse (out-of-bounds, overflow, division by zero, stale lease) **panics**: loud stop, nonzero exit, never silent corruption.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -114,15 +110,10 @@ Compare C, where most are silent memory corruption. Flint's philosophy:
 - Ignoring `err_occurred()` after file calls — you'll read an empty/garbage result as if it were data.
 - Catching panics mentally like exceptions — there is no try/catch; design so panics mean "bug".
 
-**Practice**
+## Exercises
 
 1. Predict then run: `try` on `Option.Some(5)` inside `print(...)` directly.
 2. Rewrite the panic demo with `match` so `None` prints `-1` instead. Run both versions.
 3. Read a missing file, then a real one (Chapter 17's `temp_dir()` pattern): compare `err_occurred()` after each.
 4. Spot the bug: `x = Option.None` then `print(x?)`. What happens, and what's the fix if `None` is expected here?
 
-**30-second recall**
-
-1. `try x` vs `match x` — when is each right?
-2. After a file call, which line do you never skip?
-3. Name three runtime panics from the table.

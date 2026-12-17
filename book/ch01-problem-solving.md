@@ -1,23 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 1 — Your first program
 
-> **Start here (diagnostic, 2 minutes).** No wrong answers — this places you:
-> 1. Have you ever opened a terminal (the app where you type commands like `ls`/`dir`)? 
-> 2. Can you find a file on your computer and open it in a text editor?
-> 3. True or false: "a computer does exactly what it's told, nothing more"?
->
-> If (1) is no, read the terminal box below slowly. (3) is **true**, and
-> it's the most important idea in this book: programs are precise
-> instructions. Vague instructions produce vague (wrong) results — the
-> computer never guesses what you *meant*.
-
-**Must know**
 
 - A program is a list of instructions the computer follows exactly.
 - Flint programs live in `.fl` files and start at `fn main`.
 - You build the compiler once, then run programs with `flint run` or `flintc`.
 - `print(...)` shows a value on the screen. The number `main` returns is the program's exit code (`0` = success).
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -179,7 +170,7 @@ covers the full catalog.
 - Expecting the computer to guess: `print("hello")` prints with quotes
   *removed* — the quotes mark text, they aren't printed. Check Chapter 4.
 
-**Practice**
+## Exercises
 
 1. Change the greeting to your own name. Predict, then run.
 2. Change `x` to 99. What prints? Why?
@@ -188,8 +179,3 @@ covers the full catalog.
 4. Make `main` return `3`. What exit code does the terminal report?
    (Try: `./flint run hello.fl; echo $?` on Linux/macOS.)
 
-**30-second recall**
-
-1. Where does execution start in a Flint program?
-2. What does `mut` mean, and what is the default?
-3. Name two ways to run a program, and one difference between them.

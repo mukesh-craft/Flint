@@ -1,9 +1,9 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 28 — Capstone project, and honest limits
 
-> **Review first (from memory):**
-> 1. `--emit-llvm` — flag or mistake? What selects emit form?
-> 2. `W0001` consequence for the build?
-> 3. First debugging step?
 
 ## Capstone: a word-count tool
 
@@ -60,7 +60,8 @@ from `get_arg(3)`, or make matching whole-word only (scan bytes with
 
 A book that only praises its language teaches nothing. The following are
 current, stated limits of Flint 0.0.23 — each is also recorded in
-`docs/DESIGN-PHILOSOPHY.md`, `COMPATIBILITY.md`, and the top-level README:
+the design-philosophy document, the compatibility matrix, and the
+top-level README:
 
 - **No tracing garbage collector, no exceptions, no async runtime, no
   macros or compile-time reflection.** Errors are values (`Option`,
@@ -88,18 +89,12 @@ Work through `tutorial/` (eight lessons), read `examples/` in the order
 their names suggest (start with `hello.fl`, `arrays.fl`, `structs.fl`),
 and keep the top-level `README.md` beside this book as the reference
 behind every chapter. When a claim in this book and the compiler disagree,
-the compiler is right — report it as a book bug (Appendix E error log
-doubles as a bug list).
+the compiler is right — report it as a book bug.
 
-**Practice**
+## Exercises
 
 1. Build the capstone. Verify your hand count of the sample, then run.
 2. Feed it a missing file and a missing argument. Confirm exit codes 2 and 1.
 3. Pick one limit from §28.2 and find where this book first touched it. Write one paragraph: what you would design differently, and what it would cost.
-4. Re-run the full self-test: every chapter's 30-second recall, from memory, in order. Log the gaps (Appendix E) — those are your Day+1 reviews.
+4. Re-run the full self-test: every chapter's closing questions, from memory, in order. Log the gaps — those are your priority reviews.
 
-**30-second recall**
-
-1. Capstone inputs, process, outputs?
-2. Name three deliberate non-goals.
-3. Escaped closures: allocated? freed?

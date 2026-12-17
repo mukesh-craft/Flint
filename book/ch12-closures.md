@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 12 — Closures and lambdas
 
-> **Review first (from memory):**
-> 1. Move semantics: what happens to the source after `y = x`?
-> 2. What does a borrow forbid while it lives?
-> 3. `aegis_check` returning 0 means what?
-
-**Must know**
 
 - A lambda `|x| x + x` is an anonymous function value; it can be stored, passed, and called.
 - Lambdas capture surrounding variables **by value** (a snapshot at definition time).
 - Function types look like `fn(i64) -> i64`; ordinary named functions are values too.
 - A closure that *escapes* (returned, stored in a global, or retained by a callee) gets its environment heap-allocated at the escape site; frame-local closures allocate nothing. Escaped boxes are not freed yet (honest gap).
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -107,15 +103,10 @@ allocate nothing.
 - Passing closures to threads: thread entry takes a function pointer + one copied `i64` — no captures (Chapter 14).
 - Creating escaping closures in a hot loop (leak above) — keep them frame-local where possible.
 
-**Practice**
+## Exercises
 
 1. Predict then run: `k = 10; c = |x| x + k; k = 100; print(c(5))` — capture timing matters. What do you get?
 2. Write `apply` twice: once passing `inc`, once passing a lambda that squares. Print both for input 9.
 3. Make `make_adder` variant `make_multiplier` returning `|x| x * k`; print `make_multiplier(6)(7)` equivalent via a variable.
 4. Spot the bug: store `a = make_adder(35)`, then call `a(7)` after `k` in caller changes — does the closure see it? Why not?
 
-**30-second recall**
-
-1. Capture: by value or by reference?
-2. Three things a closure (function value) can do besides being called immediately.
-3. Frame-local vs escaping closure: allocation difference?

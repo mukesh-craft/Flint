@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 21 — Database & SQL with SQLite
 
-> **Review first (from memory):**
-> 1. Queue order vs stack order?
-> 2. `sort_i64(v)` — in place or copy?
-> 3. Binary search precondition?
-
-**Must know**
 
 - Flint talks to SQLite through the runtime's Rust wrapper: `sqlite_open` / `sqlite_exec` / `sqlite_query` / `sqlite_get` / `sqlite_error` / `sqlite_close`.
 - `sqlite_exec` returns `0` for CREATE/DELETE and the rows-changed count for INSERT (3 observed); failures surface in `sqlite_error()` (a failed `sqlite_query` returns `-1`). Trust the error string, not the number.
 - Query results share one arena — copy a cell (`str_concat(x, "")`) before the next query if you need it later.
 - On macOS, add `--link "-lsqlite3"`; on Linux/Termux the toolchain finds the system library.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -62,8 +58,7 @@ Walk-through: create (idempotent), clear, insert three rows including a
 `NULL`, query ordered by quantity descending, then read cells:
 `sqlite_rows()`/`sqlite_cols()` describe the result set, `sqlite_get(r, c)`
 reads row/col (0-based). The bad query returns `-1`-style failure with
-text in `sqlite_error()` — errors are values here, never crashes (this is
-the gate fixture `tests/t_sqlite.fl`'s contract, kept deliberately).
+text in `sqlite_error()` — errors are values here, never crashes, by deliberate design.
 
 **SQL safety:** never splice untrusted input into SQL strings
 (`"SELECT * FROM t WHERE name = '" + user + "'"` is an injection hole).
@@ -85,15 +80,10 @@ daemon to install.
 - Ignoring `sqlite_error()` after a failed statement.
 - Building SQL from user input (see safety note above).
 
-**Practice**
+## Exercises
 
 1. Predict then run: change `ORDER BY qty DESC` to `ASC` — which name prints first?
 2. Insert a fourth part; predict `sqlite_rows()` before running.
 3. Query a missing table; print `sqlite_error()` directly (in the editor/terminal, not in graded output) to read the exact message.
 4. Delete the `DELETE FROM` line and run twice: predict row counts on run 2 (idempotent CREATE + repeated INSERT).
 
-**30-second recall**
-
-1. `sqlite_exec` success value?
-2. NULL cell reads as what?
-3. Why copy cells before the next query?

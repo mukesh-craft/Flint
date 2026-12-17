@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 4 — Working with text: strings
 
-> **Review first (from memory):**
-> 1. How do you declare a variable that can change?
-> 2. `=` vs `==`, one sentence each.
-> 3. What does `17 / 5` print, and why?
-
-**Must know**
 
 - Strings are `"..."` UTF-8 text. Lengths and indexes count **bytes**, not characters.
 - `{name}` inside a string interpolates a variable; `{{`/`}}` print literal braces.
 - String methods (`s.upper()`, `s.len()`…) are sugar over `str_*` functions and work in JIT and AOT.
 - Strings returned by `input()` (and some runtime calls) are heap-owned: free them with `str_free`.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -126,15 +122,10 @@ return values like `"42".to_i64()` are plain numbers, nothing to free.
 - Assuming `len()` counts characters. It counts bytes — plan indexing accordingly.
 - Interpolating expressions (`{a + b}`) — only identifiers interpolate. Compute first, bind a name, then interpolate.
 
-**Practice**
+## Exercises
 
 1. Predict then run: print the length of the 2-byte escape `é`, then print `é.upper()` — what happens to the accent?
 2. Print the literal text `{"count": 3}` (hint: double the braces).
 3. `s = "hello"`: print `s.get(1)` (a byte value) and `s.codepointat(0)`.
 4. Spot the bug: `print("sum is {a + b}")`. Fix it in two lines.
 
-**30-second recall**
-
-1. How do you print a literal `{` in a string?
-2. `len()` counts what?
-3. `s.upper()` is sugar for which call?

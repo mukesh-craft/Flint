@@ -1,3 +1,7 @@
+```{=typst}
+#pagebreak()
+```
+
 # Appendix B — Standard library index
 
 Names only — signatures and usage are taught in the chapter noted.

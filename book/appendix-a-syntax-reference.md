@@ -1,7 +1,11 @@
+```{=typst}
+#pagebreak()
+```
+
 # Appendix A — Syntax reference
 
 The program below is the reference syntax example from the top-level
-`README.md`, executed verbatim there. Read it as a catalogue: every form
+the top-level README, executed verbatim there. Read it as a catalogue: every form
 it uses is taught in the chapter noted in the forms index after it.
 Run it — its output is the exercises of Chapters 2–10 in one file.
 

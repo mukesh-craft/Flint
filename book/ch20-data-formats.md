@@ -1,17 +1,13 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 20 — Data formats: JSON, TOML, YAML, DataFrame
 
-> **Review first (from memory):**
-> 1. Stack pops in what order? Queue?
-> 2. `sort_i64` mutates or copies?
-> 3. Binary search needs what precondition?
-
-**Must know**
 
 - One dynamic-value tree underlies JSON/TOML/YAML (C parsers and pure-Flint `std.*` modules): parse → walk with accessors → encode.
 - Typed accessors (`value_as_i64(v, default)`) never coerce silently.
-- The pure-Flint DataFrame (`std.dataframe`) does CSV table work with checked, measured speed (Chapter 18 notes + `benchmarks/README.md`).
-
-**Key terms**
+- The pure-Flint DataFrame (`std.dataframe`) handles CSV tables: expression filtering, grouping, joins, and pivots (§20.2).
 
 | Term | Meaning |
 |---|---|
@@ -75,10 +71,10 @@ fn main() -> i64 {
 
 This prints the raw table, the filtered table (units ≥ 7), and revenue
 summed by region — run it and read the tables. The full demo
-(`examples/dataframe.fl`) adds joins, pivots, describe, sorting, and
-CSV/JSON round-trips. Measured vs pandas (2026-12, same-session,
-checksums matched): faster on filter/groupby/`value_counts`/`write_csv`,
-slower on CSV load — details and caveats in `benchmarks/README.md`.
+adds joins, pivots, describe, sorting, and CSV/JSON round-trips.
+Measured against pandas in December 2026 (same session, checksums
+matched): faster on filter, groupby, `value_counts`, and `write_csv`;
+slower on CSV load.
 
 **Common traps**
 
@@ -87,15 +83,10 @@ slower on CSV load — details and caveats in `benchmarks/README.md`.
 - Comparing parsed floats with `==` — prefer tolerance checks (`isclose`-style) for computed floats.
 - Reading cells after the next query on the same arena (SQLite results share one arena — Chapter 21; DataFrame strings are column-owned, free the frame once).
 
-**Practice**
+## Exercises
 
-1. Parse `{"a": [1, 2, 3]}`; print the array length via the value accessors (see `tests/t_json*.fl` for exact walk calls).
+1. Parse `{"a": [1, 2, 3]}`; print the array's length via the value accessors.
 2. Encode `{x: 1}` built by hand... (there is no literal-builder: construct via `json_build_object` per tests, or parse-then-encode a modified copy).
 3. Filter §20.2 to `region == "north"`; predict row count before running.
-4. Round-trip: `df_write_csv`-style output to a temp file (see `examples/dataframe.fl` tail), read back, print head rows.
+4. Round-trip: write the frame to a temp file, read it back, print head rows.
 
-**30-second recall**
-
-1. Parse → walk → encode: name one function at each step.
-2. `value_as_i64(v, -1)`: when is `-1` returned?
-3. DataFrame free discipline in one line?

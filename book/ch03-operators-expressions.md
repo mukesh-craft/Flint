@@ -1,17 +1,13 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 3 — Expressions and arithmetic (checked math)
 
-> **Review first (from memory):**
-> 1. What type does `x = 41` infer? What about `x = 3.5`?
-> 2. How do you make a variable changeable?
-> 3. What does `print(true)` show?
-
-**Must know**
 
 - Arithmetic: `+ - * / %`, comparison: `== != < > <= >=`, logic: `&& || !` (also `and`/`or`/`not`).
 - Integer division truncates (`17 / 5` is `3`); `%` is the C-style remainder (`-7 % 3` is `-1`).
 - Flint **checks** overflow, bounds, and division by zero by default — they panic loudly instead of corrupting silently. `--unsafe` skips the checks.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -121,15 +117,10 @@ and shift counts wrap mod 64. Compound assignment: `+= -= *= /= %=`.
 - Mixing `=` and `==` in conditions (Chapter 2's trap, repeated because
   it also compiles-then-bites in loops).
 
-**Practice**
+## Exercises
 
 1. Predict then run: `print(2 + 3 * 4 - 5)`, `print(100 / 7)`, `print(100 % 7)`, `print(-100 % 7)`.
 2. Write a program printing `1` if `n = 17` is even, else `0` (hint: `%`).
 3. Spot the bug: `x = 10 / 0`. What happens at runtime? How would you guard it with `&&`?
 4. What does `print(1.5 + 1)` show — and what type is the result? Run to check.
 
-**30-second recall**
-
-1. `17 / 5` and `-7 % 3` — results and why.
-2. Name three things that panic by default.
-3. `&&` short-circuits: complete the sentence "x != 0 && … is safe because…".

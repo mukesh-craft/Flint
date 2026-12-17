@@ -1,17 +1,13 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 19 — Data structures: stack, queue, sorting, searching
 
-> **Review first (from memory):**
-> 1. After `write_file`, which check comes first?
-> 2. `temp_dir()` — why not hardcode `/tmp`?
-> 3. `vec_pop` returns what?
-
-**Must know**
 
 - A **stack** is last-in-first-out (LIFO): `push`/`pop` on one end — a `vec` *is* a stack.
 - A **queue** is first-in-first-out (FIFO): enqueue at the back, dequeue from the front.
 - Sorting orders data for fast searching; linear search scans, binary search halves (needs sorted data).
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -125,15 +121,10 @@ fn main() -> i64 {
 - Popping/peeking an empty stack — guard with `vec_len(st) > 0` (as above).
 - Queue-by-shifting (`vec_pop` from the front doesn't exist) — head index or `flint_deque_*` (Chapter 18).
 
-**Practice**
+## Exercises
 
 1. Predict then run §19.1 with pushes 1, 2, 3, 4 — write the pop order first.
 2. Reverse `"abc"` with the stack; then reverse a palindrome and confirm it matches itself.
 3. Implement FIFO with head index over `[10, 20, 30]`: dequeue twice, print both.
 4. Linear-search `[5, 2, 9, 1]` for `7` (absent): print the index variable. Why `-1`?
 
-**30-second recall**
-
-1. Stack order in one sentence; queue order in one sentence.
-2. `sort_i64` does what to the vec?
-3. Binary search precondition?

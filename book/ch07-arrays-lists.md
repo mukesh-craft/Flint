@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 7 — Arrays, lists, vec, and the string builder
 
-> **Review first (from memory):**
-> 1. `range(10)` vs `range(1, 101)` — endpoints?
-> 2. Why must a loop accumulator be `mut`?
-> 3. `len()` on a string counts what?
-
-**Must know**
 
 - Arrays `[10, 20, 30]` are indexed from 0 and bounds-checked; `len(a)` is the count.
 - `for x in a` visits each element once and **consumes** the array.
 - `vec` is the growable list (`vec_push`/`vec_get`/`vec_pop`/`vec_len`/`vec_free`).
 - The `sb` string builder appends in place — use it instead of repeated concatenation in loops.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -116,15 +112,10 @@ programs). `sb_append_char(sb, 65)` appends the byte for `'A'`.
 - `+`-concatenating in a loop instead of `sb` — correct but quadratic.
 - Forgetting `vec_free`/`sb_free` in long-running programs.
 
-**Practice**
+## Exercises
 
 1. Predict then run: sum and product in one `for-in` pass over `[2, 3, 4]`.
 2. Build a vec of 1..5 with a `for` loop; print them back with `vec_get` in a second loop over indexes (vecs are not consumed by indexing).
 3. Spot the bug: two consecutive `for x in a` loops. Fix to one pass.
 4. Join `["a", "b", "c"]` into `"a,b,c"` with `sb` (commas between, not trailing).
 
-**30-second recall**
-
-1. Valid indexes of a 4-element array?
-2. `vec_pop` returns what?
-3. When does `sb` beat `+` concatenation?

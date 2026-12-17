@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 7 — Functions
 
-> **Review first (from memory):**
-> 1. `range(2, 5)` — which values, exactly?
-> 2. What goes wrong without progress in a `while` body?
-> 3. `break` vs `continue`?
-
-**Must know**
 
 - A function is a named, reusable block: parameters in, return value out.
 - `fn name(a: i64, b: i64) -> i64 { … }`; the last expression is the return value, or use `return`.
 - Functions can be defined in any order and can call themselves (recursion).
 - `fn test_*` functions run under `flintc --test` — your first test harness.
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -147,15 +143,10 @@ fn main() -> i64 {
 - Expecting top-level statements to run: in Flint, everything executable lives inside a function (top-level statements parse but don't execute).
 - Shadowing confusion: a parameter named like an outer variable hides the outer one inside the function.
 
-**Practice**
+## Exercises
 
 1. Predict then run: `fib(6)` by hand-trace (count the calls), then print it.
 2. Write `fn max2(a: i64, b: i64) -> i64` with early returns. Test `max2(3, 7)`, `max2(9, 9)`.
 3. Spot the bug: `fn loop(n: i64) -> i64 { loop(n) }` — what happens when called? Fix by adding a base case.
 4. Add `fn test_add()` checking `add(2, 3) == 5`; run with `--test`.
 
-**30-second recall**
-
-1. Last-expression return vs `return` keyword — when is each natural?
-2. The two ingredients every recursive function needs.
-3. How do you run this chapter's `test_` functions?

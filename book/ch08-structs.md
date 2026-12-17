@@ -1,18 +1,14 @@
+```{=typst}
+#pagebreak()
+```
+
 # Chapter 8 — Structs
 
-> **Review first (from memory):**
-> 1. `for x in a` — what happens to `a`?
-> 2. `vec_len` vs `len` on an array — same idea?
-> 3. A `mut` accumulator: needed when?
-
-**Must know**
 
 - `struct` groups named fields of possibly different types.
 - Literals name every field: `Pt { x: 3, y: 4 }`. Access with dots: `p.x`.
 - Structs are values: assigning copies the fields into a new value.
 - Python's tuple role is filled here by structs (Flint has no tuple type).
-
-**Key terms**
 
 | Term | Meaning |
 |---|---|
@@ -87,15 +83,10 @@ height." Then the code is obvious. Field types may differ per field —
 - Expecting tuple syntax (`(3, 4)`) or tuple unpacking — declare a struct instead.
 - Mutating a struct field requires the variable to be `mut` (try `mut p = Pt {…}` then `p.x = 9` in Practice).
 
-**Practice**
+## Exercises
 
 1. Predict then run: a `Book` struct (`title: str`, `pages: i64`); print pages × 2.
 2. Write `fn describe(p: Pt) -> i64` returning `p.x - p.y`; call it for `(10, 4)`.
 3. Spot the bug: `Pt { x: 1 }` (missing field). What does the compiler say?
 4. Make `p` mutable and set `p.x = 99`; print it. Now remove `mut` — what error?
 
-**30-second recall**
-
-1. Struct declaration vs literal — which names the fields?
-2. `p.x` does what?
-3. Flint tuple equivalent?
