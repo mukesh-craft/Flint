@@ -21,7 +21,11 @@ for f in $(find tests tutorial benchmarks examples stage1 agent-bench -name "*.f
   else
     "$FLINTC" stage1/lexer.fl -- "$f" > "$DIFFDIR/fl.txt" 2>/dev/null
   fi
-  if diff -q "$DIFFDIR/cpp.txt" "$DIFFDIR/fl.txt" > /dev/null; then pass=$((pass+1));
+  # Normalize CRLF (Windows text-mode stdout / CRLF checkouts) so the
+  # comparison is about the token stream, not line endings.
+  tr -d '\r' < "$DIFFDIR/cpp.txt" > "$DIFFDIR/cpp.norm"
+  tr -d '\r' < "$DIFFDIR/fl.txt" > "$DIFFDIR/fl.norm"
+  if diff -q "$DIFFDIR/cpp.norm" "$DIFFDIR/fl.norm" > /dev/null; then pass=$((pass+1));
   else echo "FAIL $f (diff)"; fail=$((fail+1)); fi
 done
 rm -rf "$DIFFDIR"

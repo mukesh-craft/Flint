@@ -1046,7 +1046,7 @@ counts — the full per-gate table — are in [`STATE.md`](STATE.md) §2.2.
 | Suite | Contents | Run |
 |---|---|---|
 | Smoke tests | 5 `.fl` files (`t_hello`, `t_arith`, `t_flow`, `t_funcs`, `t_types`) · 120 lines | `bash tests/run.sh ./flintc` |
-| Runners | `run.sh` (116) + `run_tutorial.sh` (18) + `test_registry.sh` (43) = 177 lines | `bash tests/test_registry.sh ./flintc` |
+| Runners | `run.sh` (116) + `run_tutorial.sh` (21) + `test_registry.sh` (43) = 180 lines | `bash tests/test_registry.sh ./flintc` |
 | Tutorial | 8 lessons (`01_hello`–`08_wrap`), each with `EXPECT` checks · 211 lines, 8/8 on the gate device | `bash tests/run_tutorial.sh ./flintc` |
 | Benchmark workloads | 6 shootout `.fl` + 13 `test_*` probes · 233 lines; iterative-fib set 122 lines; C/C++/Python mirrors 628 lines | `bash tools/bench_compare.sh` |
 | Safety gates | AEGIS static (63/63) · borrow/move (37/37) · ASan/UBSan sweep (10/10) · release gate · security audit | `bash tests/test_aegis.sh ./flintc` et al. — see `AGENTS.md` |

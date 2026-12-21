@@ -1,0 +1,17 @@
+# Source files are LF on every platform. Without this, Windows checkouts
+# (core.autocrlf) rewrite them to CRLF, which changes lexer column
+# accounting and breaks byte-exact output comparisons in CI.
+*.fl text eol=lf
+*.sh text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.cpp text eol=lf
+*.rs text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.py text eol=lf
+*.csv text eol=lf
