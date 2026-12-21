@@ -1061,6 +1061,14 @@ static void runLLVMOptimizations(llvm::Module* mod, llvm::OptimizationLevel leve
 //
 // Narrow by design. Publishing every symbol of a library would let a Flint
 // program resolve names it never declared.
+// True iff the block already ends with a terminator instruction. The
+// direct isTerminator() form matters: asking a BasicBlock for its
+// terminator asserts on assertion-enabled LLVM builds (MSYS2) when the
+// block is still open, while release builds return nullptr.
+static bool blockHasTerminator(const llvm::BasicBlock* bb) {
+    return bb && !bb->empty() && bb->back().isTerminator();
+}
+
 #if defined(_WIN32)
 // MinGW objects loaded into the JIT session reference the CRT __main
 // constructor walker. LLJIT's process-symbol search cannot see the exe's
@@ -1087,6 +1095,70 @@ static bool publishWinMainStub(llvm::orc::LLJIT& JIT) {
 }
 #else
 static bool publishWinMainStub(llvm::orc::LLJIT&) { return true; }
+#endif
+
+#if defined(_WIN32)
+// Exe-resident MinGW symbols the JITed runtime objects reference but
+// LLJIT's Windows process search cannot see: it finds DLL exports, not
+// statically linked libmingwex/libgcc symbols, and --export-all-symbols
+// is ignored by lld-link. Referenced here by asm label so taking their
+// address pulls them into flintc.exe at link time and yields a concrete
+// address to publish, whatever the linker does with exports.
+extern "C" {
+int flintRefMingwPrintf(const char*, ...) __asm__("__mingw_printf");
+int flintRefMingwFprintf(void*, const char*, ...) __asm__("__mingw_fprintf");
+int flintRefMingwSnprintf(char*, size_t, const char*, ...) __asm__("__mingw_snprintf");
+int flintRefMingwVprintf(const char*, void*) __asm__("__mingw_vprintf");
+double flintRefMingwStrtod(const char*, char**) __asm__("__mingw_strtod");
+void flintRefStackChkFail() __asm__("__stack_chk_fail");
+void flintRefChkStkMs() __asm__("___chkstk_ms");
+int flintRefStat64i32(const char*, void*) __asm__("stat64i32");
+extern char flintRefStackChkGuard[] __asm__("__stack_chk_guard");
+}
+static bool publishProcessSymbolsWin32(llvm::orc::LLJIT& JIT) {
+    auto pool = JIT.getExecutionSession().getSymbolStringPool();
+    auto& poolRef = *pool;
+    llvm::orc::SymbolMap syms;
+    auto publish = [&](const char* name, void* addr) {
+        if (addr)
+            syms[poolRef.intern(name)] = llvm::orc::ExecutorSymbolDef(
+                llvm::orc::ExecutorAddr::fromPtr(addr),
+                llvm::JITSymbolFlags::Callable | llvm::JITSymbolFlags::Exported);
+    };
+    publish("__mingw_printf", (void*)&flintRefMingwPrintf);
+    publish("__mingw_fprintf", (void*)&flintRefMingwFprintf);
+    publish("__mingw_snprintf", (void*)&flintRefMingwSnprintf);
+    publish("__mingw_vprintf", (void*)&flintRefMingwVprintf);
+    publish("__mingw_strtod", (void*)&flintRefMingwStrtod);
+    publish("__stack_chk_fail", (void*)&flintRefStackChkFail);
+    publish("___chkstk_ms", (void*)&flintRefChkStkMs);
+    publish("stat64i32", (void*)&flintRefStat64i32);
+    syms[poolRef.intern("__stack_chk_guard")] = llvm::orc::ExecutorSymbolDef(
+        llvm::orc::ExecutorAddr::fromPtr((void*)flintRefStackChkGuard),
+        llvm::JITSymbolFlags::Exported);
+    // DLL-resident C runtime symbols the runtime objects reference:
+    // resolve through the CRT DLLs and publish explicitly (the Windows
+    // process search does not reliably enumerate them).
+    const char* dllNames[] = {"msvcrt.dll", "ucrtbase.dll", nullptr};
+    const char* want[] = {"strdup", "rmdir", "readdir", "opendir", "closedir",
+                          "getpid", "getcwd", "unlink", "write", "chdir", nullptr};
+    for (int i = 0; dllNames[i]; i++) {
+        void* h = dlopen(dllNames[i], RTLD_LAZY | RTLD_GLOBAL);
+        if (!h) continue;
+        for (int j = 0; want[j]; j++) {
+            if (syms.find(poolRef.intern(want[j])) != syms.end()) continue;
+            publish(want[j], dlsym(h, want[j]));
+        }
+    }
+    if (syms.empty()) return true;
+    if (auto err = JIT.getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(syms)))) {
+        std::cerr << "JIT error: cannot publish process symbols: " << llvm::toString(std::move(err)) << "\n";
+        return false;
+    }
+    return true;
+}
+#else
+static bool publishProcessSymbolsWin32(llvm::orc::LLJIT&) { return true; }
 #endif
 
 static bool publishJITLibrary(llvm::orc::LLJIT& JIT,
@@ -1355,6 +1427,7 @@ static int runWithJIT(std::unique_ptr<llvm::Module> mod, std::unique_ptr<llvm::L
     }
     auto JIT = std::move(*createJIT);
     if (!publishWinMainStub(*JIT)) return 1;
+    if (!publishProcessSymbolsWin32(*JIT)) return 1;
 
     if (!loadJITObjects(*JIT, extraObjs)) return 1;
 
@@ -10438,7 +10511,7 @@ public:
         }
 
         bool hasReturnType = fn->returnType.kind != TypeKind::Void;
-        if (!builder->GetInsertBlock()->getTerminator()) {
+        if (!blockHasTerminator(builder->GetInsertBlock())) {
             if (fn->name == "main" && hasPython) {
                 auto it = functionMap.find("flint_py_fini");
                 if (it != functionMap.end()) builder->CreateCall(it->second, {});
@@ -10718,7 +10791,7 @@ public:
                     auto* rBool = emitTruthyValue(r, "logic_rtruthy");
                     if (rBool)
                         builder->CreateStore(builder->CreateZExt(rBool, i64Ty, "logic_rext"), res);
-                    if (!builder->GetInsertBlock()->getTerminator()) builder->CreateBr(mergeBB);
+                    if (!blockHasTerminator(builder->GetInsertBlock())) builder->CreateBr(mergeBB);
                     builder->SetInsertPoint(mergeBB);
                     return builder->CreateLoad(i64Ty, res, "logic_val");
                 }
@@ -11382,7 +11455,7 @@ public:
                         auto* rBool = emitTruthyValue(r, "logic_rtruthy");
                         if (rBool)
                             builder->CreateStore(builder->CreateZExt(rBool, i64Ty, "logic_rext"), res);
-                        if (!builder->GetInsertBlock()->getTerminator()) builder->CreateBr(mergeBB);
+                        if (!blockHasTerminator(builder->GetInsertBlock())) builder->CreateBr(mergeBB);
                         builder->SetInsertPoint(mergeBB);
                         return builder->CreateLoad(i64Ty, res, "logic_val");
                     }
@@ -12100,7 +12173,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         if (thenHir) emitHirStmt(thenHir);
         else emitStmt(ifs->thenBlock.get());
         symTable.exitScope();
-        if (!builder->GetInsertBlock()->getTerminator()) builder->CreateBr(mergeBB);
+        if (!blockHasTerminator(builder->GetInsertBlock())) builder->CreateBr(mergeBB);
 
         if (elseBB) {
             builder->SetInsertPoint(elseBB);
@@ -12108,7 +12181,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             if (elseHir) emitHirStmt(elseHir);
             else emitStmt(ifs->elseBlock.get());
             symTable.exitScope();
-            if (!builder->GetInsertBlock()->getTerminator()) builder->CreateBr(mergeBB);
+            if (!blockHasTerminator(builder->GetInsertBlock())) builder->CreateBr(mergeBB);
         }
 
         builder->SetInsertPoint(mergeBB);
@@ -12144,7 +12217,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             thenVal = emitBlockExpr(thenBlk);
         }
         thenLastBB = builder->GetInsertBlock();
-        if (!thenLastBB->getTerminator()) builder->CreateBr(mergeBB);
+        if (!blockHasTerminator(thenLastBB)) builder->CreateBr(mergeBB);
 
         llvm::Value* elseVal = nullptr;
         llvm::BasicBlock* elseLastBB = nullptr;
@@ -12156,7 +12229,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 elseVal = emitBlockExpr(elseBlk);
             }
             elseLastBB = builder->GetInsertBlock();
-            if (!elseLastBB->getTerminator()) builder->CreateBr(mergeBB);
+            if (!blockHasTerminator(elseLastBB)) builder->CreateBr(mergeBB);
         }
 
         builder->SetInsertPoint(mergeBB);
@@ -12463,7 +12536,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         breakStack.pop_back();
         continueStack.pop_back();
         symTable.exitScope();
-        if (!builder->GetInsertBlock()->getTerminator()) builder->CreateBr(condBB);
+        if (!blockHasTerminator(builder->GetInsertBlock())) builder->CreateBr(condBB);
 
         builder->SetInsertPoint(endBB);
     }
@@ -14265,7 +14338,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             symTable.exitScope();
             armVals.push_back(armVal);
             armEndBBs.push_back(builder->GetInsertBlock());
-            if (!builder->GetInsertBlock()->getTerminator()) {
+            if (!blockHasTerminator(builder->GetInsertBlock())) {
                 builder->CreateBr(mergeBB);
                 armReachesMerge.push_back(1);
             } else {
@@ -14463,7 +14536,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         }
 
         bool hasRet = retRt.kind != TypeKind::Void;
-        if (!builder->GetInsertBlock()->getTerminator()) {
+        if (!blockHasTerminator(builder->GetInsertBlock())) {
             if (hasRet)
                 // The null value of the return type: a generic returning
                 // an fn(...) has a POINTER return type (see the note at the
@@ -15651,7 +15724,7 @@ llvm::Value* Parser::parseExpressionEmit(int minPrec) {
                         auto* rBool = cg->emitTruthyValue(right, "logic_rtruthy");
                         if (rBool)
                             cg->builder->CreateStore(cg->builder->CreateZExt(rBool, cg->i64Ty, "logic_rext"), res);
-                        if (!cg->builder->GetInsertBlock()->getTerminator()) cg->builder->CreateBr(mergeBB);
+                        if (!blockHasTerminator(cg->builder->GetInsertBlock())) cg->builder->CreateBr(mergeBB);
                         cg->builder->SetInsertPoint(mergeBB);
                         left = cg->builder->CreateLoad(cg->i64Ty, res, "logic_val");
                     } else {
@@ -16866,7 +16939,7 @@ llvm::Value* Parser::parseMatchEmit() {
         cg->symTable.exitScope();
         armValsEmit.push_back(armVal);
         armEndEmit.push_back(cg->builder->GetInsertBlock());
-        if (!cg->builder->GetInsertBlock()->getTerminator()) {
+        if (!blockHasTerminator(cg->builder->GetInsertBlock())) {
             cg->builder->CreateBr(mergeBB);
             armReachEmit.push_back(1);
         } else {
@@ -17094,15 +17167,15 @@ void Parser::parseIfEmit() {
     cg->symTable.enterScope();
     parseBlockEmit();
     cg->symTable.exitScope();
-    if (!cg->builder->GetInsertBlock()->getTerminator()) cg->builder->CreateBr(mergeBB);
+    if (!blockHasTerminator(cg->builder->GetInsertBlock())) cg->builder->CreateBr(mergeBB);
     cg->builder->SetInsertPoint(elseBB);
     cg->symTable.enterScope();
     if (match(TokenType::KW_ELIF)) {
         parseIfEmit();
-        if (!cg->builder->GetInsertBlock()->getTerminator()) cg->builder->CreateBr(mergeBB);
+        if (!blockHasTerminator(cg->builder->GetInsertBlock())) cg->builder->CreateBr(mergeBB);
     } else if (match(TokenType::KW_ELSE)) {
         parseBlockEmit();
-        if (!cg->builder->GetInsertBlock()->getTerminator()) cg->builder->CreateBr(mergeBB);
+        if (!blockHasTerminator(cg->builder->GetInsertBlock())) cg->builder->CreateBr(mergeBB);
     } else {
         cg->builder->CreateBr(mergeBB);
     }
@@ -17132,7 +17205,7 @@ void Parser::parseWhileEmit() {
     cg->breakStack.pop_back();
     cg->continueStack.pop_back();
     cg->symTable.exitScope();
-    if (!cg->builder->GetInsertBlock()->getTerminator()) cg->builder->CreateBr(condBB);
+    if (!blockHasTerminator(cg->builder->GetInsertBlock())) cg->builder->CreateBr(condBB);
     cg->builder->SetInsertPoint(endBB);
 }
 
@@ -17187,7 +17260,7 @@ void Parser::parseForStmtEmit() {
         parseBlockEmit();
         cg->continueStack.pop_back();
         cg->breakStack.pop_back();
-        if (!cg->builder->GetInsertBlock()->getTerminator())
+        if (!blockHasTerminator(cg->builder->GetInsertBlock()))
             cg->builder->CreateBr(incrBB);
         cg->builder->SetInsertPoint(incrBB);
         {
@@ -17228,7 +17301,7 @@ void Parser::parseForStmtEmit() {
         parseBlockEmit();
         cg->continueStack.pop_back();
         cg->breakStack.pop_back();
-        if (!cg->builder->GetInsertBlock()->getTerminator())
+        if (!blockHasTerminator(cg->builder->GetInsertBlock()))
             cg->builder->CreateBr(incrBB);
         cg->builder->SetInsertPoint(incrBB);
         {
@@ -17322,7 +17395,7 @@ void Parser::parseForStmtEmit() {
     parseBlockEmit();
     cg->continueStack.pop_back();
     cg->breakStack.pop_back();
-    if (!cg->builder->GetInsertBlock()->getTerminator())
+    if (!blockHasTerminator(cg->builder->GetInsertBlock()))
         cg->builder->CreateBr(incrBB);
     cg->builder->SetInsertPoint(incrBB);
     {
@@ -23553,6 +23626,7 @@ int main(int argc, char* argv[]) {
                 .setJITTargetMachineBuilder(std::move(*JTMB)).create();
             if (!jit) { std::cerr << "JIT creation failed\n"; return 1; }
             if (!publishWinMainStub(**jit)) return 1;
+            if (!publishProcessSymbolsWin32(**jit)) return 1;
             if (!loadJITObjects(**jit, extraObjs)) return 1;
             if (auto err = (*jit)->addIRModule(llvm::orc::ThreadSafeModule(
                     llvm::CloneModule(*codegen.mod), std::make_unique<llvm::LLVMContext>()))) {
