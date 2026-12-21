@@ -826,6 +826,10 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
     // --as-needed in effect, a library whose symbols are unused leaves no
     // DT_NEEDED entry either way; deciding up front keeps the link line
     // honest and keeps the dependency off a program that does not use it.
+    // Libraries are collected here and appended AFTER the stdlib objects:
+    // archives and --as-needed resolve left-to-right, so a library named
+    // before the object that needs it is dropped (undefined symbols).
+    std::vector<std::string> pendingLibs;
     struct stat libSt;
     auto addLib = [&](const char* rel, const char* flag) {
         char full[512];
@@ -842,12 +846,12 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
         for (int i = 0; rels[i]; i++) {
             if (const char* pfx = getenv("PREFIX")) {
                 snprintf(full, sizeof full, "%s/lib/%s", pfx, rels[i]);
-                if (stat(full, &libSt) == 0) { args.push_back(full); return; }
+                if (stat(full, &libSt) == 0) { pendingLibs.push_back(full); return; }
             }
-            if (stat(rels[i], &libSt) == 0) { args.push_back(rels[i]); return; }
+            if (stat(rels[i], &libSt) == 0) { pendingLibs.push_back(rels[i]); return; }
 #if defined(_WIN32)
             snprintf(full, sizeof full, "/mingw64/lib/%s", rels[i]);
-            if (stat(full, &libSt) == 0) { args.push_back(full); return; }
+            if (stat(full, &libSt) == 0) { pendingLibs.push_back(full); return; }
 #endif
         }
         (void)flag;
@@ -865,8 +869,8 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
     // OS system libraries the runtime objects reference but the MinGW
     // linker does not pull in by default: Winsock (flint_net.o) and
     // ntdll (RtlGetVersion in flint_std.o).
-    args.push_back("-lws2_32");
-    args.push_back("-lntdll");
+    pendingLibs.push_back("-lws2_32");
+    pendingLibs.push_back("-lntdll");
 #endif
 
     // Include standard library .o files if they exist
@@ -879,6 +883,8 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
             gLastLinkObjects.push_back(libPath);
         }
     }
+
+    for (const auto& libArg : pendingLibs) args.push_back(libArg);
 
     // OpenBLAS, when it is installed. flint_blas.o references cblas_dgemm
     // weakly, so this is an optimisation rather than a requirement: without the
