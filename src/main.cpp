@@ -829,11 +829,27 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
     struct stat libSt;
     auto addLib = [&](const char* rel, const char* flag) {
         char full[512];
-        if (const char* pfx = getenv("PREFIX")) {
-            snprintf(full, sizeof full, "%s/lib/%s", pfx, rel);
-            if (stat(full, &libSt) == 0) { args.push_back(full); return; }
+        const char* rels[3] = {rel, nullptr, nullptr};
+#if defined(_WIN32)
+        // MSYS2/MinGW spellings: import library .dll.a next to the .so name.
+        static char alt[64];
+        std::string relStr(rel);
+        if (relStr.size() > 3 && relStr.compare(relStr.size() - 3, 3, ".so") == 0) {
+            snprintf(alt, sizeof alt, "%s.dll.a", relStr.substr(0, relStr.size() - 3).c_str());
+            rels[1] = alt;
         }
-        if (stat(rel, &libSt) == 0) { args.push_back(rel); return; }
+#endif
+        for (int i = 0; rels[i]; i++) {
+            if (const char* pfx = getenv("PREFIX")) {
+                snprintf(full, sizeof full, "%s/lib/%s", pfx, rels[i]);
+                if (stat(full, &libSt) == 0) { args.push_back(full); return; }
+            }
+            if (stat(rels[i], &libSt) == 0) { args.push_back(rels[i]); return; }
+#if defined(_WIN32)
+            snprintf(full, sizeof full, "/mingw64/lib/%s", rels[i]);
+            if (stat(full, &libSt) == 0) { args.push_back(full); return; }
+#endif
+        }
         (void)flag;
     };
     bool needsSqlite = false, needsCurl = false;
@@ -845,6 +861,13 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
     }
     if (needsSqlite) addLib("libsqlite3.so", "-lsqlite3");
     if (needsCurl) addLib("libcurl.so", "-lcurl");
+#if defined(_WIN32)
+    // OS system libraries the runtime objects reference but the MinGW
+    // linker does not pull in by default: Winsock (flint_net.o) and
+    // ntdll (RtlGetVersion in flint_std.o).
+    args.push_back("-lws2_32");
+    args.push_back("-lntdll");
+#endif
 
     // Include standard library .o files if they exist
     gLastLinkObjects.clear();
