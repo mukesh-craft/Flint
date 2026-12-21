@@ -147,12 +147,12 @@ jobs:
         with:
           msystem: MINGW64
           update: true
-          install: mingw-w64-x86_64-clang mingw-w64-x86_64-llvm mingw-w64-x86_64-python mingw-w64-x86_64-make mingw-w64-x86_64-rust git
+          install: mingw-w64-x86_64-clang mingw-w64-x86_64-llvm mingw-w64-x86_64-python mingw-w64-x86_64-make mingw-w64-x86_64-rust mingw-w64-x86_64-curl git
       - name: Build
         run: bash build.sh
       - name: "Windows array smoke (AOT + probes; diagnostic)"
         run: |
-          echo "PREFIX=$PREFIX"; ls /mingw64/lib/libsqlite* /mingw64/lib/libcurl* /mingw64/bin/libsqlite* /mingw64/bin/libcurl* 2>&1 | head -n 10
+          echo "PREFIX=$PREFIX"; ls /mingw64/lib/libsqlite* /mingw64/lib/libcurl* /mingw64/bin/libsqlite* /mingw64/bin/libcurl* 2>&1 | head -n 10 || true
           rc=0; ./flintc.exe tests/t_flow.fl -o ./t_flow_aot.exe && stdbuf -o0 ./t_flow_aot.exe || rc=$?; echo "AOT_RC=$rc"
           printf 'fn main() -> i64 { a = array_alloc(4); return array_len(a) }\n' > ./min_alloc.fl; rc=0; ./flintc.exe ./min_alloc.fl || rc=$?; echo "ALLOC_RC=$rc"
           printf 'fn main() -> i64 { a = array_alloc(4); return 0 }\n' > ./min_alloc0.fl; rc=0; ./flintc.exe ./min_alloc0.fl || rc=$?; echo "ALLOC0_RC=$rc"

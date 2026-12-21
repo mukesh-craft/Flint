@@ -856,11 +856,12 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
         }
         (void)flag;
 #if defined(_WIN32)
-        // Last resort for sqlite: the import library lives on the linker
-        // default search path even when our probes above miss it (MSYS2
-        // package layout varies). -lsqlite3 resolves there; a missing
-        // library would fail the link loudly instead of silently.
-        if (std::string(rel) == "libsqlite3.so") pendingLibs.push_back(flag);
+        // Last resort: native MinGW binaries get no MSYS2 path translation,
+        // so the POSIX probes above miss installed libraries. LoadLibrary
+        // uses the real Windows search path; if the DLL loads, its import
+        // library is on the linker search path too, so the -l flag resolves.
+        const char* dllProbe = (std::string(rel) == "libsqlite3.so") ? "libsqlite3-0.dll" : "libcurl-4.dll";
+        if (dlopen(dllProbe, RTLD_LAZY | RTLD_GLOBAL)) pendingLibs.push_back(flag);
 #endif
     };
     bool needsSqlite = false, needsCurl = false;
