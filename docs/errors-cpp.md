@@ -227,7 +227,9 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0332  <...> is not a known byte predicate`
 - `E0333  <...> needs a vec handle`
 - `E0334  <...> needs a raw data pointer`
+- `E0335  'extern \"C\"' is rejected under --strict-agent: declare the boundary in Flint instead`
+- `E0336  'python' blocks are rejected under --strict-agent: write the logic in Flint`
 - `W0001  unused variable ' <...> '`
 - `W0002  variable ' <...> ' is assigned but never read`
 
-Total: 169 fixed-pattern diagnostics (175 stable codes; the other 6 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).
+Total: 171 fixed-pattern diagnostics (177 stable codes; the other 6 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).

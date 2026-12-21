@@ -2692,6 +2692,12 @@ std::mutex gDiagMutex;
 // Rust-style unused-variable warnings are ON by default; --no-warn-unused
 // (or -Wno-unused) turns the lint off for generated code.
 static bool gWarnUnused = true;
+// --strict-agent: the agent build mode. --unsafe and --no-warn-unused are
+// rejected outright; extern "C" and python blocks are parse errors; and
+// the unused-variable lints (W0001/W0002) are promoted to errors, which
+// set gStrictAgentViolated so the build fails instead of running.
+static bool gStrictAgent = false;
+static bool gStrictAgentViolated = false;
 
 // JSON string escaping (the diagnostics carry source text and names).
 static std::string jsonEscape(const std::string& s) {
@@ -2738,6 +2744,20 @@ static std::string diagnosticToJson(const Diagnostic& d) {
         out += "}";
     }
     out += "]";
+    // Flat convenience fields for agents: the primary span as
+    // file/line/column, and the help text mirrored as "suggestion".
+    // Additive only -- the rustc-shaped spans/message/code stay.
+    {
+        const DiagLabel* primary = nullptr;
+        for (const auto& l : d.labels) if (l.primary && l.span.valid()) { primary = &l; break; }
+        if (!primary) for (const auto& l : d.labels) if (l.span.valid()) { primary = &l; break; }
+        if (primary) {
+            out += ",\"file\":\"" + jsonEscape(gSourceMap.filePath(primary->span.fileId)) + "\",";
+            out += "\"line\":" + std::to_string(primary->span.start.line) + ",";
+            out += "\"column\":" + std::to_string(primary->span.start.col);
+        }
+    }
+    if (!d.help.empty()) out += ",\"suggestion\":\"" + jsonEscape(d.help) + "\"";
     if (!d.help.empty()) out += ",\"help\":\"" + jsonEscape(d.help) + "\"";
     if (!d.notes.empty()) {
         out += ",\"notes\":[";
@@ -2866,7 +2886,12 @@ static void emitWarning(const char* code, const std::string& message,
                         const std::string& help) {
     Diagnostic d;
     d.code = code ? code : "";
-    d.level = "warning";
+    // --strict-agent turns the unused-variable lints into build errors:
+    // an agent-authored variable nobody reads is a bug signal, not noise.
+    bool strictError = gStrictAgent &&
+        (std::string(d.code) == "W0001" || std::string(d.code) == "W0002");
+    d.level = strictError ? "error" : "warning";
+    if (strictError) gStrictAgentViolated = true;
     d.message = message;
     DiagLabel l;
     l.primary = true;
@@ -5463,6 +5488,10 @@ public:
 
     void parseExternBlock(ProgramAST& prog) {
         advance(); // 'extern'
+        if (gStrictAgent) {
+            parseError("E0335", "'extern \"C\"' is rejected under --strict-agent: declare the boundary in Flint instead");
+            return;
+        }
         if (check(TokenType::STRING_LITERAL)) {
             std::string linkage = peek().lexeme;
             advance();
@@ -6435,6 +6464,10 @@ private:
 
     std::unique_ptr<ExprAST> parsePythonBlock() {
         advance(); // 'python'
+        if (gStrictAgent) {
+            parseError("E0336", "'python' blocks are rejected under --strict-agent: write the logic in Flint");
+            return nullptr;
+        }
         auto node = std::make_unique<PyBlockStmtAST>();
         node->loc = previous().loc;
         consume(TokenType::LBRACE, "expected '{' after 'python'");
@@ -8520,6 +8553,17 @@ public:
     std::vector<llvm::BasicBlock*> breakStack;
     std::vector<llvm::BasicBlock*> continueStack;
 
+    // Every builtin registration, in order, for --api. The unsafe-only
+    // AEGIS accessors are recorded too (marked unsafeOnly) even in a safe
+    // build, where they are not registered as callable functions.
+    struct BuiltinRecord {
+        std::string name;
+        llvm::Type* ret = nullptr;
+        std::vector<llvm::Type*> params;
+        bool variadic = false;
+        bool unsafeOnly = false;
+    };
+    std::vector<BuiltinRecord> builtinRecords;
     std::unordered_map<std::string, llvm::Function*> functionMap;
     std::unordered_set<std::string> externFunctions;
     // Trait declarations (M3/B5) and every same-name function definition
@@ -8621,6 +8665,89 @@ public:
         return Type::i64();
     }
 
+    // The --api manifest: every registered builtin with its Flint-typed
+    // signature, derived from THIS registry (the same table the parser's
+    // inference reads), so the manifest cannot drift from the compiler.
+    std::string apiManifestJson() {
+        std::vector<BuiltinRecord> recs = builtinRecords;
+        std::sort(recs.begin(), recs.end(),
+                  [](const BuiltinRecord& a, const BuiltinRecord& b) { return a.name < b.name; });
+        std::string out = "{\n  \"schema\": 1,\n  \"compiler\": \"flintc\",\n  \"version\": \"" + jsonEscape(kFlintVersion) + "\",\n  \"builtins\": [\n";
+        bool first = true;
+        for (const auto& rec : recs) {
+            if (!first) out += ",\n";
+            first = false;
+            std::string call = rec.name;
+            if (call.rfind("flint_", 0) == 0) call = call.substr(6);
+            std::string ret = typeTag(flintTypeOfLlvm(rec.ret));
+            std::string params;
+            for (size_t i = 0; i < rec.params.size(); i++) {
+                if (i) params += ", ";
+                params += typeTag(flintTypeOfLlvm(rec.params[i]));
+            }
+            if (rec.variadic) params += params.empty() ? "..." : ", ...";
+            std::string sig = call + "(" + params + ") -> " + ret;
+            out += "    {\"symbol\": \"" + jsonEscape(rec.name) + "\", \"name\": \"" + jsonEscape(call) + "\", \"arity\": " + std::to_string(rec.params.size()) + ", \"variadic\": " + (rec.variadic ? "true" : "false") + ", \"params\": [";
+            for (size_t i = 0; i < rec.params.size(); i++) {
+                if (i) out += ", ";
+                out += "\"" + jsonEscape(typeTag(flintTypeOfLlvm(rec.params[i]))) + "\"";
+            }
+            out += "], \"return\": \"" + jsonEscape(ret) + "\", \"signature\": \"" + jsonEscape(sig) + "\", \"unsafeOnly\": " + (rec.unsafeOnly ? "true" : "false") + "}";
+        }
+        out += "\n  ],\n  \"builtinCount\": " + std::to_string(recs.size()) + ",\n";
+        out += "  \"flags\": [\n";
+        static const struct { const char* flag; bool takesValue; const char* description; } kApiFlags[] = {
+            {"--api", false, "Print the machine-readable API manifest (JSON) and exit"},
+            {"--backend", true, "Codegen backend: llvm (default) or qbe"},
+            {"--build-only", false, "Build the -o artifact without running it (alias of --no-run)"},
+            {"--check-bce", false, "Report bounds-check counts; changes nothing"},
+            {"--debug", false, "Emit DWARF line tables (requires -o)"},
+            {"--dump-tokens", true, "Write the stable token dump to the given path and exit"},
+            {"--emit-hir", false, "Dump typed HIR to stdout and exit"},
+            {"--emit-interface", false, "Emit a .flint.bc program interface"},
+            {"--emit-mir", false, "Dump MIR/CFG to stdout and exit"},
+            {"--emit-signatures", false, "Write resolved fn signatures to the output path"},
+            {"--error-format", true, "Diagnostic output format: human (default) or json"},
+            {"--fast", false, "Compatibility no-op (kept for flag stability)"},
+            {"--help", false, "Print usage and exit (short: -h)"},
+            {"--lib-path", true, "Extra runtime/library search dir (repeatable)"},
+            {"--link", true, "Extra linker flags (with -o)"},
+            {"--loop-opt", false, "Loop-friendly check attributes"},
+            {"--no-run", false, "Build the -o artifact without running it"},
+            {"--no-type-check", false, "Disable the 2A type checker (differential oracle)"},
+            {"--no-warn-unused", false, "Silence the unused-variable warnings (W0001/W0002) (short: -Wno-unused)"},
+            {"--offline", false, "Registry: cache only, fail if missing"},
+            {"--opt-level", true, "Optimization level 0-3 (default 2)"},
+            {"--output", true, "Build and run (or emit) to the given path (short: -o)"},
+            {"--parallel", true, "Parallel codegen threads (capped at hw*4)"},
+            {"--print-size", false, "Report the artifact size attribution after linking"},
+            {"--print-size-json", true, "Write the size attribution as JSON to the given path"},
+            {"--release", false, "Explicit safe-mode posture (compatibility no-op)"},
+            {"--run", false, "Explicit compile+run (the default)"},
+            {"--safe", false, "Explicit safety posture: overflow checks on (the default)"},
+            {"--strict-agent", false, "Agent build mode: reject --unsafe, extern blocks and python blocks; W0001/W0002 become errors"},
+            {"--target", true, "Cross-compile target triple (requires -o; never runs)"},
+            {"--test", false, "Run test_ functions after JIT compile"},
+            {"--type-audit", false, "Report inference disagreements + 2A.1 call facts"},
+            {"--unsafe", false, "Disable overflow and bounds checks (prints a loud warning)"},
+            {"--use-interface", true, "Reuse an emitted .flint.bc interface (repeatable)"},
+            {"--verify-mir", false, "Verify MIR structure/name resolution and exit"},
+            {"--version", false, "Print the compiler version and exit (short: -V)"},
+            {"-h", false, "Print usage and exit (short for --help)"},
+            {"-o", true, "Output path (short for --output)"},
+            {"-V", false, "Print the compiler version and exit (short for --version)"},
+            {"-Wno-unused", false, "Silence the unused-variable warnings (short for --no-warn-unused)"},
+        };
+        first = true;
+        for (const auto& f : kApiFlags) {
+            if (!first) out += ",\n";
+            first = false;
+            out += "    {\"flag\": \"" + jsonEscape(f.flag) + "\", \"takesValue\": " + std::string(f.takesValue ? "true" : "false") + ", \"description\": \"" + jsonEscape(f.description) + "\"}";
+        }
+        out += "\n  ],\n  \"flagCount\": " + std::to_string(sizeof(kApiFlags) / sizeof(kApiFlags[0])) + "\n}\n";
+        return out;
+    }
+
     void initBuiltins() {
         // Idempotent: the registry of builtin TYPES must exist before the
         // parser runs (the parser's inference reads it), and the functions
@@ -8638,6 +8765,7 @@ public:
             // here makes that class of drift IMPOSSIBLE: there is one
             // registry, and the parser reads it.
             gBuiltinTypes[n] = flintTypeOfLlvm(r);
+            builtinRecords.push_back({n, r, p, va, false});
         };
         add("flint_println_i64", voidTy, {i64Ty}, false);
         add("flint_println_str", voidTy, {i8PtrTy}, false);
@@ -9062,7 +9190,13 @@ public:
         // assigned before generateDeclarations runs.
         if (!safety.overflow) {
             add("flint_aegis_read_i64_unchecked", i64Ty, {i64Ty, i64Ty}, false);
+            builtinRecords.back().unsafeOnly = true;
             add("flint_aegis_write_i64_unchecked", voidTy, {i64Ty, i64Ty, i64Ty}, false);
+            builtinRecords.back().unsafeOnly = true;
+        } else {
+            // Recorded for --api even though a safe build cannot call them.
+            builtinRecords.push_back({"flint_aegis_read_i64_unchecked", i64Ty, {i64Ty, i64Ty}, false, true});
+            builtinRecords.push_back({"flint_aegis_write_i64_unchecked", voidTy, {i64Ty, i64Ty, i64Ty}, false, true});
         }
         add("flint_aegis_len", i64Ty, {i64Ty}, false);
         add("flint_aegis_check", i64Ty, {i64Ty}, false);
@@ -17141,6 +17275,10 @@ void Parser::parseParallelForStmtEmit() {
 }
 
 void Parser::parsePythonBlockEmit() {
+    if (gStrictAgent) {
+        parseError("E0336", "'python' blocks are rejected under --strict-agent: write the logic in Flint");
+        return;
+    }
     cg->hasPython = true; markUsesPython();
     consume(TokenType::LBRACE, "expected '{' after 'python'");
     while (check(TokenType::STRING_LITERAL)) {
@@ -22146,6 +22284,7 @@ int main(int argc, char* argv[]) {
     bool versionFlag = false;
     bool emitInterfaceMode = false;
     bool emitSignaturesMode = false;
+    bool apiFlag = false; // --api: print the JSON manifest and exit
     bool emitHirMode = false;
     bool emitMirMode = false;
     bool verifyMirMode = false;
@@ -22265,6 +22404,8 @@ int main(int argc, char* argv[]) {
                              "by construction (ownership, borrow, escape, null "
                              "and divide-by-zero rules still apply)\n";
             }
+        } else if (arg == "--strict-agent") {
+            gStrictAgent = true; // agent build mode; conflicts checked after the loop
         } else if (arg == "--offline") {
             offlineMode = true;  // registry: cache only, fail if missing
         } else if (arg == "--fast") {
@@ -22367,6 +22508,8 @@ int main(int argc, char* argv[]) {
             noRunFlag = true; // keep the -o artifact, do not execute it
         } else if (arg == "--no-warn-unused" || arg == "-Wno-unused") {
             gWarnUnused = false; // silence the unused-variable lint
+        } else if (arg == "--api") {
+            apiFlag = true;
         } else if (arg == "--dump-tokens" && i + 1 < argc) {
             std::string dumpPath = argv[++i];
             auto buf = llvm::MemoryBuffer::getFile(dumpPath);
@@ -22397,6 +22540,16 @@ int main(int argc, char* argv[]) {
         std::cerr << "error: --no-run requires -o <output> (it keeps an artifact without running it)\n";
         return 1;
     }
+    // --strict-agent conflicts, checked order-independently once every flag
+    // is known: the escape hatch and the lint silencer both defeat it.
+    if (gStrictAgent && gSafetyPosture == "unsafe") {
+        std::cerr << "error: --strict-agent rejects --unsafe (overflow and bounds checks must stay on)\n";
+        return 1;
+    }
+    if (gStrictAgent && !gWarnUnused) {
+        std::cerr << "error: --strict-agent rejects --no-warn-unused (W0001/W0002 are errors in strict-agent mode)\n";
+        return 1;
+    }
 
     if (versionFlag) {
         std::cout << "flintc " << kFlintVersion << "\n";
@@ -22412,7 +22565,8 @@ int main(int argc, char* argv[]) {
             << "  flintc --emit-hir <input.fl>         (typed HIR to stdout)\n"
             << "  flintc --emit-mir <input.fl>         (MIR + CFG to stdout)\n"
             << "  flintc --verify-mir <input.fl>       (verify MIR structure + names)\n"
-            << "  flintc --use-interface <in.flint.bc> <input.fl> <out> [--link flags]\n\n"
+            << "  flintc --use-interface <in.flint.bc> <input.fl> <out> [--link flags]\n"
+            << "  flintc --api               (machine-readable manifest: builtins, signatures, flags)\n\n"
             << "A bare `flintc main.fl` compiles and runs in one step via the ORC\n"
             << "JIT, with no artifact on disk. `-o` compiles, links and then runs\n"
             << "the native executable, leaving it on disk. The output extension\n"
@@ -22449,6 +22603,7 @@ int main(int argc, char* argv[]) {
             << "SAFETY\n"
             << "  (default)                Overflow checks ON\n"
             << "  --unsafe                 Disable overflow checks\n"
+            << "  --strict-agent           Agent build mode: reject --unsafe, extern \"C\" and python blocks; W0001/W0002 become errors\n"
             << "  --safe, --release        Explicit safety posture (no-ops, compat)\n\n"
             << "DIAGNOSTICS AND MODES\n"
             << "  --check-bce              Report bounds-check counts (changes nothing)\n"
@@ -22459,11 +22614,17 @@ int main(int argc, char* argv[]) {
             << "  --print-size-json=PATH   Write the same attribution as JSON to PATH\n"
             << "  --test                   Run test_ functions after JIT compile\n"
             << "  --dump-tokens <path>     Write the stable token dump and exit\n"
+            << "  --api                    Print the API manifest as JSON to stdout and exit\n"
             << "  --run                    Explicit compile+run (the default; -o still builds)\n"
             << "  --offline                Registry: cache only, fail if missing\n"
             << "  --fast                   Compat no-op (kept for flag stability)\n"
             << "  -h, --help               This text\n"
             << "  -V, --version            Version\n";
+        return 0;
+    }
+    if (apiFlag) {
+        Codegen cg;
+        std::cout << cg.apiManifestJson();
         return 0;
     }
     if (inputPath.empty()) {
@@ -22643,7 +22804,7 @@ int main(int argc, char* argv[]) {
     // must be identical on a cold build and a warm cache, so the binary
     // shortcut is skipped. Without this, the second run printed no report at
     // all because the cached copy was restored without a link.
-    if (emitBinary && !testModeFlag && !checkBce && !gTypeAudit &&
+    if (emitBinary && !testModeFlag && !checkBce && !gTypeAudit && !gStrictAgent &&
         !gPrintSize && gPrintSizeJsonPath.empty() && cache.hasBinary(sourceHash)) {
         if (cache.loadBinary(sourceHash, outputPath)) {
             if (getenv("FLINT_LOG_CACHE"))
@@ -22670,7 +22831,7 @@ int main(int argc, char* argv[]) {
     // The type audit needs codegen to RUN, so it bypasses the module cache
     // (the same reasoning as --check-bce: a diagnostic that depends on
     // cache state is not a diagnostic).
-    if (!runMode && !testModeFlag && !checkBce && !gTypeAudit && cache.has(sourceHash)) {
+    if (!runMode && !testModeFlag && !checkBce && !gTypeAudit && !gStrictAgent && cache.has(sourceHash)) {
         llvm::LLVMContext ctx;
         if (auto cachedMod = cache.load(sourceHash, ctx)) {
             PROFILE_END(); // cache_check
@@ -22855,6 +23016,12 @@ int main(int argc, char* argv[]) {
         }
     }
     PROFILE_END(); // imports
+
+    if (gStrictAgentViolated) {
+        // W0001/W0002 fired as errors under --strict-agent (the diagnostics
+        // are already printed); an agent build with dead bindings fails.
+        return 1;
+    }
 
     if (runMode && backend == "qbe") {
         std::cerr << "error: --run requires LLVM backend (--backend llvm, the default); QBE JIT not supported\n";

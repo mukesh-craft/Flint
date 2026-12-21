@@ -33,6 +33,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: LSP server gate (unit + protocol + drift)
         run: bash tests/test_lsp.sh ./flintc
+      - name: Strict-agent gate (--strict-agent build mode)
+        run: bash tests/test_strict_agent.sh ./flintc
+      - name: API manifest gate (flintc --api)
+        run: bash tests/test_api.sh ./flintc
       - name: Prism MVP gate
         run: bash prism/tests/run.sh ./prism/prism ./flintc
       - name: Smoke tests

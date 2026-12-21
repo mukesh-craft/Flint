@@ -843,15 +843,18 @@ Known tooling gaps (do not rely on these):
 
 ## Diagnostics
 
-There is no `flintc api` command and no `llms.txt`. The diagnostic catalogs
-are the reference for what the compiler will reject:
+`flintc --api` prints the machine-readable manifest (every builtin with
+its signature, plus every CLI flag) as JSON to stdout — the reference
+agents should consult instead of guessing names. There is no `llms.txt`.
+The diagnostic catalogs are the reference for what the compiler will reject:
 
 - [`docs/errors-cpp.md`](docs/errors-cpp.md) — the C++ `flintc` you run:
-  **167 fixed-pattern diagnostics over 175 stable codes**. Eight codes
+  **171 fixed-pattern diagnostics over 177 stable codes**. Eight codes
   (E0137–E0144) build their message at runtime and appear as
   `<variable message>` in the code table; retired codes are not reused.
   The two warning codes (`W0001`, `W0002`) share the catalogue and the
-  renderer but never fail a build.
+  renderer but never fail a build (except under `--strict-agent`, where
+  they are errors).
 - [`docs/errors.md`](docs/errors.md) — the self-hosted emitter:
   **171 messages**.
 - [`docs/error-codes.csv`](docs/error-codes.csv) and
@@ -1047,7 +1050,7 @@ counts — the full per-gate table — are in [`STATE.md`](STATE.md) §2.2.
 | Tutorial | 8 lessons (`01_hello`–`08_wrap`), each with `EXPECT` checks · 211 lines, 8/8 on the gate device | `bash tests/run_tutorial.sh ./flintc` |
 | Benchmark workloads | 6 shootout `.fl` + 13 `test_*` probes · 233 lines; iterative-fib set 122 lines; C/C++/Python mirrors 628 lines | `bash tools/bench_compare.sh` |
 | Safety gates | AEGIS static (63/63) · borrow/move (37/37) · ASan/UBSan sweep (10/10) · release gate · security audit | `bash tests/test_aegis.sh ./flintc` et al. — see `AGENTS.md` |
-| Diagnostics | C++ catalog 167 fixed-pattern over 175 codes (incl. `W0001`/`W0002`) + emitter catalog 171 messages | `bash tests/test_errors_cpp.sh` · `bash tests/test_errors.sh` |
+| Diagnostics | C++ catalog 171 fixed-pattern over 177 codes (incl. `W0001`/`W0002`) + emitter catalog 171 messages | `bash tests/test_errors_cpp.sh` · `bash tests/test_errors.sh` |
 | Language features | Strings (11 string-method checks), bytes (18), bounded input (8/8), unused warnings (20), AI stack (17/17), HTTPS, Rust stdlib + FFI both directions | `bash tests/test_bytes.sh ./flintc` et al. |
 | Self-host pipeline | Stage-1 lexer differential · stage-2 parse/fixpoint · stage-3 emitter goldens · C++↔pipeline differential · driver gate | `bash tests/test_differential.sh ./flintc` et al. |
 | Tooling | LSP (35 unit tests + 59 protocol checks) · VS Code extension check · formatter gate · highlight gates | `bash tests/test_lsp.sh ./flintc` |
