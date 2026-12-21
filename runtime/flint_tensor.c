@@ -1650,7 +1650,7 @@ void flt_print_shape(void* t) {
     printf("[");
     for (int64_t i = 0; i < t_->ndim; i++) {
         if (i > 0) printf(" x ");
-        printf("%ld", (long)t_->shape[i]);
+        printf("%lld", (long long)t_->shape[i]);
     }
     printf("]\n");
 }

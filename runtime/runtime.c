@@ -47,11 +47,11 @@ void flint_panic(const char* msg) __attribute__((cold, noreturn));
 void flint_bounds_check(int64_t index, int64_t length) __attribute__((cold));
 
 void flint_print_i64(int64_t val) {
-    printf("%ld", (long)val);
+    printf("%lld", (long long)val);
 }
 
 void flint_println_i64(int64_t val) {
-    printf("%ld\n", (long)val);
+    printf("%lld\n", (long long)val);
 }
 
 void flint_println_f64(double val) {

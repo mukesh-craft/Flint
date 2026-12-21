@@ -202,8 +202,8 @@ pub extern "C" fn flint_system_cpu_count() -> i64 {
     {
         let mut info = SYSTEM_INFO_ZEROED;
         unsafe { GetSystemInfo(&mut info) };
-        return if info.dwNumberOfProcessors > 0 {
-            info.dwNumberOfProcessors as i64
+        return if info.dw_number_of_processors > 0 {
+            info.dw_number_of_processors as i64
         } else {
             -1
         };
@@ -260,8 +260,8 @@ pub extern "C" fn flint_system_memory_total() -> i64 {
     {
         let mut status = MEMORYSTATUSEX_ZEROED;
         unsafe { GlobalMemoryStatusEx(&mut status) };
-        return if status.dwTotalPhys > 0 {
-            status.dwTotalPhys as i64
+        return if status.ull_total_phys > 0 {
+            status.ull_total_phys as i64
         } else {
             -1
         };
@@ -302,7 +302,7 @@ pub extern "C" fn flint_system_memory_free() -> i64 {
     {
         let mut status = MEMORYSTATUSEX_ZEROED;
         unsafe { GlobalMemoryStatusEx(&mut status) };
-        return status.dwAvailPhys as i64;
+        return status.ull_avail_phys as i64;
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
@@ -391,14 +391,15 @@ pub extern "C" fn flint_system_os_version() -> i64 {
     }
     #[cfg(target_os = "windows")]
     {
-        let mut info: OsVersionInfoExW = OSVERSIONINFO_ZEROED;
+        let mut info: win::OsVersionInfoExW = OSVERSIONINFO_ZEROED;
         unsafe { RtlGetVersion(&mut info) };
-        let major = info.dwMajorVersion;
-        let minor = info.dwMinorVersion;
-        let build = info.dwBuildNumber;
+        let major = info.dw_major_version;
+        let minor = info.dw_minor_version;
+        let build = info.dw_build_number;
         let mut text = [0u8; 64];
         let mut n = 0usize;
         let mut put = |value: u32, dots: &mut usize| {
+            let mut value = value;
             let mut buf = [0u8; 10];
             let mut i = 0usize;
             if value == 0 {
@@ -423,7 +424,7 @@ pub extern "C" fn flint_system_os_version() -> i64 {
         if !write_out(&text[..end]) {
             return -1;
         }
-        end as i64
+        return end as i64;
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
@@ -787,7 +788,7 @@ fn read_env(key: &str) -> Option<alloc::string::String> {
     }
     // The A-variant fills bytes; reinterpret the low half as Latin-1 so paths
     // with non-ASCII characters survive as bytes rather than being mangled.
-    let bytes: Vec<u8> = buffer[..n as usize]
+    let bytes: alloc::vec::Vec<u8> = buffer[..n as usize]
         .iter()
         .map(|c| *c as u8)
         .collect();

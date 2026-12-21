@@ -698,7 +698,7 @@ void fa_print_shape(FATensor* t) {
     printf("[");
     for (int64_t i = 0; i < t->ndim; i++) {
         if (i > 0) printf(" x ");
-        printf("%ld", (long)t->shape[i]);
+        printf("%lld", (long long)t->shape[i]);
     }
     printf("]\n");
 }
