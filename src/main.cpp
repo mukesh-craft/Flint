@@ -1013,6 +1013,10 @@ static void fixWindowsSretCalls(llvm::Module* mod) {
     std::vector<Target> targets;
     for (auto& f : *mod) {
         if (!f.isDeclaration()) continue;
+        // Intrinsics (llvm.sadd.with.overflow returns {i64,i1}) are not
+        // real callees: rewriting their declarations breaks intrinsic
+        // recognition in the optimizer and the backend alike.
+        if (f.getName().starts_with("llvm.")) continue;
         bool sret = isBigStruct(f.getReturnType());
         bool hasStructParam = false;
         for (auto* p : f.getFunctionType()->params()) hasStructParam |= isBigStruct(p);
