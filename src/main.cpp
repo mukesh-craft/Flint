@@ -1130,6 +1130,7 @@ char* flintRefGetcwd(char*, size_t) __asm__("getcwd");
 int flintRefUnlink(const char*) __asm__("unlink");
 int flintRefWrite(int, const void*, size_t) __asm__("write");
 int flintRefChdir(const char*) __asm__("chdir");
+int flintRefGettimeofday(void*, void*) __asm__("gettimeofday");
 extern char flintRefStackChkGuard[] __asm__("__stack_chk_guard");
 }
 static bool publishProcessSymbolsWin32(llvm::orc::LLJIT& JIT) {
@@ -1160,6 +1161,7 @@ static bool publishProcessSymbolsWin32(llvm::orc::LLJIT& JIT) {
     publish("unlink", (void*)&flintRefUnlink);
     publish("write", (void*)&flintRefWrite);
     publish("chdir", (void*)&flintRefChdir);
+    publish("gettimeofday", (void*)&flintRefGettimeofday);
     syms[poolRef.intern("__stack_chk_guard")] = llvm::orc::ExecutorSymbolDef(
         llvm::orc::ExecutorAddr::fromPtr((void*)flintRefStackChkGuard),
         llvm::JITSymbolFlags::Weak | llvm::JITSymbolFlags::Exported);
@@ -1303,6 +1305,8 @@ static bool loadJITObjects(llvm::orc::LLJIT& JIT, const std::vector<std::string>
         candidates[2] = "/usr/lib/libsqlite3.so";
         candidates.push_back("libsqlite3.dll");
         candidates.push_back("./libsqlite3.dll");
+        candidates.push_back("libsqlite3-0.dll");
+        candidates.push_back("./libsqlite3-0.dll");
         static const char* kSqliteSymbols[] = {
             "sqlite3_open_v2", "sqlite3_close_v2", "sqlite3_prepare_v2",
             "sqlite3_step", "sqlite3_finalize", "sqlite3_column_count",
@@ -1326,6 +1330,8 @@ static bool loadJITObjects(llvm::orc::LLJIT& JIT, const std::vector<std::string>
         candidates[2] = "/usr/lib/libcurl.so";
         candidates.push_back("libcurl.dll");
         candidates.push_back("./libcurl.dll");
+        candidates.push_back("libcurl-4.dll");
+        candidates.push_back("./libcurl-4.dll");
         static const char* kCurlSymbols[] = {
             "curl_easy_init", "curl_easy_cleanup", "curl_easy_setopt",
             "curl_easy_perform", "curl_easy_getinfo", "curl_global_init",
