@@ -156,7 +156,13 @@ $CC -c $CFLAGS_RT -emit-bc runtime/runtime.c -o runtime.bc 2>/dev/null || \
 else echo "  runtime.bc up to date (skipped)"; fi
 
 echo "=== Building Flint Python runtime ==="
-PYINC=$(python3-config --includes 2>/dev/null)
+PYINC=$(python3-config --includes 2>/dev/null || true)
+# Stock macOS has no python3-config, but the CLT ships Python 3.9 headers.
+# (Without the ||true above, set -e killed the whole build here with 127
+# on any machine lacking python3-config, optional step or not.)
+if [ -z "$PYINC" ] && [ -f /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/include/python3.9/Python.h ]; then
+    PYINC="-I/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/include/python3.9"
+fi
 # Dev tooling (tools/rust). Not needed to compile Flint, only to run the gates,
 # so a failure here must not stop the build.
 if command -v cargo >/dev/null 2>&1; then

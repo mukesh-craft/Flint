@@ -1061,6 +1061,34 @@ static void runLLVMOptimizations(llvm::Module* mod, llvm::OptimizationLevel leve
 //
 // Narrow by design. Publishing every symbol of a library would let a Flint
 // program resolve names it never declared.
+#if defined(_WIN32)
+// MinGW objects loaded into the JIT session reference the CRT __main
+// constructor walker. LLJIT's process-symbol search cannot see the exe's
+// own __main under lld-link (--export-all-symbols is a GNU-ld flag and is
+// ignored there), so materialization fails with "Symbols not found:
+// [ __main ]" on Windows even though the symbol exists in flintc.exe.
+// JITed Flint/runtime code has no global constructors to walk, so a no-op
+// stub published into the session satisfies the reference deterministically
+// on every linker. Flags spelling matches publishJITLibrary below (newer
+// LLVM removed JITSymbolFlags::Global).
+static void flintJitMainStub() {}
+static bool publishWinMainStub(llvm::orc::LLJIT& JIT) {
+    auto pool = JIT.getExecutionSession().getSymbolStringPool();
+    auto& poolRef = *pool;
+    llvm::orc::SymbolMap syms;
+    syms[poolRef.intern("__main")] = llvm::orc::ExecutorSymbolDef(
+        llvm::orc::ExecutorAddr::fromPtr((void*)&flintJitMainStub),
+        llvm::JITSymbolFlags::Callable | llvm::JITSymbolFlags::Exported);
+    if (auto err = JIT.getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(syms)))) {
+        std::cerr << "JIT error: cannot publish __main stub: " << llvm::toString(std::move(err)) << "\n";
+        return false;
+    }
+    return true;
+}
+#else
+static bool publishWinMainStub(llvm::orc::LLJIT&) { return true; }
+#endif
+
 static bool publishJITLibrary(llvm::orc::LLJIT& JIT,
                               const std::vector<const char*>& candidates,
                               const std::vector<std::string>& symbols) {
@@ -1174,6 +1202,8 @@ static bool loadJITObjects(llvm::orc::LLJIT& JIT, const std::vector<std::string>
         }
         candidates[1] = "./libsqlite3.so";
         candidates[2] = "/usr/lib/libsqlite3.so";
+        candidates.push_back("libsqlite3.dll");
+        candidates.push_back("./libsqlite3.dll");
         static const char* kSqliteSymbols[] = {
             "sqlite3_open_v2", "sqlite3_close_v2", "sqlite3_prepare_v2",
             "sqlite3_step", "sqlite3_finalize", "sqlite3_column_count",
@@ -1195,6 +1225,8 @@ static bool loadJITObjects(llvm::orc::LLJIT& JIT, const std::vector<std::string>
         }
         candidates[1] = "./libcurl.so";
         candidates[2] = "/usr/lib/libcurl.so";
+        candidates.push_back("libcurl.dll");
+        candidates.push_back("./libcurl.dll");
         static const char* kCurlSymbols[] = {
             "curl_easy_init", "curl_easy_cleanup", "curl_easy_setopt",
             "curl_easy_perform", "curl_easy_getinfo", "curl_global_init",
@@ -1232,13 +1264,47 @@ static void* preloadPython() {
     static void* handle = nullptr;
     if (!done) {
         done = true;
-        const char* pyLibs[] = {"libpython3.so",     "libpython3.14.so",
-                                "libpython3.13.so",  "libpython3.12.so",
-                                "libpython3.11.so",  "libpython3.10.so",
-                                "libpython3.9.so",   "libpython.so"};
-        for (auto* lib : pyLibs) {
-            handle = dlopen(lib, RTLD_LAZY | RTLD_GLOBAL);
+        // Bare names first (system search: Linux ld cache, Windows PATH),
+        // then well-known install prefixes. macOS dyld does not search
+        // Homebrew or the CLT framework by bare name, which is why stock
+        // Macs reported "libpython not found" despite a usable Python.
+        std::vector<std::string> candidates;
+        candidates.push_back("libpython3.so");
+        for (int minor = 14; minor >= 9 && !handle; minor--) {
+            std::string v = "3." + std::to_string(minor);
+            candidates.push_back("libpython" + v + ".so");
+            candidates.push_back("libpython" + v + ".dylib");
+            candidates.push_back("libpython" + v + ".dll");
+        }
+        candidates.push_back("libpython.so");
+        candidates.push_back("python3.dll");
+        for (auto& cand : candidates) {
+            handle = dlopen(cand.c_str(), RTLD_LAZY | RTLD_GLOBAL);
             if (handle) break;
+        }
+        if (!handle) {
+            char pathbuf[512];
+            const char* prefixes[] = {"/opt/homebrew/opt", "/usr/local/opt"};
+            for (int minor = 14; minor >= 9 && !handle; minor--) {
+                std::string v = "3." + std::to_string(minor);
+                for (const char* pfx : prefixes) {
+                    snprintf(pathbuf, sizeof pathbuf, "%s/python@%s/lib/libpython%s.dylib", pfx, v.c_str(), v.c_str());
+                    handle = dlopen(pathbuf, RTLD_LAZY | RTLD_GLOBAL);
+                    if (handle) break;
+                }
+                if (!handle) {
+                    snprintf(pathbuf, sizeof pathbuf, "/opt/homebrew/lib/libpython%s.dylib", v.c_str());
+                    handle = dlopen(pathbuf, RTLD_LAZY | RTLD_GLOBAL);
+                }
+                if (!handle) {
+                    snprintf(pathbuf, sizeof pathbuf, "/usr/local/lib/libpython%s.dylib", v.c_str());
+                    handle = dlopen(pathbuf, RTLD_LAZY | RTLD_GLOBAL);
+                }
+            }
+        }
+        if (!handle) {
+            // Stock macOS: the Xcode CLT Python 3.9 framework library.
+            handle = dlopen("/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/libpython3.9.dylib", RTLD_LAZY | RTLD_GLOBAL);
         }
     }
     return handle;
@@ -1288,6 +1354,7 @@ static int runWithJIT(std::unique_ptr<llvm::Module> mod, std::unique_ptr<llvm::L
         return 1;
     }
     auto JIT = std::move(*createJIT);
+    if (!publishWinMainStub(*JIT)) return 1;
 
     if (!loadJITObjects(*JIT, extraObjs)) return 1;
 
@@ -23485,6 +23552,7 @@ int main(int argc, char* argv[]) {
             auto jit = llvm::orc::LLJITBuilder()
                 .setJITTargetMachineBuilder(std::move(*JTMB)).create();
             if (!jit) { std::cerr << "JIT creation failed\n"; return 1; }
+            if (!publishWinMainStub(**jit)) return 1;
             if (!loadJITObjects(**jit, extraObjs)) return 1;
             if (auto err = (*jit)->addIRModule(llvm::orc::ThreadSafeModule(
                     llvm::CloneModule(*codegen.mod), std::make_unique<llvm::LLVMContext>()))) {
