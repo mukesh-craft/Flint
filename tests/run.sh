@@ -11,7 +11,7 @@ check() { # $1=file $2=expected-line
     rc=$?
     if [ $rc -ne 0 ]; then echo "FAIL $file (exit $rc)"; echo "$out" | head -n 3; fail=$((fail+1)); return; fi
     if printf '%s\n' "$out" | grep -qxF -- "$want"; then pass=$((pass+1));
-    else echo "FAIL $file (missing '$want')"; echo "$out" | head -n 5; fail=$((fail+1)); fi
+    else echo "FAIL $file (missing '$want')"; echo "$out" | head -n 15; fail=$((fail+1)); fi
 }
 check tests/t_hello.fl "hello"
 check tests/t_strings.fl "json: {\"a\": 42}"

@@ -289,7 +289,7 @@ void flint_atomic_free(void* p) { free(p); }
 // and nonces. SplitMix64 seeds this from the OS.
 typedef struct { uint64_t s[4]; } FLinkRng;
 
-static uint64_t _rotl(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
+static uint64_t flint_rotl64(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
 
 static uint64_t _splitmix64(uint64_t* x) {
     uint64_t z = (*x += 0x9E3779B97F4A7C15ULL);
@@ -329,10 +329,10 @@ uint64_t flint_rng_u64(void* p) {
     FLinkRng* r = (FLinkRng*)p;
     if (!r) return 0;
     uint64_t* s = r->s;
-    const uint64_t result = _rotl(s[1] * 5, 7) * 9;
+    const uint64_t result = flint_rotl64(s[1] * 5, 7) * 9;
     const uint64_t t = s[1] << 17;
     s[2] ^= s[0]; s[3] ^= s[1]; s[1] ^= s[2]; s[0] ^= s[3];
-    s[2] ^= t;    s[3] = _rotl(s[3], 45);
+    s[2] ^= t;    s[3] = flint_rotl64(s[3], 45);
     return result;
 }
 

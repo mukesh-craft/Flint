@@ -8,6 +8,12 @@
 #include <stdarg.h>
 #include <strings.h>
 #include <time.h>
+#ifdef _WIN32
+// MSVC/MinGW secure localtime; some MinGW headers only declare it under
+// feature macros, and a compatible redeclaration is harmless.
+struct tm;
+int localtime_s(struct tm*, const time_t*);
+#endif
 
 // =========================================================================
 // Calendar
@@ -367,7 +373,16 @@ int64_t flint_tz_offset_at(const char* name, int64_t epoch) {
         if (name && strcasecmp(name, "local") == 0) {
             time_t t = (time_t)epoch;
             struct tm lt;
+#ifdef _WIN32
+            // Windows struct tm has no tm_gmtoff and no localtime_r; the
+            // CRT timezone globals give the offset directly (_timezone is
+            // seconds west of UTC at standard time).
+            extern long _timezone;
+            if (localtime_s(&lt, &t) == 0)
+                return -(int64_t)_timezone + (lt.tm_isdst > 0 ? 3600 : 0);
+#else
             if (localtime_r(&t, &lt)) return (int64_t)lt.tm_gmtoff;
+#endif
         }
         return 0;
     }
