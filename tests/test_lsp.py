@@ -141,6 +141,23 @@ def main():
           (caps.get("renameProvider") or {}).get("prepareProvider") is True)
     check("semanticTokensProvider advertised", isinstance(caps.get("semanticTokensProvider"), dict))
     check("textDocumentSync full sync", (caps.get("textDocumentSync") or {}).get("change") == 1)
+    # Regression (VS Code log 2026-12-17): vscode-languageclient iterates
+    # notebookDocumentSync.notebookSelector in preInitialize; a missing
+    # selector kills initialize with "selector is not iterable".
+    nb_sync = caps.get("notebookDocumentSync") or {}
+    nb_sel = nb_sync.get("notebookSelector")
+    check("notebookDocumentSync carries a notebookSelector",
+          isinstance(nb_sel, list) and len(nb_sel) == 1
+          and nb_sel[0].get("notebook") == "flint-notebook"
+          and nb_sel[0].get("cells", [{}])[0].get("language") == "flint"
+          and nb_sync.get("save") is True,
+          json.dumps(nb_sync)[:200])
+    # Regression (VS Code log 2026-12-21): the advertised server command must
+    # not equal the client-registered "flint.exportLsif", or
+    # vscode-languageclient throws "command already exists" at initialize.
+    check("executeCommand ids avoid client command collision",
+          (caps.get("executeCommandProvider") or {}).get("commands") == ["flint.exportLsifToFile"],
+          json.dumps(caps.get("executeCommandProvider"))[:160])
     check("serverInfo names the server",
           (init or {}).get("result", {}).get("serverInfo", {}).get("name") == "flint-lsp-rs")
 
@@ -451,7 +468,7 @@ def main():
     # LSIF export writes a file whose first element is metaData.
     lsif_path = os.path.join(tempfile.mkdtemp(prefix="flint-lsif-"), "index.lsif")
     ex = c.request("workspace/executeCommand", {
-        "command": "flint.exportLsif", "arguments": [lsif_path]})
+        "command": "flint.exportLsifToFile", "arguments": [lsif_path]})
     lsif_ok = False
     try:
         with open(lsif_path) as fh:
@@ -459,7 +476,7 @@ def main():
         lsif_ok = first.get("type") == "metaData"
     except Exception:
         lsif_ok = False
-    check("executeCommand flint.exportLsif writes LSIF", lsif_ok, json.dumps(ex)[:200])
+    check("executeCommand flint.exportLsifToFile writes LSIF", lsif_ok, json.dumps(ex)[:200])
 
     # didChange must refresh diagnostics (full sync).
     c.notify("textDocument/didChange", {

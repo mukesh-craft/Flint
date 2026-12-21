@@ -449,8 +449,8 @@ fn handle(state: &ServerState, msg: &Value) -> Option<Value> {
                         "callHierarchyProvider": true,
                         "typeHierarchyProvider": true,
                         "inlineCompletionProvider": {"triggerCharacters": ["\n"]},
-                        "notebookDocumentSync": {"openClose": true, "change": true, "save": true},
-                        "executeCommandProvider": {"commands": ["flint.exportLsif"]}
+                        "notebookDocumentSync": {"id": "flint-notebook", "notebookSelector": [{"notebook": "flint-notebook", "cells": [{"language": "flint"}]}], "save": true},
+                        "executeCommandProvider": {"commands": ["flint.exportLsifToFile"]}
                     },
                     "serverInfo": {"name": "flint-lsp-rs", "version": env!("CARGO_PKG_VERSION")}
                 }),
@@ -662,7 +662,7 @@ fn handle(state: &ServerState, msg: &Value) -> Option<Value> {
         "notebookDocument/didSave" => None,
         "workspace/executeCommand" => {
             let command = params.get("command").and_then(|c| c.as_str()).unwrap_or("");
-            if command == "flint.exportLsif" {
+            if command == "flint.exportLsifToFile" {
                 let out_path = params
                     .get("arguments")
                     .and_then(|a| a.as_array())
@@ -2008,8 +2008,19 @@ mod tests {
         assert_eq!(caps["typeHierarchyProvider"], true);
         assert_eq!(caps["semanticTokensProvider"]["legend"]["tokenTypes"].as_array().unwrap().len(), 8);
         assert!(caps["inlineCompletionProvider"].is_object());
-        assert!(caps["notebookDocumentSync"].is_object());
-        assert_eq!(caps["executeCommandProvider"]["commands"][0], "flint.exportLsif");
+        // Regression: vscode-languageclient's notebook preInitialize iterates
+        // notebookSelector; without it initialize dies with
+        // "selector is not iterable" before any feature registers.
+        assert_eq!(caps["notebookDocumentSync"]["save"], true);
+        let nb_sel = caps["notebookDocumentSync"]["notebookSelector"].as_array().unwrap();
+        assert_eq!(nb_sel.len(), 1);
+        assert_eq!(nb_sel[0]["notebook"], "flint-notebook");
+        assert_eq!(nb_sel[0]["cells"][0]["language"], "flint");
+        // The server command id must differ from the client-registered VS Code
+        // command "flint.exportLsif": vscode-languageclient registers every
+        // advertised command as a VS Code command and throws
+        // "command already exists" on collision, killing initialize.
+        assert_eq!(caps["executeCommandProvider"]["commands"][0], "flint.exportLsifToFile");
         assert_eq!(caps["inlayHintProvider"], true);
         assert_eq!(caps["textDocumentSync"]["change"], 1);
         assert_eq!(reply["result"]["serverInfo"]["name"], "flint-lsp-rs");
@@ -2242,7 +2253,7 @@ mod tests {
         let reply = handle(
             &state,
             &json!({"jsonrpc":"2.0","id":54,"method":"workspace/executeCommand","params":{
-                "command": "flint.exportLsif", "arguments": []
+                "command": "flint.exportLsifToFile", "arguments": []
             }}),
         )
         .unwrap();

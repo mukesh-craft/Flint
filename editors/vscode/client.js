@@ -11,6 +11,23 @@ const vscode = require("vscode");
 const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 
 let client;
+let clientRunning = false;
+
+// Workspace Trust: the extension declares "limited" untrusted-workspace
+// support, so it activates (and contributes the Flint grammar) even in
+// Restricted Mode -- without this, VS Code disables the extension wholesale
+// and .fl files silently fall back to Plain Text. Everything that spawns
+// a process (flint-lsp, flintc, notebook cells) stays paused until the
+// user trusts the folder; highlighting never needs trust.
+function isTrusted() {
+  return vscode.workspace.isTrusted !== false;
+}
+
+function warnUntrusted(what) {
+  vscode.window.showWarningMessage(
+    "Flint: " + what + " needs a trusted folder. The language server is paused in Restricted Mode -- click Trust in the banner above to enable it. Syntax highlighting still works."
+  );
+}
 
 function expandWorkspace(value) {
   // VS Code does not substitute ${workspaceFolder} in arbitrary settings,
@@ -33,7 +50,11 @@ function serverCommand(context) {
   // Otherwise the server bundled in bin/ wins over PATH, so a packaged
   // extension works with zero configuration on any machine.
   const bundled = `${context.extensionPath}/bin/flint-lsp`;
-  return fs.existsSync(bundled) ? bundled : "flint-lsp";
+  // existsSync alone is not enough: a packaged binary that lost its
+  // executable bit (or is a placeholder file) fails to spawn with a
+  // cryptic "couldn't create connection to server". Prefer an actually
+  // executable bundled server, else fall back to PATH ("anywhere" runs).
+  return isExecutableFile(bundled) ? bundled : "flint-lsp";
 }
 
 let flintTerminal;
@@ -72,6 +93,10 @@ function resolveFlintcPath() {
 // .flint/bin/<name> and runs the artifact (-o builds and runs). POSIX
 // shell syntax: terminals on Linux/macOS/Termux.
 function runFlintFile(context, uriArg) {
+  if (!isTrusted()) {
+    warnUntrusted("Running a Flint file");
+    return;
+  }
   let target = null;
   if (typeof uriArg === "string" && uriArg) {
     target = vscode.Uri.parse(uriArg);
@@ -124,6 +149,17 @@ function startKernel(context) {
         for (const cell of cells) {
           const execution = controller.createNotebookCellExecution(cell);
           execution.start(Date.now());
+          if (!isTrusted()) {
+            const trustMsg = "Flint: notebook execution needs a trusted folder (Restricted Mode is on). Click Trust in the banner above, then run the cell again.";
+            await execution.replaceOutput([
+              new vscode.NotebookCellOutput([
+                vscode.NotebookCellOutputItem.text(trustMsg),
+                vscode.NotebookCellOutputItem.error({ name: "FlintError", message: trustMsg }),
+              ]),
+            ]);
+            execution.end(false);
+            continue;
+          }
           const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flint-nb-"));
           const src = path.join(dir, "cell.fl");
           const bin = path.join(dir, "cell");
@@ -166,10 +202,12 @@ function startKernel(context) {
   }
 }
 
-function start(context) {
+let outputChannel;
+
+function ensureClient(context) {
+  if (client) return client;
   const config = vscode.workspace.getConfiguration("flint.lsp");
   const args = (config.get("arguments", ["--flintc", "flintc"]) || []).map(expandWorkspace);
-
   // stdio transport: the server owns stdout, so nothing here may print to it.
   const serverOptions = {
     run: { command: serverCommand(context), args, transport: TransportKind.stdio },
@@ -180,27 +218,67 @@ function start(context) {
       options: { cwd: context.extensionPath },
     },
   };
-
+  if (!outputChannel) {
+    outputChannel = vscode.window.createOutputChannel("Flint Language Server");
+  }
   const clientOptions = {
     documentSelector: [{ scheme: "file", language: "flint" }],
     synchronize: {
       configurationSection: "flint",
       fileEvents: vscode.workspace.createFileSystemWatcher("**/*.fl"),
     },
-    outputChannel: vscode.window.createOutputChannel("Flint Language Server"),
+    outputChannel,
   };
+  client = new LanguageClient("flintLsp", "flint-lsp", serverOptions, clientOptions);
+  context.subscriptions.push(client);
+  return client;
+}
+
+async function startClient(context) {
+  if (!isTrusted()) {
+    warnUntrusted("Starting flint-lsp");
+    return;
+  }
+  if (clientRunning) return;
+  const c = ensureClient(context);
+  try {
+    await c.start();
+    clientRunning = true;
+  } catch (e) {
+    clientRunning = false;
+    // Drop the half-initialized client so Restart builds a clean one.
+    try { c.dispose(); } catch (_) {}
+    if (client === c) client = undefined;
+    vscode.window.showErrorMessage(
+      "Flint language server failed to start: " + (e && e.message ? e.message : e) + ". Run Flint: Restart Language Server after fixing the server path."
+    );
+  }
+}
+
+function start(context) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand("flint.runCurrentFile", (uri) => runFlintFile(context, uri))
   );
   context.subscriptions.push(
     vscode.commands.registerCommand("flint.restartLanguageServer", async () => {
+      if (!isTrusted()) {
+        warnUntrusted("Restarting the language server");
+        return;
+      }
       try {
-        await client.stop();
-        await client.start();
-        vscode.window.showInformationMessage("Flint: language server restarted");
+        if (client) {
+          try { await client.stop(); } catch (_) {}
+          try { client.dispose(); } catch (_) {}
+          client = undefined;
+          clientRunning = false;
+        }
+        await startClient(context);
+        if (clientRunning) {
+          vscode.window.showInformationMessage("Flint: language server restarted");
+        }
       } catch (e) {
-        vscode.window.showErrorMessage(`Flint: language server restart failed: ${e && e.message ? e.message : e}`);
+        vscode.window.showErrorMessage("Flint: language server restart failed: " + (e && e.message ? e.message : e));
       }
     })
   );
@@ -212,9 +290,13 @@ function start(context) {
         filters: { "LSIF": ["lsif"] },
       });
       if (!picked) return;
+      if (!client || !clientRunning) {
+        vscode.window.showErrorMessage("Flint: language server is not running. Trust this folder or run Flint: Restart Language Server first.");
+        return;
+      }
       try {
         await client.sendRequest("workspace/executeCommand", {
-          command: "flint.exportLsif",
+          command: "flint.exportLsifToFile",
           arguments: [picked.fsPath],
         });
         vscode.window.showInformationMessage(`Flint: LSIF index written to ${picked.fsPath}`);
@@ -224,19 +306,25 @@ function start(context) {
     })
   );
   startKernel(context);
-  client = new LanguageClient("flintLsp", "flint-lsp", serverOptions, clientOptions);
-  context.subscriptions.push(client);
-  const started = client.start();
-  started.catch((e) => {
-    vscode.window.showErrorMessage(
-      `Flint language server failed to start: ${e && e.message ? e.message : e}`
+  if (typeof vscode.workspace.onDidGrantWorkspaceTrust === "function") {
+    context.subscriptions.push(
+      vscode.workspace.onDidGrantWorkspaceTrust(() => { void startClient(context); })
     );
-  });
-  return started;
+  }
+  // A failed (or trust-paused) start must not fail activation itself:
+  // rejecting here made VS Code report "Activating extension failed" and
+  // dropped every command registered above. startClient resolves either way.
+  return startClient(context);
 }
 
 function deactivate() {
-  return client ? client.stop() : undefined;
+  if (!client || !clientRunning) return undefined;
+  clientRunning = false;
+  try {
+    return client.stop();
+  } catch (_) {
+    return undefined;
+  }
 }
 
 module.exports = { activate: start, deactivate };

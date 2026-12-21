@@ -78,7 +78,7 @@ chmod +x "$PREFIX/bin/"* 2>/dev/null || true
 if [ "$NO_LINKS" != "1" ]; then
     LINKDIR="$HOME/.local/bin"
     mkdir -p "$LINKDIR"
-    for b in flintc flint flint-fmt; do
+    for b in flintc flint flint-fmt flint-lsp; do
         [ -x "$PREFIX/bin/$b" ] || continue
         target="$LINKDIR/$b"
         if [ -e "$target" ] && [ ! -L "$target" ]; then

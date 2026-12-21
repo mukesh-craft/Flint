@@ -26,6 +26,13 @@
     "onCommand:flint.runCurrentFile"
   ],
   "main": "./client.js",
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Flint syntax highlighting works in Restricted Mode (the window banner). The language server, Run command, and notebook kernel compile and run code, so they start only after you trust the folder."
+    }
+  },
   "contributes": {
     "languages": [
       {
