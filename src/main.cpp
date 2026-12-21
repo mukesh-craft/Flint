@@ -989,69 +989,99 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
 // the entry block, call, load. Flint-defined functions keep the bare
 // form on both sides, so they stay consistent with themselves.
 static void fixWindowsSretCalls(llvm::Module* mod) {
+    // Windows MS-ABI vs Flint's bare struct declarations. Clang/rustc
+    // frontends emit explicit sret/byval attributes for >8-byte struct
+    // returns/arguments; Flint declares them bare, and LLVM's Windows
+    // backend then lowers bare struct returns/arguments register-style
+    // (measured: llc passes rcx=4 where the callee expects an sret
+    // pointer, and materializes insertvalue-built byval arguments by
+    // dereferencing the field values). The callees were compiled for the
+    // frontend form, so rewrite external declarations to match at the
+    // machine level WITHOUT struct SSA values crossing the boundary:
+    //   * returns: void f(ptr sret, ...) + caller-side slot load
+    //   * params:  ptr (byval in the machine ABI is exactly a pointer to
+    //              a copy in rcx) + caller-side temp alloca stores
+    // Flint-defined functions keep the bare form on both sides.
     auto triple = llvm::Triple(mod->getTargetTriple());
     if (!triple.isOSWindows()) return;
     auto& ctx = mod->getContext();
     const auto& dl = mod->getDataLayout();
-    std::vector<llvm::Function*> targets;
+    auto isBigStruct = [&](llvm::Type* t) {
+        return t->isStructTy() && dl.getTypeStoreSize(t) > 8;
+    };
+    struct Target { llvm::Function* decl; llvm::Type* retTy; bool sret; };
+    std::vector<Target> targets;
     for (auto& f : *mod) {
         if (!f.isDeclaration()) continue;
-        auto* ret = f.getReturnType();
-        if (ret->isStructTy() && dl.getTypeStoreSize(ret) > 8) targets.push_back(&f);
-    }
-    // Struct-by-value PARAMETERS have the mirror problem: clang/rustc
-    // callees expect a byval pointer to a copy, while a bare declaration
-    // is lowered register-style by the Windows backend. Add the byval
-    // attribute the frontends emit; the backend then lowers existing
-    // call sites consistently with no call rewriting needed.
-    for (auto& f : *mod) {
-        if (!f.isDeclaration()) continue;
-        bool isTarget = false;
-        for (auto* t : targets) if (t == &f) { isTarget = true; break; }
-        if (isTarget) continue;
-        unsigned idx = 0;
-        for (auto* p : f.getFunctionType()->params()) {
-            if (p->isStructTy() && dl.getTypeStoreSize(p) > 8 && !f.getParamByValType(idx))
-                f.addParamAttr(idx, llvm::Attribute::getWithByValType(ctx, p));
-            idx++;
-        }
+        bool sret = isBigStruct(f.getReturnType());
+        bool hasStructParam = false;
+        for (auto* p : f.getFunctionType()->params()) hasStructParam |= isBigStruct(p);
+        if (sret || hasStructParam) targets.push_back({&f, f.getReturnType(), sret});
     }
     std::unordered_map<llvm::Function*, llvm::Value*> slots;
-    for (auto* decl : targets) {
-        auto* retTy = decl->getReturnType();
+    auto entryAlloca = [&](llvm::Function* fn, llvm::Type* ty, const char* name) {
+        auto& entry = fn->getEntryBlock();
+        llvm::IRBuilder<> eb(&entry, entry.begin());
+        return eb.CreateAlloca(ty, nullptr, name);
+    };
+    for (auto& t : targets) {
+        auto* decl = t.decl;
         std::string name = decl->getName().str();
+        auto* fnTy = decl->getFunctionType();
+        auto* ptrTy = llvm::PointerType::get(ctx, 0);
         llvm::SmallVector<llvm::Type*, 4> paramTys;
-        paramTys.push_back(llvm::PointerType::get(ctx, 0));
-        for (auto* p : decl->getFunctionType()->params()) paramTys.push_back(p);
-        auto* newTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), paramTys, decl->getFunctionType()->isVarArg());
-        auto* newDecl = llvm::Function::Create(newTy, llvm::GlobalValue::ExternalLinkage, name + ".sret.tmp", mod);
-        newDecl->addParamAttr(0, llvm::Attribute::getWithStructRetType(ctx, retTy));
-        {
-            unsigned pidx = 1;
-            for (auto* p : decl->getFunctionType()->params()) {
-                if (p->isStructTy() && dl.getTypeStoreSize(p) > 8)
-                    newDecl->addParamAttr(pidx, llvm::Attribute::getWithByValType(ctx, p));
-                pidx++;
-            }
-        }
+        if (t.sret) paramTys.push_back(ptrTy);
+        for (auto* p : fnTy->params()) paramTys.push_back(isBigStruct(p) ? ptrTy : p);
+        auto* newTy = llvm::FunctionType::get(t.sret ? llvm::Type::getVoidTy(ctx) : fnTy->getReturnType(),
+                                              paramTys, fnTy->isVarArg());
+        auto* newDecl = llvm::Function::Create(newTy, llvm::GlobalValue::ExternalLinkage, name + ".winabi.tmp", mod);
+        if (t.sret)
+            newDecl->addParamAttr(0, llvm::Attribute::getWithStructRetType(ctx, t.retTy));
         std::vector<llvm::CallInst*> calls;
         for (auto* u : decl->users()) if (auto* ci = llvm::dyn_cast<llvm::CallInst>(u)) calls.push_back(ci);
         for (auto* call : calls) {
             auto* parentFn = call->getFunction();
-            auto* slot = slots[parentFn];
-            if (!slot) {
-                auto& entry = parentFn->getEntryBlock();
-                llvm::IRBuilder<> eb(&entry, entry.begin());
-                slot = eb.CreateAlloca(retTy, nullptr, "sret.slot");
-                slots[parentFn] = slot;
-            }
             llvm::IRBuilder<> b(call);
             llvm::SmallVector<llvm::Value*, 4> args;
-            args.push_back(slot);
-            for (auto& a : call->args()) args.push_back(a.get());
-            b.CreateCall(newDecl, args);
-            auto* loaded = b.CreateLoad(retTy, slot, "sret.load");
-            call->replaceAllUsesWith(loaded);
+            llvm::Value* slot = nullptr;
+            if (t.sret) {
+                slot = slots[parentFn];
+                if (!slot) { slot = entryAlloca(parentFn, t.retTy, "sret.slot"); slots[parentFn] = slot; }
+                args.push_back(slot);
+            }
+            unsigned ai = 0;
+            for (auto& op : call->args()) {
+                auto* argTy = op->getType();
+                if (isBigStruct(argTy)) {
+                    auto* structTy = llvm::cast<llvm::StructType>(argTy);
+                    auto* temp = entryAlloca(parentFn, structTy, "byval.tmp");
+                    for (unsigned fi = 0; fi < structTy->getNumElements(); fi++) {
+                        auto* fv = b.CreateExtractValue(op.get(), {fi});
+                        auto* gep = b.CreateStructGEP(structTy, temp, fi);
+                        b.CreateStore(fv, gep);
+                    }
+                    args.push_back(temp);
+                } else {
+                    args.push_back(op.get());
+                }
+                ai++;
+            }
+            auto* newCall = b.CreateCall(newDecl, args);
+            if (t.sret) {
+                // Load field-wise onto a zero base (never poison): the
+                // backend materializes poison-based insertvalue chains by
+                // copying through the field pointers.
+                auto* structTy = llvm::cast<llvm::StructType>(t.retTy);
+                llvm::Value* loaded = llvm::ConstantAggregateZero::get(t.retTy);
+                for (unsigned fi = 0; fi < structTy->getNumElements(); fi++) {
+                    auto* gep = b.CreateStructGEP(t.retTy, slot, fi);
+                    auto* fv = b.CreateLoad(structTy->getElementType(fi), gep);
+                    loaded = b.CreateInsertValue(loaded, fv, {fi});
+                }
+                call->replaceAllUsesWith(loaded);
+            } else {
+                call->replaceAllUsesWith(newCall);
+            }
         }
         for (auto* call : calls) call->eraseFromParent();
         decl->eraseFromParent();
