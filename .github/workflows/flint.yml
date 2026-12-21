@@ -152,12 +152,13 @@ jobs:
         run: bash build.sh
       - name: "Windows array smoke (AOT + probes; diagnostic)"
         run: |
+          echo "PREFIX=$PREFIX"; ls /mingw64/lib/libsqlite* /mingw64/lib/libcurl* /mingw64/bin/libsqlite* /mingw64/bin/libcurl* 2>&1 | head -n 10
           rc=0; ./flintc.exe tests/t_flow.fl -o ./t_flow_aot.exe && stdbuf -o0 ./t_flow_aot.exe || rc=$?; echo "AOT_RC=$rc"
           printf 'fn main() -> i64 { a = array_alloc(4); return array_len(a) }\n' > ./min_alloc.fl; rc=0; ./flintc.exe ./min_alloc.fl || rc=$?; echo "ALLOC_RC=$rc"
           printf 'fn main() -> i64 { a = array_alloc(4); return 0 }\n' > ./min_alloc0.fl; rc=0; ./flintc.exe ./min_alloc0.fl || rc=$?; echo "ALLOC0_RC=$rc"
           printf 'fn main() -> i64 { b: bytes = bytes_alloc(4); return bytes_len(b) }\n' > ./min_bytes.fl; rc=0; ./flintc.exe ./min_bytes.fl || rc=$?; echo "BYTES_RC=$rc"
           printf 'fn main() -> i64 { a = array_alloc(4); a[0] = 40; return array_get(a, 0) }\n' > ./min_rw.fl; rc=0; ./flintc.exe ./min_rw.fl || rc=$?; echo "RW_RC=$rc"
-          printf 'fn main() -> i64 {\n s = 0\n for i in range(5) {\n s += i\n }\n return s\n}\n' > ./min_range.fl; rc=0; ./flintc.exe ./min_range.fl || rc=$?; echo "RANGE_RC=$rc"
+          printf 'fn main() -> i64 {\n mut s: i64 = 0\n for i in range(5) {\n s += i\n }\n return s\n}\n' > ./min_range.fl; rc=0; ./flintc.exe ./min_range.fl || rc=$?; echo "RANGE_RC=$rc"
           rc=0; stdbuf -o0 ./flintc.exe tests/t_flow.fl || rc=$?; echo "JIT_RC=$rc"
       - name: Smoke tests
         run: bash tests/run.sh ./flintc.exe

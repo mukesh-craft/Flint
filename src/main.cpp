@@ -855,6 +855,13 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
 #endif
         }
         (void)flag;
+#if defined(_WIN32)
+        // Last resort for sqlite: the import library lives on the linker
+        // default search path even when our probes above miss it (MSYS2
+        // package layout varies). -lsqlite3 resolves there; a missing
+        // library would fail the link loudly instead of silently.
+        if (std::string(rel) == "libsqlite3.so") pendingLibs.push_back(flag);
+#endif
     };
     bool needsSqlite = false, needsCurl = false;
     for (auto* lib : stdLibs) {
