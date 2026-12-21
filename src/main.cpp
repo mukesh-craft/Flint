@@ -977,9 +977,67 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
     }
     return true;
 }
+// Windows MS-ABI: a function returning a >8-byte struct by value passes a
+// hidden sret pointer as its first argument. Clang/rustc frontends emit
+// that as an explicit sret attribute on the declaration, and their code
+// expects it. Flint's declarations return the struct bare, and LLVM's
+// Windows backend then lowers the call as a SysV-style register return
+// (measured: llc passed rcx=4 instead of rcx=sret,rdx=4), so the callee
+// writes its result through address 4 and the process segfaults. Rewrite
+// external struct-returning declarations (the runtime builtins) to the
+// sret form the C/Rust callees were compiled for: allocate the slot in
+// the entry block, call, load. Flint-defined functions keep the bare
+// form on both sides, so they stay consistent with themselves.
+static void fixWindowsSretCalls(llvm::Module* mod) {
+    auto triple = llvm::Triple(mod->getTargetTriple());
+    if (!triple.isOSWindows()) return;
+    auto& ctx = mod->getContext();
+    const auto& dl = mod->getDataLayout();
+    std::vector<llvm::Function*> targets;
+    for (auto& f : *mod) {
+        if (!f.isDeclaration()) continue;
+        auto* ret = f.getReturnType();
+        if (ret->isStructTy() && dl.getTypeStoreSize(ret) > 8) targets.push_back(&f);
+    }
+    std::unordered_map<llvm::Function*, llvm::Value*> slots;
+    for (auto* decl : targets) {
+        auto* retTy = decl->getReturnType();
+        std::string name = decl->getName().str();
+        llvm::SmallVector<llvm::Type*, 4> paramTys;
+        paramTys.push_back(llvm::PointerType::get(ctx, 0));
+        for (auto* p : decl->getFunctionType()->params()) paramTys.push_back(p);
+        auto* newTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), paramTys, decl->getFunctionType()->isVarArg());
+        auto* newDecl = llvm::Function::Create(newTy, llvm::GlobalValue::ExternalLinkage, name + ".sret.tmp", mod);
+        newDecl->addParamAttr(0, llvm::Attribute::getWithStructRetType(ctx, retTy));
+        std::vector<llvm::CallInst*> calls;
+        for (auto* u : decl->users()) if (auto* ci = llvm::dyn_cast<llvm::CallInst>(u)) calls.push_back(ci);
+        for (auto* call : calls) {
+            auto* parentFn = call->getFunction();
+            auto* slot = slots[parentFn];
+            if (!slot) {
+                auto& entry = parentFn->getEntryBlock();
+                llvm::IRBuilder<> eb(&entry, entry.begin());
+                slot = eb.CreateAlloca(retTy, nullptr, "sret.slot");
+                slots[parentFn] = slot;
+            }
+            llvm::IRBuilder<> b(call);
+            llvm::SmallVector<llvm::Value*, 4> args;
+            args.push_back(slot);
+            for (auto& a : call->args()) args.push_back(a.get());
+            b.CreateCall(newDecl, args);
+            auto* loaded = b.CreateLoad(retTy, slot, "sret.load");
+            call->replaceAllUsesWith(loaded);
+        }
+        for (auto* call : calls) call->eraseFromParent();
+        decl->eraseFromParent();
+        newDecl->setName(name);
+    }
+}
+
 static bool emitModuleOutput(llvm::Module* mod, const std::string& outputPath,
     llvm::CodeGenOptLevel optLevel = llvm::CodeGenOptLevel::None) {
     stampSafetyPosture(mod);
+    fixWindowsSretCalls(mod);
     bool emitObject = outputPath.size() >= 2 &&
                       outputPath.substr(outputPath.size() - 2) == ".o";
     if (!emitObject) {
@@ -1512,6 +1570,7 @@ static int runWithJIT(std::unique_ptr<llvm::Module> mod, std::unique_ptr<llvm::L
 
     if (!loadJITObjects(*JIT, extraObjs)) return 1;
 
+    fixWindowsSretCalls(mod.get());
     // Move module + its own context into JIT (they must be paired)
     if (auto err = JIT->addIRModule(ThreadSafeModule(std::move(mod), std::move(ctx)))) {
         std::cerr << "JIT error: " << toString(std::move(err)) << "\n";
@@ -23709,8 +23768,10 @@ int main(int argc, char* argv[]) {
             if (!publishWinMainStub(**jit)) return 1;
             if (!publishProcessSymbolsWin32(**jit)) return 1;
             if (!loadJITObjects(**jit, extraObjs)) return 1;
+            auto clonedMod = llvm::CloneModule(*codegen.mod);
+            fixWindowsSretCalls(clonedMod.get());
             if (auto err = (*jit)->addIRModule(llvm::orc::ThreadSafeModule(
-                    llvm::CloneModule(*codegen.mod), std::make_unique<llvm::LLVMContext>()))) {
+                    std::move(clonedMod), std::make_unique<llvm::LLVMContext>()))) {
                 std::cerr << "JIT module error\n"; return 1;
             }
             int passed = 0, failed = 0;

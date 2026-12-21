@@ -278,12 +278,14 @@ if command -v cargo >/dev/null 2>&1; then
             _flint_rust_rc=$?
             rm -rf "$_flint_rust_tmp"
             if [ $_flint_rust_rc -eq 0 ]; then
-                echo "  flint_std:    ./flint_std.o (Rust stdlib, both paths)"
+                if command -v objcopy >/dev/null 2>&1; then objcopy --remove-section=.llvmbc flint_std.o 2>/dev/null || true; fi
+            echo "  flint_std:    ./flint_std.o (Rust stdlib, both paths)"
             else
                 echo "  WARNING: Rust stdlib build failed; Rust modules unavailable" >&2
                 rm -f flint_std.o
             fi
         elif ld -r $FLINT_RUST_Syms runtime/rust/target/release/libflint_std.a -o flint_std.o; then
+            if command -v objcopy >/dev/null 2>&1; then objcopy --remove-section=.llvmbc flint_std.o 2>/dev/null || true; fi
             echo "  flint_std:    ./flint_std.o (Rust stdlib, both paths)"
         else
             echo "  WARNING: Rust stdlib build failed; Rust modules unavailable" >&2
