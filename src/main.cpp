@@ -1131,6 +1131,11 @@ int flintRefUnlink(const char*) __asm__("unlink");
 int flintRefWrite(int, const void*, size_t) __asm__("write");
 int flintRefChdir(const char*) __asm__("chdir");
 int flintRefGettimeofday(void*, void*) __asm__("gettimeofday");
+int flintRefStrcasecmp(const char*, const char*) __asm__("strcasecmp");
+int flintRefMingwVsnprintf(char*, size_t, const char*, void*) __asm__("__mingw_vsnprintf");
+void* flintRefMemcpyChk(void*, const void*, size_t, size_t) __asm__("__memcpy_chk");
+int flintRefOpen(const char*, int, ...) __asm__("open");
+int flintRefClose(int) __asm__("close");
 extern char flintRefStackChkGuard[] __asm__("__stack_chk_guard");
 }
 static bool publishProcessSymbolsWin32(llvm::orc::LLJIT& JIT) {
@@ -1162,6 +1167,11 @@ static bool publishProcessSymbolsWin32(llvm::orc::LLJIT& JIT) {
     publish("write", (void*)&flintRefWrite);
     publish("chdir", (void*)&flintRefChdir);
     publish("gettimeofday", (void*)&flintRefGettimeofday);
+    publish("strcasecmp", (void*)&flintRefStrcasecmp);
+    publish("__mingw_vsnprintf", (void*)&flintRefMingwVsnprintf);
+    publish("__memcpy_chk", (void*)&flintRefMemcpyChk);
+    publish("open", (void*)&flintRefOpen);
+    publish("close", (void*)&flintRefClose);
     syms[poolRef.intern("__stack_chk_guard")] = llvm::orc::ExecutorSymbolDef(
         llvm::orc::ExecutorAddr::fromPtr((void*)flintRefStackChkGuard),
         llvm::JITSymbolFlags::Weak | llvm::JITSymbolFlags::Exported);
