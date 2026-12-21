@@ -159,6 +159,11 @@ jobs:
           printf 'fn main() -> i64 { b: bytes = bytes_alloc(4); return bytes_len(b) }\n' > ./min_bytes.fl; rc=0; ./flintc.exe ./min_bytes.fl || rc=$?; echo "BYTES_RC=$rc"
           printf 'fn main() -> i64 { a = array_alloc(4); a[0] = 40; return array_get(a, 0) }\n' > ./min_rw.fl; rc=0; ./flintc.exe ./min_rw.fl || rc=$?; echo "RW_RC=$rc"
           printf 'fn main() -> i64 {\n mut s: i64 = 0\n for i in range(5) {\n s += i\n }\n return s\n}\n' > ./min_range.fl; rc=0; ./flintc.exe ./min_range.fl || rc=$?; echo "RANGE_RC=$rc"
+          printf 'fn main() -> i64 {\n mut s: i64 = 0\n for i in range(10) {\n  if i % 2 == 0 {\n   continue\n  }\n  s += i\n }\n print(s)\n return s\n}\n' > ./p_rangeprint.fl; rc=0; ./flintc.exe ./p_rangeprint.fl || rc=$?; echo "RANGEPRINT_RC=$rc"
+          printf 'fn main() -> i64 { a = [1, 2, 3, 4, 5]; return array_len(a) }\n' > ./p_litlen.fl; rc=0; ./flintc.exe ./p_litlen.fl || rc=$?; echo "LITLEN_RC=$rc"
+          printf 'fn main() -> i64 { a = [10, 20, 30]; return a[1] }\n' > ./p_litidx.fl; rc=0; ./flintc.exe ./p_litidx.fl || rc=$?; echo "LITIDX_RC=$rc"
+          printf 'fn main() -> i64 {\n a = [1, 2, 3, 4, 5]\n mut s: i64 = 0\n for v in a {\n  s += v\n }\n return s\n}\n' > ./p_litforin.fl; rc=0; ./flintc.exe ./p_litforin.fl || rc=$?; echo "LITFORIN_RC=$rc"
+          printf 'fn main() -> i64 { a = array_alloc(3); a[0] = 1; a[1] = 2; a[2] = 3; return a[1] }\n' > ./p_allocidx.fl; rc=0; ./flintc.exe ./p_allocidx.fl || rc=$?; echo "ALLOCIDX_RC=$rc"
           rc=0; stdbuf -o0 ./flintc.exe tests/t_flow.fl || rc=$?; echo "JIT_RC=$rc"
       - name: Smoke tests
         run: bash tests/run.sh ./flintc.exe
