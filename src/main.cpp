@@ -1113,6 +1113,20 @@ double flintRefMingwStrtod(const char*, char**) __asm__("__mingw_strtod");
 void flintRefStackChkFail() __asm__("__stack_chk_fail");
 void flintRefChkStkMs() __asm__("___chkstk_ms");
 int flintRefStat64i32(const char*, void*) __asm__("stat64i32");
+// The POSIX-named CRT/libmingwex wrappers the runtime objects use: the
+// DLLs export only the underscored spellings (_write, _getpid, ...), and
+// the directory functions exist only as libmingwex wrappers, so dlsym on
+// msvcrt/ucrtbase finds none of them. Same asm-label pull-in as above.
+char* flintRefStrdup(const char*) __asm__("strdup");
+int flintRefRmdir(const char*) __asm__("rmdir");
+void* flintRefReaddir(void*) __asm__("readdir");
+void* flintRefOpendir(const char*) __asm__("opendir");
+int flintRefClosedir(void*) __asm__("closedir");
+int flintRefGetpid() __asm__("getpid");
+char* flintRefGetcwd(char*, size_t) __asm__("getcwd");
+int flintRefUnlink(const char*) __asm__("unlink");
+int flintRefWrite(int, const void*, size_t) __asm__("write");
+int flintRefChdir(const char*) __asm__("chdir");
 extern char flintRefStackChkGuard[] __asm__("__stack_chk_guard");
 }
 static bool publishProcessSymbolsWin32(llvm::orc::LLJIT& JIT) {
@@ -1133,6 +1147,16 @@ static bool publishProcessSymbolsWin32(llvm::orc::LLJIT& JIT) {
     publish("__stack_chk_fail", (void*)&flintRefStackChkFail);
     publish("___chkstk_ms", (void*)&flintRefChkStkMs);
     publish("stat64i32", (void*)&flintRefStat64i32);
+    publish("strdup", (void*)&flintRefStrdup);
+    publish("rmdir", (void*)&flintRefRmdir);
+    publish("readdir", (void*)&flintRefReaddir);
+    publish("opendir", (void*)&flintRefOpendir);
+    publish("closedir", (void*)&flintRefClosedir);
+    publish("getpid", (void*)&flintRefGetpid);
+    publish("getcwd", (void*)&flintRefGetcwd);
+    publish("unlink", (void*)&flintRefUnlink);
+    publish("write", (void*)&flintRefWrite);
+    publish("chdir", (void*)&flintRefChdir);
     syms[poolRef.intern("__stack_chk_guard")] = llvm::orc::ExecutorSymbolDef(
         llvm::orc::ExecutorAddr::fromPtr((void*)flintRefStackChkGuard),
         llvm::JITSymbolFlags::Exported);
