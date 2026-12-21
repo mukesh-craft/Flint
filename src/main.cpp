@@ -846,9 +846,9 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
         for (int i = 0; rels[i]; i++) {
             if (const char* pfx = getenv("PREFIX")) {
                 snprintf(full, sizeof full, "%s/lib/%s", pfx, rels[i]);
-                if (stat(full, &libSt) == 0) { pendingLibs.push_back(full); return; }
+                if (stat(full, &libSt) == 0) { std::cerr << "link: using " << full << " for " << rels[i] << "\n"; pendingLibs.push_back(full); return; }
             }
-            if (stat(rels[i], &libSt) == 0) { pendingLibs.push_back(rels[i]); return; }
+            if (stat(rels[i], &libSt) == 0) { std::cerr << "link: using " << rels[i] << " for " << rels[i] << "\n"; pendingLibs.push_back(rels[i]); return; }
 #if defined(_WIN32)
             snprintf(full, sizeof full, "/mingw64/lib/%s", rels[i]);
             if (stat(full, &libSt) == 0) { pendingLibs.push_back(full); return; }
@@ -863,6 +863,7 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
         if (objectNeedsSymbols(libPath, {"sqlite3_"})) needsSqlite = true;
         if (objectNeedsSymbols(libPath, {"curl_"})) needsCurl = true;
     }
+    std::cerr << "link: needsSqlite=" << needsSqlite << " needsCurl=" << needsCurl << "\n";
     if (needsSqlite) addLib("libsqlite3.so", "-lsqlite3");
     if (needsCurl) addLib("libcurl.so", "-lcurl");
 #if defined(_WIN32)
