@@ -999,6 +999,23 @@ static void fixWindowsSretCalls(llvm::Module* mod) {
         auto* ret = f.getReturnType();
         if (ret->isStructTy() && dl.getTypeStoreSize(ret) > 8) targets.push_back(&f);
     }
+    // Struct-by-value PARAMETERS have the mirror problem: clang/rustc
+    // callees expect a byval pointer to a copy, while a bare declaration
+    // is lowered register-style by the Windows backend. Add the byval
+    // attribute the frontends emit; the backend then lowers existing
+    // call sites consistently with no call rewriting needed.
+    for (auto& f : *mod) {
+        if (!f.isDeclaration()) continue;
+        bool isTarget = false;
+        for (auto* t : targets) if (t == &f) { isTarget = true; break; }
+        if (isTarget) continue;
+        unsigned idx = 0;
+        for (auto* p : f.getFunctionType()->params()) {
+            if (p->isStructTy() && dl.getTypeStoreSize(p) > 8 && !f.getParamByValType(idx))
+                f.addParamAttr(idx, llvm::Attribute::getWithByValType(ctx, p));
+            idx++;
+        }
+    }
     std::unordered_map<llvm::Function*, llvm::Value*> slots;
     for (auto* decl : targets) {
         auto* retTy = decl->getReturnType();
@@ -1009,6 +1026,14 @@ static void fixWindowsSretCalls(llvm::Module* mod) {
         auto* newTy = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), paramTys, decl->getFunctionType()->isVarArg());
         auto* newDecl = llvm::Function::Create(newTy, llvm::GlobalValue::ExternalLinkage, name + ".sret.tmp", mod);
         newDecl->addParamAttr(0, llvm::Attribute::getWithStructRetType(ctx, retTy));
+        {
+            unsigned pidx = 1;
+            for (auto* p : decl->getFunctionType()->params()) {
+                if (p->isStructTy() && dl.getTypeStoreSize(p) > 8)
+                    newDecl->addParamAttr(pidx, llvm::Attribute::getWithByValType(ctx, p));
+                pidx++;
+            }
+        }
         std::vector<llvm::CallInst*> calls;
         for (auto* u : decl->users()) if (auto* ci = llvm::dyn_cast<llvm::CallInst>(u)) calls.push_back(ci);
         for (auto* call : calls) {
