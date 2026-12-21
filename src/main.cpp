@@ -1086,7 +1086,7 @@ static bool publishWinMainStub(llvm::orc::LLJIT& JIT) {
     llvm::orc::SymbolMap syms;
     syms[poolRef.intern("__main")] = llvm::orc::ExecutorSymbolDef(
         llvm::orc::ExecutorAddr::fromPtr((void*)&flintJitMainStub),
-        llvm::JITSymbolFlags::Callable | llvm::JITSymbolFlags::Exported);
+        llvm::JITSymbolFlags::Weak | llvm::JITSymbolFlags::Callable | llvm::JITSymbolFlags::Exported);
     if (auto err = JIT.getMainJITDylib().define(llvm::orc::absoluteSymbols(std::move(syms)))) {
         std::cerr << "JIT error: cannot publish __main stub: " << llvm::toString(std::move(err)) << "\n";
         return false;
@@ -1103,7 +1103,10 @@ static bool publishWinMainStub(llvm::orc::LLJIT&) { return true; }
 // statically linked libmingwex/libgcc symbols, and --export-all-symbols
 // is ignored by lld-link. Referenced here by asm label so taking their
 // address pulls them into flintc.exe at link time and yields a concrete
-// address to publish, whatever the linker does with exports.
+// address to publish, whatever the linker does with exports. All of
+// these are published WEAK: when a loaded object (e.g. flint_std.o from
+// Rust) defines the same symbol itself, its strong definition wins and
+// ours is ignored instead of erroring as a duplicate.
 extern "C" {
 int flintRefMingwPrintf(const char*, ...) __asm__("__mingw_printf");
 int flintRefMingwFprintf(void*, const char*, ...) __asm__("__mingw_fprintf");
@@ -1137,7 +1140,7 @@ static bool publishProcessSymbolsWin32(llvm::orc::LLJIT& JIT) {
         if (addr)
             syms[poolRef.intern(name)] = llvm::orc::ExecutorSymbolDef(
                 llvm::orc::ExecutorAddr::fromPtr(addr),
-                llvm::JITSymbolFlags::Callable | llvm::JITSymbolFlags::Exported);
+                llvm::JITSymbolFlags::Weak | llvm::JITSymbolFlags::Callable | llvm::JITSymbolFlags::Exported);
     };
     publish("__mingw_printf", (void*)&flintRefMingwPrintf);
     publish("__mingw_fprintf", (void*)&flintRefMingwFprintf);
@@ -1159,7 +1162,7 @@ static bool publishProcessSymbolsWin32(llvm::orc::LLJIT& JIT) {
     publish("chdir", (void*)&flintRefChdir);
     syms[poolRef.intern("__stack_chk_guard")] = llvm::orc::ExecutorSymbolDef(
         llvm::orc::ExecutorAddr::fromPtr((void*)flintRefStackChkGuard),
-        llvm::JITSymbolFlags::Exported);
+        llvm::JITSymbolFlags::Weak | llvm::JITSymbolFlags::Exported);
     // DLL-resident C runtime symbols the runtime objects reference:
     // resolve through the CRT DLLs and publish explicitly (the Windows
     // process search does not reliably enumerate them).
@@ -1212,7 +1215,7 @@ static bool publishJITLibrary(llvm::orc::LLJIT& JIT,
         if (void* addr = dlsym(handle, name.c_str())) {
             llvm::orc::ExecutorSymbolDef def(
                 llvm::orc::ExecutorAddr::fromPtr(addr),
-                llvm::JITSymbolFlags::Callable | llvm::JITSymbolFlags::Exported);
+                llvm::JITSymbolFlags::Weak | llvm::JITSymbolFlags::Callable | llvm::JITSymbolFlags::Exported);
             syms[poolRef.intern(name)] = def;
         }
     }
