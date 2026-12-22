@@ -113,6 +113,9 @@ extern "C" {
     fn fui_set_stretch(view: ptr)
     fn fui_set_hug(view: ptr)
     fn fui_set_window_size(win: ptr, w: f64, h: f64)
+    fn fui_grid_new(parent: ptr, cb_id: i64) -> ptr
+    fn fui_grid_add_item(scroll: ptr, icon: str, title: str)
+    fn fui_grid_clear(scroll: ptr)
     fn fui_run()
 }
 
@@ -747,6 +750,25 @@ fn ui_set_hug(view: ptr) {
 # Resize a window programmatically (points).
 fn ui_set_window_size(win: ptr, w: f64, h: f64) {
     fui_set_window_size(win, w, h)
+}
+
+# ---- Grid / collection view ---------------------------------------------
+
+# Icon grid in a scroll view. Selection callback receives the item
+# index. Icons are "symbol:<SF Symbol name>" or a file path.
+fn ui_grid(parent: ptr, cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_grid_new(parent, id)
+}
+
+fn ui_grid_add_item(grid: ptr, icon: str, title: str) {
+    fui_grid_add_item(grid, icon, title)
+}
+
+fn ui_grid_clear(grid: ptr) {
+    fui_grid_clear(grid)
 }
 fn ui_run() {
     fui_run()

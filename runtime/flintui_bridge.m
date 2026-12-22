@@ -985,6 +985,146 @@ int64_t fui_perform_key(const char* key, int64_t modifiers) {
     return handled ? 1 : 0;
 }
 
+// ---- Grid / collection view ---------------------------------------------
+
+@interface FuiGridItem : NSCollectionViewItem {
+    NSImageView* _icon;
+    NSTextField* _label;
+}
+- (void)configureIcon:(NSImage*)img title:(NSString*)t;
+@end
+
+@implementation FuiGridItem
+- (void)loadView {
+    NSView* root = [[NSView alloc] init];
+    [root setWantsLayer:YES];
+    _icon = [[FuiImageView alloc] init];
+    [_icon setImageScaling:NSImageScaleProportionallyUpOrDown];
+    [_icon setTranslatesAutoresizingMaskIntoConstraints:NO];
+    _label = [NSTextField labelWithString:@""];
+    [_label setAlignment:NSTextAlignmentCenter];
+    [_label setFont:[NSFont systemFontOfSize:12.0]];
+    [_label setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [root addSubview:_icon];
+    [root addSubview:_label];
+    [NSLayoutConstraint activateConstraints:@[
+        [[_icon topAnchor] constraintEqualToAnchor:[root topAnchor] constant:12.0],
+        [[_icon centerXAnchor] constraintEqualToAnchor:[root centerXAnchor]],
+        [[_icon widthAnchor] constraintEqualToConstant:64.0],
+        [[_icon heightAnchor] constraintEqualToConstant:64.0],
+        [[_label topAnchor] constraintEqualToAnchor:[_icon bottomAnchor] constant:8.0],
+        [[_label centerXAnchor] constraintEqualToAnchor:[root centerXAnchor]],
+        [[_label leadingAnchor] constraintGreaterThanOrEqualToAnchor:[root leadingAnchor] constant:4.0],
+        [[_label trailingAnchor] constraintLessThanOrEqualToAnchor:[root trailingAnchor] constant:-4.0],
+    ]];
+    [self setView:root];
+}
+- (void)configureIcon:(NSImage*)img title:(NSString*)t {
+    [_icon setImage:img];
+    [_label setStringValue:t ? t : @""];
+}
+- (void)setSelected:(BOOL)sel {
+    [super setSelected:sel];
+    NSView* root = [self view];
+    if (!root || ![root layer]) return;
+    if (sel) {
+        [[root layer] setBackgroundColor:
+            [[NSColor controlAccentColor] colorWithAlphaComponent:0.85].CGColor];
+        [[root layer] setCornerRadius:10.0];
+        [_label setTextColor:[NSColor whiteColor]];
+    } else {
+        [[root layer] setBackgroundColor:[[NSColor clearColor] CGColor]];
+        [_label setTextColor:[NSColor labelColor]];
+    }
+}
+@end
+
+@interface FuiGridDS : NSObject <NSCollectionViewDataSource, NSCollectionViewDelegate> {
+    NSMutableArray* _icons;
+    NSMutableArray* _titles;
+    int64_t _cbId;
+}
+@property (nonatomic, retain) NSMutableArray* icons;
+@property (nonatomic, retain) NSMutableArray* titles;
+@property (nonatomic, assign) int64_t cbId;
+@end
+
+@implementation FuiGridDS
+@synthesize icons = _icons;
+@synthesize titles = _titles;
+@synthesize cbId = _cbId;
+- (NSInteger)collectionView:(NSCollectionView*)cv numberOfItemsInSection:(NSInteger)section {
+    (void)cv; (void)section;
+    return (NSInteger)[_titles count];
+}
+- (NSCollectionViewItem*)collectionView:(NSCollectionView*)cv
+    itemForRepresentedObjectAtIndexPath:(NSIndexPath*)ip {
+    FuiGridItem* item = (FuiGridItem*)[cv makeItemWithIdentifier:@"cell" forIndexPath:ip];
+    NSString* icon = _icons[(NSUInteger)ip.item];
+    NSImage* img = nil;
+    if ([icon hasPrefix:@"symbol:"]) {
+        img = [NSImage imageWithSystemSymbolName:
+            [icon substringFromIndex:7] accessibilityDescription:nil];
+    } else {
+        img = fui_load_image([icon UTF8String]);
+    }
+    [item configureIcon:img title:_titles[(NSUInteger)ip.item]];
+    return item;
+}
+- (void)collectionView:(NSCollectionView*)cv didSelectItemsAtIndexPaths:(NSSet*)paths {
+    (void)cv;
+    NSIndexPath* ip = [paths anyObject];
+    if (ip) fui_dispatch_arg(_cbId, (int64_t)ip.item);
+}
+@end
+
+void* fui_grid_new(void* parent, int64_t cbId) {
+    NSCollectionViewFlowLayout* layout = [[NSCollectionViewFlowLayout alloc] init];
+    [layout setItemSize:NSMakeSize(120.0, 120.0)];
+    [layout setMinimumInteritemSpacing:16.0];
+    [layout setMinimumLineSpacing:16.0];
+    [layout setSectionInset:NSEdgeInsetsMake(16.0, 16.0, 16.0, 16.0)];
+    NSCollectionView* cv = [[NSCollectionView alloc] init];
+    [cv setCollectionViewLayout:layout];
+    [cv setBackgroundColors:@[]];
+    [cv registerClass:[FuiGridItem class] forItemWithIdentifier:@"cell"];
+    FuiGridDS* ds = [[FuiGridDS alloc] init];
+    [ds setIcons:[NSMutableArray array]];
+    [ds setTitles:[NSMutableArray array]];
+    [ds setCbId:cbId];
+    [cv setDataSource:ds];
+    [cv setDelegate:ds];
+    NSScrollView* sv = [[NSScrollView alloc] init];
+    [sv setDocumentView:cv];
+    [sv setHasVerticalScroller:YES];
+    [sv setBorderType:NSNoBorder];
+    [sv setDrawsBackground:NO];
+    objc_setAssociatedObject(sv, "fui.gds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    fui_add_to_parent((NSView*)parent, sv);
+    [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[sv.widthAnchor constraintEqualToConstant:560.0] setActive:YES];
+    [[sv.heightAnchor constraintEqualToConstant:300.0] setActive:YES];
+    return (void*)sv;
+}
+
+// icon: "symbol:<name>" for SF Symbols, otherwise a file path.
+void fui_grid_add_item(void* scrollView, const char* icon, const char* title) {
+    FuiGridDS* ds = objc_getAssociatedObject(scrollView, "fui.gds");
+    if (!ds) return;
+    [[ds icons] addObject:icon ? [NSString stringWithUTF8String:icon] : @""];
+    [[ds titles] addObject:title ? [NSString stringWithUTF8String:title] : @""];
+    [[(NSScrollView*)scrollView documentView] reloadData];
+}
+
+void fui_grid_clear(void* scrollView) {
+    FuiGridDS* ds = objc_getAssociatedObject(scrollView, "fui.gds");
+    if (!ds) return;
+    [[ds icons] removeAllObjects];
+    [[ds titles] removeAllObjects];
+    [[(NSScrollView*)scrollView documentView] reloadData];
+}
+
+
 // ---- Stack fill/stretch layout ------------------------------------------
 
 void fui_set_stack_distribution(void* stack, int64_t mode) {

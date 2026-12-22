@@ -12,6 +12,7 @@ mut g_root: ptr = ""
 mut g_search: ptr = ""
 mut g_tabs: ptr = ""
 mut g_theme: i64 = 3
+mut g_grid: ptr = ""
 mut g_status: str = "Midnight theme -- search and tabs are live."
 
 fn status_text(_x: i64) -> str {
@@ -33,6 +34,13 @@ fn apply_theme() -> i64 {
         g_status = "Midnight theme"
     }
     ui_refresh()
+    return 0
+}
+
+fn on_grid(idx: i64) -> i64 {
+    if idx >= 0 {
+        g_status = str_concat("Grid item ", i64_to_string(idx))
+    }
     return 0
 }
 
@@ -114,6 +122,14 @@ fn main() -> i64 {
     photo = ui_image_view(sc, "examples/assets/hero-final.jpg")
     ui_set_corner(photo, 12.0)
 
+    t4 = ui_tab_add(g_tabs, "Grid")
+    g_grid = ui_grid(t4, on_grid)
+    ui_grid_add_item(g_grid, "symbol:star.fill", "Favorites")
+    ui_grid_add_item(g_grid, "symbol:photo", "Photos")
+    ui_grid_add_item(g_grid, "symbol:paintpalette", "Themes")
+    ui_grid_add_item(g_grid, "symbol:doc.text", "Docs")
+    ui_grid_add_item(g_grid, "symbol:folder", "Files")
+    ui_grid_add_item(g_grid, "symbol:gearshape", "Settings")
     apply_theme()
     ui_run()
     return 0
