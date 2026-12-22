@@ -1,0 +1,73 @@
+# Flint UI Production -- split view + menu shortcuts + embedded web view.
+#
+# Layout: resizable split (sidebar list | web pane). Selecting a row
+# loads a different page; the File menu owns Cmd+R (reload), Cmd+1
+# and Cmd+2 (pages); the built-in app menu keeps Cmd+Q (Quit).
+# Appearance follows the system (light or dark) by default.
+#
+# Build and run: ./flint-ui run examples/flintui_split_web.fl
+
+import "std.flintui"
+
+mut g_web: ptr = ""
+mut g_page: i64 = 0
+
+fn html_home() -> str {
+    return "<html><body style=font-family:system-ui;padding:24px><h1>Welcome</h1><p>This page is HTML loaded from Flint.</p><p>Pick <b>About</b> in the sidebar, or press Cmd+2.</p></body></html>"
+}
+
+fn html_about() -> str {
+    return "<html><body style=font-family:system-ui;padding:24px><h1>About</h1><p>Split view, menus and WKWebViewmdash;pure Flint, native bridge.</p><p>Press Cmd+1 to go back home.</p></body></html>"
+}
+
+fn show_page(idx: i64) -> i64 {
+    g_page = idx
+    if idx == 1 {
+        ui_web_load_html(g_web, html_about())
+    } else {
+        ui_web_load_html(g_web, html_home())
+    }
+    return 0
+}
+
+fn on_select(idx: i64) -> i64 {
+    return show_page(idx)
+}
+
+fn on_reload(_x: i64) -> i64 {
+    ui_web_reload(g_web)
+    return 0
+}
+
+fn on_home(_x: i64) -> i64 {
+    return show_page(0)
+}
+
+fn on_about(_x: i64) -> i64 {
+    return show_page(1)
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint UI Production", 840.0, 540.0)
+    ui_set_window_min_size(win, 560.0, 360.0)
+    ui_set_appearance(win, 0)
+    filemenu = ui_new_menu("File")
+    ui_add_menu(filemenu)
+    ui_menu_item(filemenu, "Reload Page", "r", 1048576, on_reload)
+    ui_menu_separator(filemenu)
+    ui_menu_item(filemenu, "Home Page", "1", 1048576, on_home)
+    ui_menu_item(filemenu, "About Page", "2", 1048576, on_about)
+    split = ui_split_view(ui_content(win), 1)
+    sidebar = ui_vstack(split, 8.0)
+    ui_set_material_sidebar(sidebar)
+    side_title = ui_text(sidebar, "Pages")
+    ui_set_font(side_title, 15.0, 2)
+    ui_list(sidebar, ["Home", "About"], on_select)
+    pane = ui_vstack(split, 12.0)
+    ui_set_card(pane, 12.0)
+    g_web = ui_web_view(pane)
+    ui_set_split_position(split, 200.0)
+    show_page(0)
+    ui_run()
+    return 0
+}

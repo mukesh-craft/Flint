@@ -13,6 +13,7 @@
 // with ASSIGN policy: the Flint side owns the callback's lifetime.
 
 #import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 
 // Flint-side dispatcher (defined in std/flintui.fl). Callbacks cross the
@@ -42,9 +43,18 @@ static FuiTarget* fuiSharedTarget(void) {
 }
 
 static NSWindow* gWindow = nil;
+static NSMenu* gMainMenu = nil;
+static NSMutableArray* gCards = nil;
+static void fui_refresh_card(NSView* v);
 
 static void fui_add_to_parent(NSView* parent, NSView* child) {
-    if ([parent isKindOfClass:[NSStackView class]]) {
+    if ([parent isKindOfClass:[NSSplitView class]]) {
+        // Split panes keep the size they are given; the split view
+        // divides the rest proportionally on resize (adjustSubviews).
+        [child setFrame:NSMakeRect(0, 0, 220, 320)];
+        [(NSSplitView*)parent addSubview:child];
+        [(NSSplitView*)parent adjustSubviews];
+    } else if ([parent isKindOfClass:[NSStackView class]]) {
         [(NSStackView*)parent addArrangedSubview:child];
     } else if (parent == [[parent window] contentView]) {
         // Root stack: pin to the window edges so resizing just works.
@@ -81,6 +91,7 @@ void* fui_app_new(const char* title, double width, double height) {
     [appItem setSubmenu:appMenu];
     [mainMenu addItem:appItem];
     [app setMainMenu:mainMenu];
+    gMainMenu = mainMenu;
     NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width > 0 ? width : 480, height > 0 ? height : 320)
         styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                   NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
@@ -180,6 +191,9 @@ void fui_run(void) {
     NSApplication* app = [NSApplication sharedApplication];
     [app activateIgnoringOtherApps:YES];
     [gWindow makeKeyAndOrderFront:nil];
+    // Window is on screen now: effective appearances have settled, so
+    // re-resolve card snapshots built before the first layout pass.
+    for (NSView* card in gCards) fui_refresh_card(card);
     [app run];
 }
 void* fui_slider(void* parent, double minV, double maxV, double value, int64_t cbId) {
@@ -381,13 +395,26 @@ void fui_set_font(void* view, double size, int64_t weight) {
         [(NSButton*)view setFont:f];
 }
 
-// Semantic card surface (adapts to light/dark automatically).
+// Semantic card surface. CALayer needs a CGColor, which is a one-time
+// snapshot: resolve it against the view's EFFECTIVE appearance (not
+// the system's) and re-resolve whenever fui_set_appearance runs,
+// otherwise a light-mode window keeps a black card (black-on-black).
+static void fui_refresh_card(NSView* v) {
+    BOOL dark = [[[v effectiveAppearance] name] containsString:@"Dark"];
+    NSColor* c = dark
+        ? [NSColor colorWithRed:0.16 green:0.16 blue:0.17 alpha:1.0]
+        : [NSColor whiteColor];
+    [[v layer] setBackgroundColor:[c CGColor]];
+}
+
 void fui_set_card(void* view, double radius) {
     NSView* v = (NSView*)view;
     [v setWantsLayer:YES];
-    [v layer].backgroundColor = [NSColor controlBackgroundColor].CGColor;
     [v layer].cornerRadius = radius;
     [v layer].masksToBounds = YES;
+    if (!gCards) gCards = [NSMutableArray array];
+    if (![gCards containsObject:v]) [gCards addObject:v];
+    fui_refresh_card(v);
 }
 
 // Frosted sidebar material behind a container's arranged subviews.
@@ -526,11 +553,82 @@ void fui_set_appearance(void* win, int64_t mode) {
     if (mode == 1) [w setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
     else if (mode == 2) [w setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
     else [w setAppearance:nil];
+    for (NSView* card in gCards) fui_refresh_card(card);
 }
 
 void fui_set_window_min_size(void* win, double w, double h) {
     [(NSWindow*)win setContentMinSize:NSMakeSize(w, h)];
 }
+
+// ---- Split view, menus/shortcuts, web view (production layout) ---------
+
+void* fui_split_view(void* parent, int64_t vertical) {
+    NSSplitView* s = [[NSSplitView alloc] init];
+    [s setVertical:vertical != 0];
+    [s setDividerStyle:NSSplitViewDividerStyleThin];
+    fui_add_to_parent((NSView*)parent, s);
+    return (void*)s;
+}
+
+void fui_set_split_position(void* split, double pos) {
+    NSSplitView* s = (NSSplitView*)split;
+    if ([s subviews].count > 1) [s setPosition:pos ofDividerAtIndex:0];
+}
+
+void* fui_menu_new(const char* title) {
+    return (void*)[[NSMenu alloc] initWithTitle:
+        title ? [NSString stringWithUTF8String:title] : @"Menu"];
+}
+
+void fui_add_menu(void* menu) {
+    if (!gMainMenu) return;
+    NSMenuItem* item = [[NSMenuItem alloc] init];
+    [item setSubmenu:(NSMenu*)menu];
+    [gMainMenu addItem:item];
+}
+
+void fui_menu_item(void* menu, const char* title, const char* key,
+                   int64_t modifiers, int64_t cbId, int64_t arg) {
+    NSMenuItem* it = [[NSMenuItem alloc] initWithTitle:
+        title ? [NSString stringWithUTF8String:title] : @"Item"
+        action:@selector(onClick:)
+        keyEquivalent:key ? [NSString stringWithUTF8String:key] : @""];
+    [it setTarget:fuiSharedTarget()];
+    if (modifiers != 0)
+        [it setKeyEquivalentModifierMask:(NSEventModifierFlags)modifiers];
+    objc_setAssociatedObject(it, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(it, "fui.arg", (id)(uintptr_t)arg, OBJC_ASSOCIATION_ASSIGN);
+    [(NSMenu*)menu addItem:it];
+}
+
+void fui_menu_separator(void* menu) {
+    [(NSMenu*)menu addItem:[NSMenuItem separatorItem]];
+}
+
+void* fui_web_view(void* parent) {
+    WKWebView* wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+    fui_add_to_parent((NSView*)parent, wv);
+    [wv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[wv.widthAnchor constraintEqualToConstant:400.0] setActive:YES];
+    [[wv.heightAnchor constraintEqualToConstant:360.0] setActive:YES];
+    return (void*)wv;
+}
+
+void fui_web_load_html(void* view, const char* html) {
+    NSString* h = html ? [NSString stringWithUTF8String:html] : @"";
+    [(WKWebView*)view loadHTMLString:h baseURL:nil];
+}
+
+void fui_web_load_url(void* view, const char* url) {
+    NSString* s = url ? [NSString stringWithUTF8String:url] : @"";
+    NSURL* u = [NSURL URLWithString:s];
+    if (u) [(WKWebView*)view loadRequest:[NSURLRequest requestWithURL:u]];
+}
+
+void fui_web_reload(void* view) {
+    [(WKWebView*)view reload];
+}
+
 
 
 

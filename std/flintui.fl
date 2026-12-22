@@ -57,6 +57,16 @@ extern "C" {
     fn fui_animate_alpha(view: ptr, alpha: f64, dur: f64)
     fn fui_set_appearance(win: ptr, mode: i64)
     fn fui_set_window_min_size(win: ptr, w: f64, h: f64)
+    fn fui_split_view(parent: ptr, vertical: i64) -> ptr
+    fn fui_set_split_position(split: ptr, pos: f64)
+    fn fui_menu_new(title: str) -> ptr
+    fn fui_add_menu(menu: ptr)
+    fn fui_menu_item(menu: ptr, title: str, key: str, modifiers: i64, cb_id: i64, arg: i64)
+    fn fui_menu_separator(menu: ptr)
+    fn fui_web_view(parent: ptr) -> ptr
+    fn fui_web_load_html(view: ptr, html: str)
+    fn fui_web_load_url(view: ptr, url: str)
+    fn fui_web_reload(view: ptr)
     fn fui_run()
 }
 
@@ -321,6 +331,65 @@ fn ui_text_view(parent: ptr) -> ptr {
 # building in-app inspector panes like examples/flintui_inspector.fl.
 fn ui_hierarchy_text(win: ptr) -> str {
     return fui_hierarchy_text(win)
+}
+
+# Resizable split view. vertical=1 divides side by side (sidebar |
+# content), 0 stacks top/bottom. Add panes in order; drag the divider.
+fn ui_split_view(parent: ptr, vertical: i64) -> ptr {
+    return fui_split_view(parent, vertical)
+}
+
+# Position of the first divider, in points from the leading edge.
+fn ui_set_split_position(split: ptr, pos: f64) {
+    fui_set_split_position(split, pos)
+}
+
+# A menu-bar menu (not yet attached). Add items, then ui_add_menu.
+fn ui_new_menu(title: str) -> ptr {
+    return fui_menu_new(title)
+}
+
+# Attach a menu to the app menu bar (right of the app menu).
+fn ui_add_menu(menu: ptr) {
+    fui_add_menu(menu)
+}
+
+# Menu item with a keyboard shortcut. modifiers is an
+# NSEventModifierFlag mask: Command=1048576, Shift=131072,
+# Option=524288, Control=262144 (0 = default Command for keyed items).
+# The callback is a plain indexed callback (arg 0), like ui_button.
+fn ui_menu_item(menu: ptr, title: str, key: str, modifiers: i64, cb: fn(i64) -> i64) -> i64 {
+    ui_menu_item_a(menu, title, key, modifiers, cb, 0)
+    return 0
+}
+
+fn ui_menu_item_a(menu: ptr, title: str, key: str, modifiers: i64, cb: fn(i64) -> i64, arg: i64) -> i64 {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    fui_menu_item(menu, title, key, modifiers, id, arg)
+    return 0
+}
+
+fn ui_menu_separator(menu: ptr) {
+    fui_menu_separator(menu)
+}
+
+# Embedded web view (WKWebView). Load HTML strings or URLs into it.
+fn ui_web_view(parent: ptr) -> ptr {
+    return fui_web_view(parent)
+}
+
+fn ui_web_load_html(view: ptr, html: str) {
+    fui_web_load_html(view, html)
+}
+
+fn ui_web_load_url(view: ptr, url: str) {
+    fui_web_load_url(view, url)
+}
+
+fn ui_web_reload(view: ptr) {
+    fui_web_reload(view)
 }
 fn ui_run() {
     fui_run()
