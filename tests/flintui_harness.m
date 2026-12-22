@@ -80,6 +80,9 @@ extern void fui_combo_set(void* combo, const char* text);
 extern void* fui_draggable(void* parent, const char* text, int64_t dropCbId, int64_t dragEndCbId);
 extern const char* fui_drop_get(void* view);
 extern void fui_animate_frame_curve(void* view, double x, double y, double w, double h, double dur, int64_t curve);
+extern void fui_set_window_title(void* win, const char* title);
+extern void* fui_textfield(void* parent, const char* placeholder);
+extern void fui_set_field_action(void* view, int64_t cbId);
 extern void* fui_menu_new(const char* title);
 extern void fui_add_menu(void* menu);
 extern void fui_menu_item(void* menu, const char* title, const char* key, int64_t modifiers, int64_t cbId, int64_t arg);
@@ -330,6 +333,16 @@ int main(void) {
     [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
     CHECK(fabs([av frame].origin.x - 120) < 2.0 && fabs([av frame].size.width - 60) < 2.0,
           "ease-out frame animation lands on target");
+
+    fui_set_window_title(win, "Prism & Friends");
+    CHECK([[(NSWindow*)win title] isEqualToString:@"Prism & Friends"], "window title set");
+
+    // --- text field Enter action ---
+    void* tf = fui_textfield(content, "Address");
+    fui_set_field_action(tf, 91);
+    before = gDispatchCount;
+    [(NSTextField*)tf sendAction:[(NSTextField*)tf action] to:[(NSTextField*)tf target]];
+    CHECK(gDispatchCount == before + 1 && gLastId == 91, "field action dispatched (Enter path)");
 
     printf("harness: %d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;

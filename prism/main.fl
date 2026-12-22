@@ -14,7 +14,7 @@ extern "C" {
 
 # ── engine state ─────────────────────────────────────────────────────────
 
-mut g_width: i64 = 80
+mut g_width: i64 = 80f
 mut g_plain: i64 = 0
 mut g_out: ptr = 0
 mut g_plain_sb: ptr = 0
@@ -267,6 +267,15 @@ fn cache_put(url: str, body: str) {
         }
         i = i + 1
     }
+    if str_length(body) > 1048576 { return }
+    mut total: i64 = 0
+    mut ti = 0
+    while ti < vec_len(g_cache_urls) {
+        mut tb = int_to_ptr(vec_get(g_cache_bodies, ti))
+        total = total + str_length(tb)
+        ti = ti + 1
+    }
+    if total + str_length(body) > 16777216 { return }
     if vec_len(g_cache_urls) >= 32 { return }
     vec_push(g_cache_urls, ptr_to_int(str_concat(url, "")))
     vec_push(g_cache_bodies, ptr_to_int(str_concat(body, "")))
@@ -2003,7 +2012,109 @@ fn http_post_follow(url: str, post_body: str) -> str {
     http_follow(url, post_body, 1)
 }
 
+fn pct_encode(s: str) -> str {
+    mut out: str = ""
+    mut i = 0
+    mut n = str_length(s)
+    hexd = "0123456789ABCDEF"
+    while i < n {
+        mut c = str_char_at(s, i)
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 126 {
+            out = str_concat(out, s.substring(i, i + 1))
+        } else {
+            out = str_concat(out, "%")
+            out = str_concat(out, hexd.substring(c / 16, c / 16 + 1))
+            out = str_concat(out, hexd.substring(c % 16, c % 16 + 1))
+        }
+        i = i + 1
+    }
+    out
+}
+
+fn pct_decode(s: str) -> str {
+    mut out: str = ""
+    mut i = 0
+    mut n = str_length(s)
+    digits = "0123456789"
+    upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    lower = "abcdefghijklmnopqrstuvwxyz"
+    while i < n {
+        c = str_char_at(s, i)
+        if c == 37 && i + 2 < n {
+            mut hi = hex_val(str_char_at(s, i + 1))
+            mut lo = hex_val(str_char_at(s, i + 2))
+            if hi >= 0 && lo >= 0 {
+                mut byte = hi * 16 + lo
+                if byte >= 48 && byte <= 57 {
+                    out = str_concat(out, digits.substring(byte - 48, byte - 47))
+                } elif byte >= 65 && byte <= 90 {
+                    out = str_concat(out, upper.substring(byte - 65, byte - 64))
+                } elif byte >= 97 && byte <= 122 {
+                    out = str_concat(out, lower.substring(byte - 97, byte - 96))
+                } elif byte == 58 { out = str_concat(out, ":") } elif byte == 47 { out = str_concat(out, "/") } elif byte == 63 { out = str_concat(out, "?") } elif byte == 38 { out = str_concat(out, "&") } elif byte == 61 { out = str_concat(out, "=") } elif byte == 45 { out = str_concat(out, "-") } elif byte == 95 { out = str_concat(out, "_") } elif byte == 46 { out = str_concat(out, ".") } elif byte == 126 { out = str_concat(out, "~") } elif byte == 37 { out = str_concat(out, "%") } elif byte == 32 { out = str_concat(out, " ") } elif byte == 43 { out = str_concat(out, "+") } elif byte == 35 { out = str_concat(out, "#") } elif byte == 64 { out = str_concat(out, "@") }
+                i = i + 3
+            } else {
+                out = str_concat(out, s.substring(i, i + 1))
+                i = i + 1
+            }
+        } else {
+            out = str_concat(out, s.substring(i, i + 1))
+            i = i + 1
+        }
+    }
+    out
+}
+
+fn contains_from(s: str, needle: str, from: i64) -> i64 {
+    mut i = from
+    n = str_length(s)
+    m = str_length(needle)
+    while i + m <= n {
+        if starts_at(s, i, needle) == 1 { return i }
+        i = i + 1
+    }
+    -1
+}
+
+fn is_local_target(t: str) -> i64 {
+    if str_length(t) == 0 { return 0 }
+    c0 = str_char_at(t, 0)
+    if c0 == 47 || c0 == 46 { return 1 }
+    if contains_from(t, ".html", 0) >= 0 { return 1 }
+    0
+}
+
+# Browser-grade target handling: full URLs pass through, local paths
+# stay local, bare domains gain https://, anything else is a search.
+fn normalize_target(t: str) -> str {
+    if starts_at(t, 0, "http://") == 1 || starts_at(t, 0, "https://") == 1 || starts_at(t, 0, "file://") == 1 {
+        return str_concat(t, "")
+    }
+    if is_local_target(t) == 1 {
+        return str_concat(t, "")
+    }
+    mut has_dot = 0
+    mut has_space = 0
+    mut i = 0
+    mut n = str_length(t)
+    while i < n {
+        c = str_char_at(t, i)
+        if c == 46 { has_dot = 1 }
+        if c == 32 { has_space = 1 }
+        i = i + 1
+    }
+    if has_space == 1 || has_dot == 0 {
+        return str_concat("https://html.duckduckgo.com/html/?q=", pct_encode(t))
+    }
+    str_concat("https://", t)
+}
+
 fn load_target(target: str) -> str {
+    mut u = normalize_target(target)
+    load_target_raw(u)
+}
+
+fn load_target_raw(target: str) -> str {
     mut body: str = ""
     g_load_failed = 0
     if starts_at(target, 0, "http://") || starts_at(target, 0, "https://") {
@@ -2247,6 +2358,7 @@ fn usage() -> i64 {
     print("  forms <url|path>         list collected forms and fields")
     print("  submit <n> <url|path> [name=value ...]  submit form n")
     print("  search <query> <url|path>       search the page text")
+    print("  websearch <query...>           search the web (DuckDuckGo) and list results")
     print("  browse [--width N] <url|path>   interactive terminal browser")
     print("  version                  print the Prism version")
     print("  help                     print this message")
@@ -2256,7 +2368,7 @@ fn usage() -> i64 {
 }
 
 fn cmd_fetch(url: str) -> i64 {
-    mut body = http_get_follow(url)
+    mut body = http_get_follow(normalize_target(url))
     if g_load_failed == 1 { return 1 }
     print_str(body)
     free_str(body)
@@ -2443,6 +2555,67 @@ fn cmd_search(query: str, target: str, width: i64) -> i64 {
     search_page(query)
 }
 
+fn strip_tags(s: str) -> str {
+    mut out: str = ""
+    mut i = 0
+    mut n = str_length(s)
+    mut in_tag = 0
+    while i < n {
+        c = str_char_at(s, i)
+        if c == 60 { in_tag = 1 }
+        if in_tag == 0 {
+            out = str_concat(out, s.substring(i, i + 1))
+        }
+        if c == 62 { in_tag = 0 }
+        i = i + 1
+    }
+    out
+}
+
+fn clean_result_url(href: str) -> str {
+    mut idx = contains_from(href, "uddg=", 0)
+    if idx < 0 { return str_concat(href, "") }
+    mut rest = href.substring(idx + 5, str_length(href))
+    mut amp = contains_from(rest, "&", 0)
+    if amp >= 0 { rest = rest.substring(0, amp) }
+    pct_decode(rest)
+}
+
+fn cmd_websearch(query: str) -> i64 {
+    url = str_concat("https://html.duckduckgo.com/html/?q=", pct_encode(query))
+    mut body = http_get_follow(url)
+    if g_load_failed == 1 { return 1 }
+    mut pos = 0
+    mut count = 0
+    while count < 10 {
+        mut hit = contains_from(body, "result__a", pos)
+        if hit < 0 { break }
+        mut hs = contains_from(body, "href=\"", hit)
+        if hs < 0 { break }
+        mut vs = hs + 6
+        mut ve = contains_from(body, "\"", vs)
+        if ve < 0 { break }
+        mut href = body.substring(vs, ve)
+        mut ts = contains_from(body, ">", ve)
+        if ts < 0 { break }
+        mut te = contains_from(body, "</a>", ts)
+        if te < 0 { break }
+        mut title_raw = body.substring(ts + 1, te)
+        mut title = strip_tags(title_raw)
+        mut clean_url = clean_result_url(href)
+        count = count + 1
+        print("{count}. {title}")
+        print("   {clean_url}")
+        pos = te + 4
+    }
+    free_str(body)
+    if count == 0 {
+        print("prism: no results found")
+        return 1
+    }
+    0
+}
+
 fn cmd_browse(target: str, width: i64) -> i64 {
     if g_history != 0 { vec_free(g_history) }
     g_history = vec_new()
@@ -2577,6 +2750,16 @@ fn main() -> i64 {
         if argc < 4 { print("prism: search needs a query and a URL or path"); return 2 }
         width = width_from_args(4, argc)
         return cmd_search(get_arg(2), get_arg(3), width)
+    }
+    if command == "websearch" {
+        if argc < 3 { print("prism: websearch needs a query"); return 2 }
+        mut q = get_arg(2)
+        mut qi = 3
+        while qi < argc {
+            q = str_concat(str_concat(q, " "), get_arg(qi))
+            qi = qi + 1
+        }
+        return cmd_websearch(q)
     }
     if command == "browse" {
         target = target_from_args(2, argc)

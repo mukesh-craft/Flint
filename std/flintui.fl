@@ -146,6 +146,9 @@ extern "C" {
     fn fui_drop_get(view: ptr) -> str
     fn fui_animate_frame_curve(view: ptr, x: f64, y: f64, w: f64, h: f64, dur: f64, curve: i64)
     fn fui_animate_alpha_curve(view: ptr, alpha: f64, dur: f64, curve: i64)
+    fn fui_set_window_title(win: ptr, title: str)
+    fn fui_set_list_bg(scroll: ptr)
+    fn fui_set_field_action(view: ptr, cb_id: i64)
     fn fui_run()
 }
 
@@ -994,6 +997,24 @@ fn ui_animate_frame_curve(view: ptr, x: f64, y: f64, w: f64, h: f64, dur: f64, c
 fn ui_animate_alpha_curve(view: ptr, alpha: f64, dur: f64, curve: i64) {
     fui_animate_alpha_curve(view, alpha, dur, curve)
 }
+# Set the window title (e.g. to the current page title).
+fn ui_set_window_title(win: ptr, title: str) {
+    fui_set_window_title(win, title)
+}
+
+# Make a list/table/grid background transparent (sit on its card).
+fn ui_set_list_bg(scroll: ptr) {
+    fui_set_list_bg(scroll)
+}
+
+# Fire cb when the user presses Enter in a text field (arg 0).
+fn ui_set_field_action(field: ptr, cb: fn(i64) -> i64) {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    fui_set_field_action(field, id)
+}
+
 fn ui_run() {
     fui_run()
 }

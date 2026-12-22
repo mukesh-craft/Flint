@@ -643,6 +643,7 @@ void* fui_list_new(void* parent, int64_t cbId) {
     [sv setDocumentView:tv];
     [sv setHasVerticalScroller:YES];
     [sv setBorderType:NSNoBorder];
+    [sv setFocusRingType:NSFocusRingTypeNone];
     objc_setAssociatedObject(sv, "fui.ds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fui_add_to_parent((NSView*)parent, sv);
     // Fixed sidebar-friendly width (the scroll view otherwise hugs to a
@@ -834,8 +835,11 @@ void fui_set_image_symbol(void* view, const char* name) {
     if (!img) return;
     if ([(id)view isKindOfClass:[NSImageView class]])
         [(NSImageView*)view setImage:img];
-    else if ([(id)view isKindOfClass:[NSButton class]])
+    else if ([(id)view isKindOfClass:[NSButton class]]) {
         [(NSButton*)view setImage:img];
+        if ([[(NSButton*)view title] length] > 0)
+            [(NSButton*)view setImagePosition:NSImageLeft];
+    }
 }
 
 // Full-bleed photo/art backdrop on any view (hero sections, headers).
@@ -1310,6 +1314,7 @@ void* fui_search_list_new(void* parent, const char* placeholder, int64_t cbId) {
     [sv setDocumentView:tv];
     [sv setHasVerticalScroller:YES];
     [sv setBorderType:NSNoBorder];
+    [sv setFocusRingType:NSFocusRingTypeNone];
     objc_setAssociatedObject(sv, "fui.ds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(sv, "fui.allitems",
         [NSMutableArray array], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1473,6 +1478,8 @@ void* fui_grid_new(void* parent, int64_t cbId) {
     [sv setHasVerticalScroller:YES];
     [sv setBorderType:NSNoBorder];
     [sv setDrawsBackground:NO];
+    [sv setFocusRingType:NSFocusRingTypeNone];
+    [cv setFocusRingType:NSFocusRingTypeNone];
     objc_setAssociatedObject(sv, "fui.gds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fui_add_to_parent((NSView*)parent, sv);
     [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
@@ -1564,6 +1571,32 @@ void fui_set_hug(void* view) {
         forOrientation:NSLayoutConstraintOrientationVertical];
 }
 
+// Transparent list/table background so rows sit directly on the
+// surrounding card/material instead of an inset dark rectangle.
+void fui_set_list_bg(void* scroll) {
+    NSScrollView* sv = (NSScrollView*)scroll;
+    [sv setDrawsBackground:NO];
+    id doc = [sv documentView];
+    if ([doc isKindOfClass:[NSTableView class]])
+        [(NSTableView*)doc setBackgroundColor:[NSColor clearColor]];
+    if ([doc isKindOfClass:[NSCollectionView class]] &&
+        [doc respondsToSelector:@selector(setDrawsBackground:)])
+        [(NSCollectionView*)doc setDrawsBackground:NO];
+}
+
+// Wire a text field so pressing Enter (or ending editing) fires cbId.
+void fui_set_field_action(void* view, int64_t cbId) {
+    if ([(id)view isKindOfClass:[NSTextField class]]) {
+        [(NSTextField*)view setTarget:fuiSharedTarget()];
+        [(NSTextField*)view setAction:@selector(onClick:)];
+    }
+    objc_setAssociatedObject(view, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+}
+
+void fui_set_window_title(void* win, const char* title) {
+    [(NSWindow*)win setTitle:title ? [NSString stringWithUTF8String:title] : @""];
+}
+
 void fui_set_window_size(void* win, double w, double h) {
     NSWindow* wn = (NSWindow*)win;
     NSRect f = [wn frame];
@@ -1616,6 +1649,7 @@ void* fui_table_new(void* parent, int64_t cbId) {
     [sv setHasVerticalScroller:YES];
     [sv setHasHorizontalScroller:YES];
     [sv setBorderType:NSLineBorder];
+    [sv setFocusRingType:NSFocusRingTypeNone];
     objc_setAssociatedObject(sv, "fui.tds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fui_add_to_parent((NSView*)parent, sv);
     [sv setTranslatesAutoresizingMaskIntoConstraints:NO];

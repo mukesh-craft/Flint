@@ -1,0 +1,342 @@
+# Prism Browser -- Zen-style calm chrome over the Prism backend.
+#
+# Prism (prism/main.fl) does the fetching: title and fetch run as the
+# prism subprocess; fetched HTML renders in WKWebView. Addresses are
+# normalized (bare words become searches, domains get https://), and
+# backend errors become a friendly error page, never raw text.
+# Chrome: centered floating pill address bar, floating sidebar card
+# with essentials tiles, workspace tabs, New Tab pill, inset viewport.
+#
+# Build and run (repo root; rebuild prism first if stale):
+#   ./flintc prism/main.fl -o prism/prism --no-run --link "-lcurl"
+#   ./flint-ui run examples/prism_browser.fl
+
+import "std.flintui"
+
+mut g_win: ptr = ""
+mut g_addr: ptr = ""
+mut g_web: ptr = ""
+mut g_hist_list: ptr = ""
+mut g_side_pane: ptr = ""
+mut g_hist: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+mut g_hist_titles: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+mut g_hist_n: i64 = 0
+mut g_side_hidden: i64 = 0
+
+# Reject shell metacharacters before interpolating into a command.
+fn url_ok(u: str) -> i64 {
+    if str_length(u) == 0 {
+        return 0
+    }
+    mut i: i64 = 0
+    n = str_length(u)
+    while i < n {
+        c = str_char_at(u, i)
+        if c == 34 || c == 39 || c == 96 || c == 36 || c == 59 || c == 124 || c == 38 || c == 60 || c == 62 || c == 92 || c == 10 {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+fn is_http(u: str) -> i64 {
+    if str_length(u) < 4 {
+        return 0
+    }
+    if str_char_at(u, 0) == 104 && str_char_at(u, 1) == 116 && str_char_at(u, 2) == 116 && str_char_at(u, 3) == 112 {
+        return 1
+    }
+    return 0
+}
+
+fn has_space(u: str) -> i64 {
+    mut i: i64 = 0
+    n = str_length(u)
+    while i < n {
+        if str_char_at(u, i) == 32 {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn has_dot(u: str) -> i64 {
+    mut i: i64 = 0
+    n = str_length(u)
+    while i < n {
+        if str_char_at(u, i) == 46 {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn encode_spaces(u: str) -> str {
+    mut out: str = ""
+    mut i: i64 = 0
+    n = str_length(u)
+    while i < n {
+        if str_char_at(u, i) == 32 {
+            out = str_concat(out, "%20")
+        } else {
+            out = str_concat(out, u.substring(i, i + 1))
+        }
+        i = i + 1
+    }
+    return out
+}
+
+# Bare words search, domains get https, full URLs pass through.
+fn is_local_path(u: str) -> i64 {
+    if str_length(u) == 0 {
+        return 0
+    }
+    if str_char_at(u, 0) == 47 || str_char_at(u, 0) == 46 {
+        return 1
+    }
+    mut i: i64 = 0
+    n = str_length(u)
+    while i + 4 < n {
+        if str_char_at(u, i) == 46 && str_char_at(u, i + 1) == 104 && str_char_at(u, i + 2) == 116 && str_char_at(u, i + 3) == 109 && str_char_at(u, i + 4) == 108 {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn normalize_url(u: str) -> str {
+    if is_http(u) == 1 {
+        return u
+    }
+    if is_local_path(u) == 1 {
+        return u
+    }
+    if has_space(u) == 1 || has_dot(u) == 0 {
+        return str_concat("https://www.google.com/search?q=", encode_spaces(u))
+    }
+    return str_concat("https://", u)
+}
+
+fn is_error(s: str) -> i64 {
+    if str_length(s) < 7 {
+        return 0
+    }
+    if str_char_at(s, 0) == 112 && str_char_at(s, 1) == 114 && str_char_at(s, 2) == 105 && str_char_at(s, 3) == 115 && str_char_at(s, 4) == 109 && str_char_at(s, 5) == 58 {
+        return 1
+    }
+    return 0
+}
+
+fn prism_run(mode: str, target: str) -> str {
+    cmd = str_concat("./prism/prism ", str_concat(mode, str_concat(" '", str_concat(target, "'"))))
+    return command_output(cmd)
+}
+
+fn show_error(msg: str) -> i64 {
+    page = str_concat("<html><body style=font-family:system-ui;background:#141416;color:#ddd;padding:72px;text-align:center><h1 style=font-size:28px>Unable to load this page</h1><p style=color:#999>", str_concat(msg, "</p><p style=color:#777>Check the address and your connection, then try again.</p></body></html>"))
+    ui_web_load_html(g_web, page)
+    ui_set_window_title(g_win, "Failed to load")
+    return 0
+}
+
+fn load_current(raw_url: str) -> i64 {
+    url = normalize_url(raw_url)
+    if url_ok(url) == 0 {
+        return show_error("The address contains unsupported characters.")
+    }
+    title = prism_run("title", url)
+    if is_error(title) == 1 {
+        return show_error(title)
+    }
+    mut html: str = ""
+    if is_http(url) == 1 {
+        html = prism_run("fetch", url)
+    } else {
+        html = prism_run("dump", url)
+    }
+    if is_error(html) == 1 || str_length(html) == 0 {
+        return show_error(title)
+    }
+    ui_web_load_html(g_web, html)
+    ui_set_text(g_addr, url)
+    mut list_label: str = ""
+    if str_length(title) > 0 {
+        list_label = str_concat(title, "")
+        ui_set_window_title(g_win, title)
+    } else {
+        list_label = str_concat(url, "")
+    }
+    if g_hist_n == 0 || g_hist[g_hist_n - 1] != url {
+        if g_hist_n < 64 {
+            g_hist[g_hist_n] = url
+            g_hist_titles[g_hist_n] = list_label
+            g_hist_n = g_hist_n + 1
+            ui_list_append(g_hist_list, list_label)
+        }
+    }
+    return 0
+}
+
+fn on_go(_x: i64) -> i64 {
+    return load_current(ui_get_text(g_addr))
+}
+
+fn on_reload(_x: i64) -> i64 {
+    return load_current(ui_get_text(g_addr))
+}
+
+fn on_new_tab(_x: i64) -> i64 {
+    ui_set_text(g_addr, "")
+    ui_web_load_html(g_web, "<html><body style=font-family:system-ui;background:#141416;padding:64px;color:#888><h1>New Tab</h1><p>Type an address above and press Enter.</p></body></html>")
+    ui_set_window_title(g_win, "New Tab")
+    return 0
+}
+
+fn on_hist(idx: i64) -> i64 {
+    if idx >= 0 && idx < g_hist_n {
+        return load_current(g_hist[idx])
+    }
+    return 0
+}
+
+fn on_toggle_sidebar(_x: i64) -> i64 {
+    if g_side_hidden == 0 {
+        ui_set_hidden(g_side_pane, 1)
+        g_side_hidden = 1
+    } else {
+        ui_set_hidden(g_side_pane, 0)
+        g_side_hidden = 0
+    }
+    return 0
+}
+
+fn on_workspace(_x: i64) -> i64 {
+    return 0
+}
+
+fn tile(parent: ptr, symbol: str) -> ptr {
+    t = ui_vstack(parent, 0.0)
+    ui_set_background(t, 1.0, 1.0, 1.0, 0.07)
+    ui_set_corner(t, 12.0)
+    ui_set_size(t, 0.0, 44.0)
+    ui_image_symbol(t, symbol)
+    return t
+}
+
+fn main() -> i64 {
+    g_win = ui_app_sized("Prism Browser", 1240.0, 800.0)
+    ui_set_window_min_size(g_win, 880.0, 600.0)
+    ui_set_appearance(g_win, 2)
+    filemenu = ui_new_menu("File")
+    ui_add_menu(filemenu)
+    ui_menu_item(filemenu, "Go to Address", "l", 1048576, on_go)
+    ui_menu_item(filemenu, "Reload via Prism", "r", 1048576, on_reload)
+    ui_menu_item(filemenu, "New Tab", "t", 1048576, on_new_tab)
+    root = ui_vstack(ui_content(g_win), 12.0)
+    ui_set_stack_alignment(root, 3)
+    ui_set_padding(root, 14.0)
+    ui_set_gradient(root, 0.10, 0.09, 0.13, 0.17, 0.13, 0.18, 1)
+    header = ui_hstack(root, 10.0)
+    side_btn = ui_button(header, "", on_toggle_sidebar)
+    ui_set_image_symbol(side_btn, "sidebar.left")
+    ui_set_button_style(side_btn, 1)
+    ui_set_tooltip(side_btn, "Toggle sidebar")
+    ui_spacer(header)
+    pill = ui_hstack(header, 6.0)
+    ui_set_background(pill, 1.0, 1.0, 1.0, 0.07)
+    ui_set_border(pill, 1.0, 0.38, 0.38, 0.42)
+    ui_set_corner(pill, 16.0)
+    ui_set_padding(pill, 9.0)
+    ui_set_size(pill, 620.0, 0.0)
+    ui_image_symbol(pill, "lock.fill")
+    g_addr = ui_text_field(pill, "Search or enter address")
+    ui_set_background(g_addr, 0.0, 0.0, 0.0, 0.0)
+    ui_set_field_action(g_addr, on_go)
+    ui_set_stretch(g_addr)
+    go_btn = ui_button(pill, "", on_go)
+    ui_set_image_symbol(go_btn, "arrow.right.circle.fill")
+    ui_set_button_style(go_btn, 1)
+    ui_set_tooltip(go_btn, "Go (Cmd+L)")
+    reload_btn = ui_button(pill, "", on_reload)
+    ui_set_image_symbol(reload_btn, "arrow.clockwise")
+    ui_set_button_style(reload_btn, 1)
+    ui_set_tooltip(reload_btn, "Reload (Cmd+R)")
+    ui_spacer(header)
+    split = ui_split_view(root, 1)
+    ui_set_stretch(split)
+    g_side_pane = ui_vstack(split, 0.0)
+    ui_set_stack_alignment(g_side_pane, 3)
+    ui_set_padding(g_side_pane, 0.0)
+    ui_set_material_sidebar(g_side_pane)
+    sidebar = ui_vstack(g_side_pane, 12.0)
+    ui_set_stack_alignment(sidebar, 3)
+    ui_set_padding(sidebar, 14.0)
+    ess_row = ui_hstack(sidebar, 8.0)
+    ui_set_stack_distribution(ess_row, 1)
+    tile(ess_row, "message.fill")
+    tile(ess_row, "globe")
+    tile(ess_row, "music.note")
+    ess_row2 = ui_hstack(sidebar, 8.0)
+    ui_set_stack_distribution(ess_row2, 1)
+    tile(ess_row2, "video.fill")
+    tile(ess_row2, "photo")
+    tile(ess_row2, "cart.fill")
+    ws_row = ui_hstack(sidebar, 8.0)
+    dot = ui_color_box(ws_row, 0.98, 0.80, 0.25)
+    ui_set_size(dot, 8.0, 8.0)
+    ui_set_corner(dot, 4.0)
+    ws_lbl = ui_text(ws_row, "Personal")
+    ui_set_font(ws_lbl, 13.0, 2)
+    ui_set_text_color(ws_lbl, 0.92, 0.92, 0.95)
+    lib = ui_text(sidebar, "OPEN TABS")
+    ui_set_font(lib, 10.0, 2)
+    ui_set_tracking(lib, 2.0)
+    ui_set_text_color(lib, 0.55, 0.55, 0.60)
+    ui_set_alignment(lib, 0)
+    g_hist_list = ui_list(sidebar, ["(empty)"], on_hist)
+    ui_set_list_bg(g_hist_list)
+    ui_list_clear(g_hist_list)
+    newtab = ui_button(sidebar, "New Tab", on_new_tab)
+    ui_set_image_symbol(newtab, "plus")
+    ui_set_background(newtab, 1.0, 1.0, 1.0, 0.08)
+    ui_set_corner(newtab, 10.0)
+    ui_set_size(newtab, 0.0, 34.0)
+    ui_set_tooltip(newtab, "New tab (Cmd+T)")
+    wsbar = ui_hstack(sidebar, 6.0)
+    ui_set_background(wsbar, 1.0, 1.0, 1.0, 0.06)
+    ui_set_corner(wsbar, 12.0)
+    ui_set_padding(wsbar, 6.0)
+    ws1 = ui_button_a(wsbar, "", on_workspace, 1)
+    ui_set_image_symbol(ws1, "house.fill")
+    ui_set_button_style(ws1, 1)
+    ui_set_background(ws1, 1.0, 1.0, 1.0, 0.14)
+    ui_set_corner(ws1, 8.0)
+    ws2 = ui_button_a(wsbar, "", on_workspace, 2)
+    ui_set_image_symbol(ws2, "briefcase.fill")
+    ui_set_button_style(ws2, 1)
+    ws3 = ui_button_a(wsbar, "", on_workspace, 3)
+    ui_set_image_symbol(ws3, "gamecontroller.fill")
+    ui_set_button_style(ws3, 1)
+    ui_spacer(sidebar)
+    content_pane = ui_vstack(split, 0.0)
+    ui_set_stack_alignment(content_pane, 3)
+    ui_set_padding(content_pane, 12.0)
+    content = ui_vstack(content_pane, 0.0)
+    ui_set_stack_alignment(content, 3)
+    viewport_outer = ui_vstack(content, 0.0)
+    ui_set_shadow(viewport_outer, 0.35, 18.0, 3.0)
+    ui_set_stretch(viewport_outer)
+    viewport = ui_vstack(viewport_outer, 0.0)
+    ui_set_border(viewport, 1.0, 0.34, 0.34, 0.38)
+    ui_set_corner(viewport, 16.0)
+    g_web = ui_web_view(viewport)
+    ui_set_split_position(split, 264.0)
+    ui_set_text(g_addr, "prism/tests/fixtures/page.html")
+    load_current("prism/tests/fixtures/page.html")
+    ui_run()
+    return 0
+}
