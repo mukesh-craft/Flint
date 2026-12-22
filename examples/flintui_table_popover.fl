@@ -1,0 +1,83 @@
+# Flint UI Table + Popover -- multi-column table and anchored popover.
+# Table rows are pipe-joined strings; selection is an indexed callback.
+# The popover is built in Flint, anchored to a button, and also opens
+# from File > Show Details (Cmd+P).
+#
+# Build and run (repo root): ./flint-ui run examples/flintui_table_popover.fl
+
+import "std.flintui"
+
+mut g_table: ptr = ""
+mut g_pop: ptr = ""
+mut g_anchor: ptr = ""
+mut g_status: str = "Select a row"
+mut g_guest: i64 = 0
+
+fn status_text(_x: i64) -> str {
+    return g_status
+}
+
+fn on_row(idx: i64) -> i64 {
+    if idx >= 0 {
+        g_status = str_concat("Selected row ", i64_to_string(idx))
+    }
+    return 0
+}
+
+fn on_add_row(_x: i64) -> i64 {
+    g_guest = g_guest + 1
+    row = str_concat("Guest ", str_concat(i64_to_string(g_guest), "|Viewer|Invited"))
+    ui_table_add_row(g_table, row)
+    g_status = str_concat("Added ", row)
+    return 0
+}
+
+fn on_show_popover(_x: i64) -> i64 {
+    ui_popover_show(g_pop, g_anchor)
+    return 0
+}
+
+fn on_close_popover(_x: i64) -> i64 {
+    ui_popover_close(g_pop)
+    g_status = "Popover closed"
+    return 0
+}
+
+fn on_pop_closed(_x: i64) -> i64 {
+    g_status = "Popover dismissed"
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint Table + Popover", 860.0, 620.0)
+    ui_set_window_min_size(win, 640.0, 440.0)
+    filemenu = ui_new_menu("File")
+    ui_add_menu(filemenu)
+    ui_menu_item(filemenu, "Show Details", "p", 1048576, on_show_popover)
+    root = ui_vstack(ui_content(win), 14.0)
+    ui_set_padding(root, 24.0)
+    ui_theme_dark(win, root)
+    title = ui_text(root, "Team Directory")
+    ui_set_font(title, 24.0, 3)
+    ui_set_text_color(title, 0.95, 0.95, 0.98)
+    g_table = ui_table(root, ["Name", "Role", "Status"], on_row)
+    ui_table_add_row(g_table, "Mukesh|Maintainer|Active")
+    ui_table_add_row(g_table, "Ada|Engineer|Active")
+    ui_table_add_row(g_table, "Grace|Designer|Away")
+    ui_table_add_row(g_table, "Alan|Engineer|Active")
+    ui_text_bind(root, status_text)
+    row = ui_hstack(root, 10.0)
+    g_anchor = ui_button(row, "Show details...", on_show_popover)
+    ui_set_accent(g_anchor)
+    ui_button(row, "Add guest row", on_add_row)
+    g_pop = ui_popover(on_pop_closed)
+    content = ui_popover_content(g_pop)
+    ui_image_symbol(content, "person.circle")
+    pop_title = ui_text(content, "Details")
+    ui_set_font(pop_title, 17.0, 3)
+    ui_text(content, "Popover built in Flint.")
+    ui_text(content, "Anchored to the button below.")
+    ui_button(content, "Close", on_close_popover)
+    ui_run()
+    return 0
+}

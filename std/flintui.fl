@@ -100,6 +100,14 @@ extern "C" {
     fn fui_set_size(view: ptr, w: f64, h: f64)
     fn fui_set_button_style(view: ptr, style: i64)
     fn fui_image_view_sized(parent: ptr, path: str, w: f64, h: f64) -> ptr
+    fn fui_table_new(parent: ptr, cb_id: i64) -> ptr
+    fn fui_table_add_column(scroll: ptr, title: str, width: f64)
+    fn fui_table_add_row(scroll: ptr, text: str)
+    fn fui_table_clear(scroll: ptr)
+    fn fui_popover_new(cb_id: i64) -> ptr
+    fn fui_popover_content(pop: ptr) -> ptr
+    fn fui_popover_show(pop: ptr, anchor: ptr)
+    fn fui_popover_close(pop: ptr)
     fn fui_run()
 }
 
@@ -652,6 +660,58 @@ fn ui_text_view_edit(parent: ptr, cb: fn(i64) -> i64) -> ptr {
     g_next_cb = g_next_cb + 1
     g_cbs[id] = cb
     return fui_text_view_editable(parent, id)
+}
+
+# ---- Multi-column table -------------------------------------------------
+
+# Table with one column per header (160pt each). Selection callback
+# receives the row index (or -1). Add rows with ui_table_add_row,
+# whose cells are separated by "|" characters.
+fn ui_table(parent: ptr, headers: [str], cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    t = fui_table_new(parent, id)
+    mut i: i64 = 0
+    n = array_len(headers)
+    while i < n {
+        fui_table_add_column(t, headers[i], 160.0)
+        i = i + 1
+    }
+    return t
+}
+
+# Append a row. Cells are separated by "|", e.g. "Ada|Dev|Active".
+fn ui_table_add_row(table: ptr, row: str) {
+    fui_table_add_row(table, row)
+}
+
+fn ui_table_clear(table: ptr) {
+    fui_table_clear(table)
+}
+
+# ---- Popover ------------------------------------------------------------
+
+# Floating panel anchored to a button/view. cb fires (arg 0) when it
+# closes. Build content into ui_popover_content, show with
+# ui_popover_show(pop, anchorView), dismiss with ui_popover_close.
+fn ui_popover(cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_popover_new(id)
+}
+
+fn ui_popover_content(pop: ptr) -> ptr {
+    return fui_popover_content(pop)
+}
+
+fn ui_popover_show(pop: ptr, anchor: ptr) {
+    fui_popover_show(pop, anchor)
+}
+
+fn ui_popover_close(pop: ptr) {
+    fui_popover_close(pop)
 }
 fn ui_run() {
     fui_run()

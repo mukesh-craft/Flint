@@ -974,6 +974,147 @@ int64_t fui_perform_key(const char* key, int64_t modifiers) {
     return handled ? 1 : 0;
 }
 
+// ---- Multi-column table -------------------------------------------------
+
+@interface FuiTableDS : NSObject <NSTableViewDataSource, NSTableViewDelegate> {
+    NSMutableArray* _rows;
+    int64_t _cbId;
+}
+@property (nonatomic, retain) NSMutableArray* rows;
+@property (nonatomic, assign) int64_t cbId;
+@end
+
+@implementation FuiTableDS
+@synthesize rows = _rows;
+@synthesize cbId = _cbId;
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)tv {
+    (void)tv;
+    return (NSInteger)[_rows count];
+}
+- (id)tableView:(NSTableView*)tv
+    objectValueForTableColumn:(NSTableColumn*)col row:(NSInteger)row {
+    (void)tv;
+    NSInteger ci = [tv columnWithIdentifier:[col identifier]];
+    NSArray* cells = _rows[(NSUInteger)row];
+    if (ci < 0 || ci >= (NSInteger)[cells count]) return @"";
+    return cells[(NSUInteger)ci];
+}
+- (void)tableViewSelectionDidChange:(NSNotification*)n {
+    NSTableView* tv = (NSTableView*)[n object];
+    fui_dispatch_arg(_cbId, (int64_t)[tv selectedRow]);
+}
+@end
+
+void* fui_table_new(void* parent, int64_t cbId) {
+    NSTableView* tv = [[NSTableView alloc] init];
+    [tv setRowHeight:26.0];
+    FuiTableDS* ds = [[FuiTableDS alloc] init];
+    [ds setRows:[NSMutableArray array]];
+    [ds setCbId:cbId];
+    [tv setDataSource:ds];
+    [tv setDelegate:ds];
+    NSScrollView* sv = [[NSScrollView alloc] init];
+    [sv setDocumentView:tv];
+    [sv setHasVerticalScroller:YES];
+    [sv setHasHorizontalScroller:YES];
+    [sv setBorderType:NSLineBorder];
+    objc_setAssociatedObject(sv, "fui.tds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    fui_add_to_parent((NSView*)parent, sv);
+    [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[sv.widthAnchor constraintEqualToConstant:560.0] setActive:YES];
+    [[sv.heightAnchor constraintEqualToConstant:260.0] setActive:YES];
+    return (void*)sv;
+}
+
+void fui_table_add_column(void* scrollView, const char* title, double width) {
+    NSScrollView* sv = (NSScrollView*)scrollView;
+    NSTableView* tv = (NSTableView*)[sv documentView];
+    NSString* ident = [NSString stringWithFormat:@"col%lu",
+        (unsigned long)[[tv tableColumns] count]];
+    NSTableColumn* col = [[NSTableColumn alloc] initWithIdentifier:ident];
+    [[col headerCell] setStringValue:
+        title ? [NSString stringWithUTF8String:title] : @""];
+    [col setWidth:width];
+    [tv addTableColumn:col];
+}
+
+// One row per call; cells are separated by "|" in the Flint string.
+void fui_table_add_row(void* scrollView, const char* text) {
+    FuiTableDS* ds = objc_getAssociatedObject(scrollView, "fui.tds");
+    if (!ds) return;
+    NSString* s = text ? [NSString stringWithUTF8String:text] : @"";
+    NSArray* cells = [s componentsSeparatedByString:@"|"];
+    [[ds rows] addObject:[NSMutableArray arrayWithArray:cells]];
+    [[(NSScrollView*)scrollView documentView] reloadData];
+}
+
+void fui_table_clear(void* scrollView) {
+    FuiTableDS* ds = objc_getAssociatedObject(scrollView, "fui.tds");
+    if (!ds) return;
+    [[ds rows] removeAllObjects];
+    [[(NSScrollView*)scrollView documentView] reloadData];
+}
+
+// ---- Popover ------------------------------------------------------------
+
+@interface FuiPopoverDelegate : NSObject <NSPopoverDelegate>
+@end
+
+@implementation FuiPopoverDelegate
+- (void)popoverDidClose:(NSNotification*)n {
+    (void)n;
+}
+- (void)popoverWillClose:(NSNotification*)n {
+    NSPopover* pop = [n object];
+    int64_t cbId = (int64_t)objc_getAssociatedObject(pop, "fui.cb");
+    if (cbId) fui_dispatch_arg(cbId, 0);
+}
+@end
+
+static FuiPopoverDelegate* fuiPopoverDelegate(void) {
+    static FuiPopoverDelegate* d = nil;
+    if (!d) d = [[FuiPopoverDelegate alloc] init];
+    return d;
+}
+
+void* fui_popover_new(int64_t cbId) {
+    NSPopover* pop = [[NSPopover alloc] init];
+    [pop setBehavior:NSPopoverBehaviorTransient];
+    [pop setDelegate:fuiPopoverDelegate()];
+    objc_setAssociatedObject(pop, "fui.cb", (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    NSViewController* vc = [[NSViewController alloc] init];
+    NSStackView* stack = [[NSStackView alloc] init];
+    [stack setOrientation:NSUserInterfaceLayoutOrientationVertical];
+    [stack setSpacing:10.0];
+    [stack setAlignment:NSLayoutAttributeCenterX];
+    [vc setView:stack];
+    [vc setPreferredContentSize:NSMakeSize(340.0, 240.0)];
+    [pop setContentViewController:vc];
+    objc_setAssociatedObject(pop, "fui.vc", vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(pop, "fui.root", stack, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return (void*)pop;
+}
+
+void* fui_popover_content(void* pop) {
+    return objc_getAssociatedObject(pop, "fui.root");
+}
+
+void fui_popover_show(void* pop, void* anchorView) {
+    NSPopover* p = (NSPopover*)pop;
+    NSView* a = (NSView*)anchorView;
+    // Defer one run-loop turn: a show requested before the window is
+    // first displayed (e.g. via ui_perform_key at startup) is dropped.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [p showRelativeToRect:[a bounds] ofView:a
+            preferredEdge:NSRectEdgeMaxY];
+    });
+}
+
+void fui_popover_close(void* pop) {
+    [(NSPopover*)pop performClose:nil];
+}
+
+
 // ---- Toolbar, tabs, scrolling, gradients -------------------------------
 
 @interface FuiToolbarDelegate : NSObject <NSToolbarDelegate>
