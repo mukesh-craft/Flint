@@ -56,6 +56,7 @@ extern "C" {
     fn fui_dump_hierarchy(win: ptr)
     fn fui_hierarchy_text(win: ptr) -> str
     fn fui_text_view(parent: ptr) -> ptr
+    fn fui_text_view_editable(parent: ptr, cb_id: i64) -> ptr
     fn fui_set_enabled(view: ptr, enabled: i64)
     fn fui_set_tooltip(view: ptr, text: str)
     fn fui_set_border(view: ptr, width: f64, r: f64, g: f64, b: f64)
@@ -642,6 +643,16 @@ fn ui_label(parent: ptr, text: str, size: f64, weight: i64, r: f64, g: f64, b: f
     return l
 }
 
+
+# Editable multi-line editor. on_change (arg 0) fires after every text
+# edit; read the current text with ui_get_text(view) in the handler.
+# Programmatic ui_set_text does not fire the callback.
+fn ui_text_view_edit(parent: ptr, cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_text_view_editable(parent, id)
+}
 fn ui_run() {
     fui_run()
 }

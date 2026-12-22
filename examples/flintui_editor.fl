@@ -1,0 +1,65 @@
+# Flint UI Editor -- editable text view binding (production library).
+# Typing fires on_change (arg 0); the handler reads ui_get_text and
+# updates a bound counter. Open loads a file, Save writes it back.
+# Programmatic ui_set_text never fires the callback (no edit loops).
+#
+# Build and run (repo root): ./flint-ui run examples/flintui_editor.fl
+
+import "std.flintui"
+
+mut g_editor: ptr = ""
+mut g_status: str = "0 characters"
+
+fn status_text(_x: i64) -> str {
+    return g_status
+}
+
+fn refresh_count() -> i64 {
+    text = ui_get_text(g_editor)
+    g_status = str_concat(i64_to_string(str_length(text)), " characters")
+    return 0
+}
+
+fn on_change(_x: i64) -> i64 {
+    refresh_count()
+    return 0
+}
+
+fn on_open(_x: i64) -> i64 {
+    path = ui_open_panel()
+    if str_length(path) > 0 {
+        ui_set_text(g_editor, read_file(path))
+        refresh_count()
+    }
+    return 0
+}
+
+fn on_save(_x: i64) -> i64 {
+    path = ui_save_panel("notes.txt")
+    if str_length(path) > 0 {
+        write_file(path, ui_get_text(g_editor))
+        g_status = str_concat("Saved to ", path)
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint Editor", 760.0, 560.0)
+    ui_set_window_min_size(win, 520.0, 380.0)
+    root = ui_vstack(ui_content(win), 12.0)
+    ui_set_padding(root, 24.0)
+    title = ui_text(root, "Editor")
+    ui_set_font(title, 22.0, 3)
+    g_editor = ui_text_view_edit(root, on_change)
+    ui_set_font(g_editor, 14.0, 0)
+    ui_text_bind(root, status_text)
+    row = ui_hstack(root, 10.0)
+    ui_button(row, "Open...", on_open)
+    save_btn = ui_button(row, "Save...", on_save)
+    ui_set_accent(save_btn)
+    ui_set_text(g_editor, "Type here. The counter above updates as you type.")
+    refresh_count()
+    ui_refresh()
+    ui_run()
+    return 0
+}

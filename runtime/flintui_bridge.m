@@ -24,6 +24,20 @@
 // the descriptor faults (measured: SIGBUS executing __DATA_CONST).
 extern void fui_dispatch_arg(int64_t id, int64_t arg);
 
+// Layer-backed image views created offscreen (e.g. inside a tab that
+// is not selected yet) never draw their image when the tab is shown.
+// Forcing a display pass on entering a window fixes that whole class.
+@interface FuiImageView : NSImageView
+@end
+
+@implementation FuiImageView
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    [self setNeedsDisplay:YES];
+    if ([self layer]) [[self layer] setNeedsDisplay];
+}
+@end
+
 @interface FuiTarget : NSObject
 - (void)onClick:(id)sender;
 @end
@@ -154,6 +168,26 @@ void* fui_textfield(void* parent, const char* placeholder) {
     return (void*)t;
 }
 
+static BOOL fuiSuppressTextChange = NO;
+
+@interface FuiTextDelegate : NSObject <NSTextViewDelegate>
+@end
+
+@implementation FuiTextDelegate
+- (void)textDidChange:(NSNotification*)n {
+    if (fuiSuppressTextChange) return;
+    NSTextView* tv = [n object];
+    int64_t cbId = (int64_t)objc_getAssociatedObject(tv, "fui.cb");
+    if (cbId) fui_dispatch_arg(cbId, 0);
+}
+@end
+
+static FuiTextDelegate* fuiTextDelegate(void) {
+    static FuiTextDelegate* d = nil;
+    if (!d) d = [[FuiTextDelegate alloc] init];
+    return d;
+}
+
 // Read-only multi-line text pane (scrolled). Returns the scroll view;
 // fui_set_text/fui_set_font unwrap it via the associated text view.
 void* fui_text_view(void* parent) {
@@ -173,14 +207,43 @@ void* fui_text_view(void* parent) {
     return (void*)sv;
 }
 
+// Editable multi-line editor (scrolled). Text edits dispatch cbId
+// (arg 0); read the content with fui_get_text. Programmatic
+// fui_set_text calls are suppressed so handlers cannot loop.
+void* fui_text_view_editable(void* parent, int64_t cbId) {
+    NSTextView* tv = [[NSTextView alloc] init];
+    [tv setEditable:YES];
+    [tv setSelectable:YES];
+    [tv setRichText:NO];
+    [tv setDelegate:fuiTextDelegate()];
+    objc_setAssociatedObject(tv, "fui.cb", (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    NSScrollView* sv = [[NSScrollView alloc] init];
+    [sv setDocumentView:tv];
+    [sv setHasVerticalScroller:YES];
+    [sv setBorderType:NSLineBorder];
+    objc_setAssociatedObject(sv, "fui.tv", tv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    fui_add_to_parent((NSView*)parent, sv);
+    [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[sv.widthAnchor constraintEqualToConstant:480.0] setActive:YES];
+    [[sv.heightAnchor constraintEqualToConstant:280.0] setActive:YES];
+    return (void*)sv;
+}
+
 void fui_set_text(void* view, const char* text) {
     NSString* s = text ? [NSString stringWithUTF8String:text] : @"";
     NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
-    if (tv) [tv setString:s];
+    if (tv) {
+        fuiSuppressTextChange = YES;
+        [tv setString:s];
+        fuiSuppressTextChange = NO;
+    }
     else if ([(id)view isKindOfClass:[NSTextField class]])
         [(NSTextField*)view setStringValue:s];
-    else if ([(id)view isKindOfClass:[NSTextView class]])
+    else if ([(id)view isKindOfClass:[NSTextView class]]) {
+        fuiSuppressTextChange = YES;
         [(NSTextView*)view setString:s];
+        fuiSuppressTextChange = NO;
+    }
     else if ([(id)view isKindOfClass:[NSButton class]])
         [(NSButton*)view setTitle:s];
 }
@@ -233,6 +296,10 @@ void* fui_progress(void* parent) {
 }
 
 const char* fui_get_text(void* view) {
+    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    if (tv) return [[tv string] UTF8String];
+    if ([(id)view isKindOfClass:[NSTextView class]])
+        return [[(NSTextView*)view string] UTF8String];
     if ([(id)view isKindOfClass:[NSTextField class]])
         return [(NSTextField*)view stringValue].UTF8String;
     if ([(id)view isKindOfClass:[NSButton class]])
@@ -638,7 +705,7 @@ static NSImage* fui_load_image(const char* path) {
 }
 
 void* fui_image_view(void* parent, const char* path) {
-    NSImageView* iv = [[NSImageView alloc] init];
+    NSImageView* iv = [[FuiImageView alloc] init];
     NSImage* img = path ? fui_load_image(path) : nil;
     if (img) [iv setImage:img];
     [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
@@ -650,7 +717,7 @@ void* fui_image_view(void* parent, const char* path) {
 }
 
 void* fui_image_view_sized(void* parent, const char* path, double w, double h) {
-    NSImageView* iv = [[NSImageView alloc] init];
+    NSImageView* iv = [[FuiImageView alloc] init];
     NSImage* img = path ? fui_load_image(path) : nil;
     if (img) [iv setImage:img];
     [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
@@ -718,6 +785,16 @@ void fui_set_corner(void* view, double radius) {
     NSView* v = (NSView*)view;
     [v setWantsLayer:YES];
     [[v layer] setCornerRadius:radius];
+    [[v layer] setMasksToBounds:YES];
+    // Layer-enabling snapshots an NSImageView's contents at that
+    // moment; offscreen (detached tab) that snapshot is empty, so
+    // re-assign the image to repopulate the layer backing store.
+    if ([v isKindOfClass:[NSImageView class]]) {
+        NSImage* img = [(NSImageView*)v image];
+        if (img) [(NSImageView*)v setImage:img];
+    }
+    [v setNeedsDisplay:YES];
+    [[v layer] setNeedsDisplay];
 }
 
 void fui_set_shadow(void* view, double opacity, double radius, double dy) {

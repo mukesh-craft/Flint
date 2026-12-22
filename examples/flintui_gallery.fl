@@ -111,7 +111,8 @@ fn main() -> i64 {
     sc = ui_scroll(t3, 10.0)
     cap = ui_text(sc, "Background images and icons (file or SF Symbol).")
     ui_set_font_name(cap, "Helvetica", 14.0)
-    ui_image_view(sc, "examples/assets/hero-final.jpg")
+    photo = ui_image_view(sc, "examples/assets/hero-final.jpg")
+    ui_set_corner(photo, 12.0)
 
     apply_theme()
     ui_run()
