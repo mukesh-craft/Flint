@@ -44,7 +44,7 @@ cmd_build() {
         mkdir -p .flint/bin
     fi
     build_bridge || return 1
-    ./flintc --lib-path . "$file" --link "-framework AppKit -framework WebKit flintui_bridge.o" -o "$out" --no-run
+    ./flintc --lib-path . "$file" --link "-framework AppKit -framework WebKit -framework QuartzCore -framework ImageIO flintui_bridge.o" -o "$out" --no-run
 }
 
 case "${1:-}" in

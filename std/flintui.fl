@@ -1,8 +1,8 @@
 # Flint UI -- declarative native macOS UI in Flint.
 #
-# API STATUS: frozen for production app development. Additive changes
-# only (new functions); existing signatures will not change, so apps
-# built on this API (e.g. examples/flint_tasks.fl) keep working.
+# Production UI library: users build apps against this file only and
+# never touch the bridge. New capabilities land here additively;
+# existing signatures stay stable so shipped apps keep working.
 #
 # Public API: create a window, compose stacks and controls into it, bind
 # labels to getter functions, mutate state in callbacks, call ui_run().
@@ -73,6 +73,18 @@ extern "C" {
     fn fui_web_load_url(view: ptr, url: str)
     fn fui_web_reload(view: ptr)
     fn fui_perform_key(key: str, modifiers: i64) -> i64
+    fn fui_image_view(parent: ptr, path: str) -> ptr
+    fn fui_image_symbol(parent: ptr, name: str) -> ptr
+    fn fui_set_image(view: ptr, path: str)
+    fn fui_set_image_symbol(view: ptr, name: str)
+    fn fui_set_background_image(view: ptr, path: str)
+    fn fui_set_background(view: ptr, r: f64, g: f64, b: f64, alpha: f64)
+    fn fui_set_corner(view: ptr, radius: f64)
+    fn fui_set_shadow(view: ptr, opacity: f64, radius: f64, dy: f64)
+    fn fui_set_text_color(view: ptr, r: f64, g: f64, b: f64)
+    fn fui_set_alignment(view: ptr, align: i64)
+    fn fui_set_font_name(view: ptr, name: str, size: f64)
+    fn fui_set_tracking(view: ptr, pts: f64)
     fn fui_run()
 }
 
@@ -421,6 +433,75 @@ fn ui_refresh() {
     ui_refresh_all()
 }
 
+
+# ---- Images and icons -------------------------------------------------
+
+# Image view from a file path (PNG/JPG/etc.), scaled to fit its frame.
+fn ui_image_view(parent: ptr, path: str) -> ptr {
+    return fui_image_view(parent, path)
+}
+
+# SF Symbol icon view by name, e.g. "star", "arrow.right", "house".
+# Full catalog: any symbol name accepted by NSImage system symbols.
+fn ui_image_symbol(parent: ptr, name: str) -> ptr {
+    return fui_image_symbol(parent, name)
+}
+
+# Set the image of an image view or a button (file path).
+fn ui_set_image(view: ptr, path: str) {
+    fui_set_image(view, path)
+}
+
+# Set an SF Symbol on an image view or button, by name.
+fn ui_set_image_symbol(view: ptr, name: str) {
+    fui_set_image_symbol(view, name)
+}
+
+# Full-bleed background image on any view (hero headers, cards).
+fn ui_set_background_image(view: ptr, path: str) {
+    fui_set_background_image(view, path)
+}
+
+# ---- Surfaces and theming ---------------------------------------------
+
+# Solid background color with alpha (0 transparent .. 1 opaque).
+fn ui_set_background(view: ptr, r: f64, g: f64, b: f64, alpha: f64) {
+    fui_set_background(view, r, g, b, alpha)
+}
+
+# Corner radius alone (pair with ui_set_background for pills/cards).
+fn ui_set_corner(view: ptr, radius: f64) {
+    fui_set_corner(view, radius)
+}
+
+# Soft drop shadow: opacity 0..1, blur radius, vertical offset.
+fn ui_set_shadow(view: ptr, opacity: f64, radius: f64, dy: f64) {
+    fui_set_shadow(view, opacity, radius, dy)
+}
+
+# ---- Rich typography ---------------------------------------------------
+
+# Text color (labels, buttons, text views), RGB in 0..1.
+fn ui_set_text_color(view: ptr, r: f64, g: f64, b: f64) {
+    fui_set_text_color(view, r, g, b)
+}
+
+# Text alignment: 0 left, 1 center, 2 right, 3 justified.
+fn ui_set_alignment(view: ptr, align: i64) {
+    fui_set_alignment(view, align)
+}
+
+# Named font at a point size (e.g. "Helvetica-Bold", "Georgia").
+# Falls back to the system font when the name is not installed.
+fn ui_set_font_name(view: ptr, name: str, size: f64) {
+    fui_set_font_name(view, name, size)
+}
+
+# Letter-spacing in points for display labels. Applies to the
+# current text: style after setting text, or re-apply after updates.
+fn ui_set_tracking(view: ptr, pts: f64) {
+    fui_set_tracking(view, pts)
+}
 fn ui_run() {
     fui_run()
 }

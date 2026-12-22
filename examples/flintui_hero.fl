@@ -1,0 +1,49 @@
+# Flint UI Hero -- production customization: background image, display
+# typography, named fonts, tracking, pill outline button with SF Symbol.
+# The backdrop is a user-supplied photo (examples/assets/hero-final.jpg);
+# swap the path for your own art -- the layout is plain Flint code.
+#
+# Build and run (repository root): ./flint-ui run examples/flintui_hero.fl
+
+import "std.flintui"
+
+mut g_msg: str = "Too many tabs. Not enough music."
+
+fn subtitle_text(_x: i64) -> str {
+    return g_msg
+}
+
+fn on_start(_x: i64) -> i64 {
+    g_msg = "Welcome aboard. Press Cmd+Q any time."
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint Hero", 980.0, 620.0)
+    ui_set_window_min_size(win, 700.0, 440.0)
+    ui_set_appearance(win, 2)
+    root = ui_vstack(ui_content(win), 18.0)
+    ui_set_background_image(root, "examples/assets/hero-final.jpg")
+    ui_set_padding(root, 40.0)
+    eyebrow = ui_text(root, "FROM WIP TO FINAL")
+    ui_set_font_name(eyebrow, "Helvetica-Bold", 13.0)
+    ui_set_text_color(eyebrow, 1.0, 1.0, 1.0)
+    ui_set_tracking(eyebrow, 3.0)
+    title = ui_text(root, "FinalFlint")
+    ui_set_font_name(title, "Helvetica-Bold", 84.0)
+    ui_set_text_color(title, 1.0, 1.0, 1.0)
+    ui_set_tracking(title, -1.0)
+    subtitle = ui_text_bind(root, subtitle_text)
+    ui_set_font_name(subtitle, "Helvetica", 30.0)
+    ui_set_text_color(subtitle, 1.0, 1.0, 1.0)
+    cta = ui_button(root, "GET STARTED", on_start)
+    ui_set_image_symbol(cta, "arrow.right")
+    ui_set_font_name(cta, "Helvetica-Bold", 13.0)
+    ui_set_background(cta, 0.0, 0.0, 0.0, 0.0)
+    ui_set_border(cta, 1.0, 1.0, 1.0, 1.0)
+    ui_set_corner(cta, 16.0)
+    ui_set_text(cta, "GET STARTED")
+    ui_set_text_color(cta, 1.0, 1.0, 1.0)
+    ui_run()
+    return 0
+}

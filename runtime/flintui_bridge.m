@@ -14,6 +14,8 @@
 
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <ImageIO/ImageIO.h>
 #import <objc/runtime.h>
 
 // Flint-side dispatcher (defined in std/flintui.fl). Callbacks cross the
@@ -566,6 +568,185 @@ void fui_set_appearance(void* win, int64_t mode) {
 void fui_set_window_min_size(void* win, double w, double h) {
     [(NSWindow*)win setContentMinSize:NSMakeSize(w, h)];
 }
+
+// ---- Images, icons, rich typography, theming ----------------------------
+
+// NSImage imageWithContentsOfFile: is gone on current macOS; load via
+// ImageIO instead (CGImageSource -> CGImage -> NSImage).
+static CGImageRef fui_load_cgimage(const char* path) {
+    if (!path || !path[0]) return NULL;
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault,
+        (const UInt8*)path, strlen(path), false);
+    if (!url) return NULL;
+    CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
+    CFRelease(url);
+    if (!src) return NULL;
+    CGImageRef cg = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+    return cg;
+}
+
+static NSImage* fui_load_image(const char* path) {
+    CGImageRef cg = fui_load_cgimage(path);
+    if (!cg) return nil;
+    NSImage* img = [[NSImage alloc] initWithCGImage:cg
+        size:NSMakeSize((CGFloat)CGImageGetWidth(cg), (CGFloat)CGImageGetHeight(cg))];
+    CGImageRelease(cg);
+    return img;
+}
+
+void* fui_image_view(void* parent, const char* path) {
+    NSImageView* iv = [[NSImageView alloc] init];
+    NSImage* img = path ? fui_load_image(path) : nil;
+    if (img) [iv setImage:img];
+    [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
+    [iv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[iv.widthAnchor constraintEqualToConstant:320.0] setActive:YES];
+    [[iv.heightAnchor constraintEqualToConstant:200.0] setActive:YES];
+    fui_add_to_parent((NSView*)parent, iv);
+    return (void*)iv;
+}
+
+void* fui_image_symbol(void* parent, const char* name) {
+    NSImageView* iv = [[NSImageView alloc] init];
+    NSString* n = name ? [NSString stringWithUTF8String:name] : @"";
+    NSImage* img = [NSImage imageWithSystemSymbolName:n accessibilityDescription:nil];
+    if (img) [iv setImage:img];
+    [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
+    [iv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[iv.widthAnchor constraintEqualToConstant:20.0] setActive:YES];
+    [[iv.heightAnchor constraintEqualToConstant:20.0] setActive:YES];
+    fui_add_to_parent((NSView*)parent, iv);
+    return (void*)iv;
+}
+
+void fui_set_image(void* view, const char* path) {
+    NSImage* img = path ? fui_load_image(path) : nil;
+    if (!img) return;
+    if ([(id)view isKindOfClass:[NSImageView class]])
+        [(NSImageView*)view setImage:img];
+    else if ([(id)view isKindOfClass:[NSButton class]])
+        [(NSButton*)view setImage:img];
+}
+
+void fui_set_image_symbol(void* view, const char* name) {
+    NSString* n = name ? [NSString stringWithUTF8String:name] : @"";
+    NSImage* img = [NSImage imageWithSystemSymbolName:n accessibilityDescription:nil];
+    if (!img) return;
+    if ([(id)view isKindOfClass:[NSImageView class]])
+        [(NSImageView*)view setImage:img];
+    else if ([(id)view isKindOfClass:[NSButton class]])
+        [(NSButton*)view setImage:img];
+}
+
+// Full-bleed photo/art backdrop on any view (hero sections, headers).
+void fui_set_background_image(void* view, const char* path) {
+    NSView* v = (NSView*)view;
+    NSImage* img = path ? fui_load_image(path) : nil;
+    if (!img) return;
+    [v setWantsLayer:YES];
+    (void)img;
+    CGImageRef cg = fui_load_cgimage(path);
+    if (!cg) return;
+    [[v layer] setContents:(__bridge id)cg];
+    CGImageRelease(cg);
+    [[v layer] setContentsGravity:kCAGravityResizeAspectFill];
+}
+
+void fui_set_background(void* view, double r, double g, double b, double alpha) {
+    NSView* v = (NSView*)view;
+    [v setWantsLayer:YES];
+    [[v layer] setBackgroundColor:
+        [NSColor colorWithRed:r green:g blue:b alpha:alpha].CGColor];
+}
+
+void fui_set_corner(void* view, double radius) {
+    NSView* v = (NSView*)view;
+    [v setWantsLayer:YES];
+    [[v layer] setCornerRadius:radius];
+}
+
+void fui_set_shadow(void* view, double opacity, double radius, double dy) {
+    NSView* v = (NSView*)view;
+    [v setWantsLayer:YES];
+    [[v layer] setShadowOpacity:opacity];
+    [[v layer] setShadowRadius:radius];
+    [[v layer] setShadowOffset:NSMakeSize(0, dy)];
+    [[v layer] setShadowColor:[[NSColor blackColor] CGColor]];
+    [[v layer] setMasksToBounds:NO];
+}
+
+void fui_set_text_color(void* view, double r, double g, double b) {
+    NSColor* c = [NSColor colorWithRed:r green:g blue:b alpha:1.0];
+    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    if (tv) {
+        [tv setTextColor:c];
+        if ([[tv string] length] > 0)
+            [[tv textStorage] addAttribute:NSForegroundColorAttributeName value:c
+                range:NSMakeRange(0, [[tv string] length])];
+    } else if ([(id)view isKindOfClass:[NSTextField class]]) {
+        [(NSTextField*)view setTextColor:c];
+    } else if ([(id)view isKindOfClass:[NSButton class]]) {
+        NSButton* btn = (NSButton*)view;
+        NSMutableAttributedString* s = [[NSMutableAttributedString alloc]
+            initWithString:[btn title]];
+        [s addAttribute:NSForegroundColorAttributeName value:c
+            range:NSMakeRange(0, [s length])];
+        if ([btn font])
+            [s addAttribute:NSFontAttributeName value:[btn font]
+                range:NSMakeRange(0, [s length])];
+        [btn setAttributedTitle:s];
+    }
+}
+
+// align: 0 left, 1 center, 2 right, 3 justified.
+void fui_set_alignment(void* view, int64_t align) {
+    NSTextAlignment a = (NSTextAlignment)align;
+    if ([(id)view isKindOfClass:[NSTextField class]])
+        [(NSTextField*)view setAlignment:a];
+    else if ([(id)view isKindOfClass:[NSTextView class]])
+        [(NSTextView*)view setAlignment:a];
+    else if ([(id)view isKindOfClass:[NSButton class]])
+        [(NSButton*)view setAlignment:a];
+}
+
+void fui_set_font_name(void* view, const char* name, double size) {
+    NSString* n = name ? [NSString stringWithUTF8String:name] : @"";
+    NSFont* f = [NSFont fontWithName:n size:size];
+    if (!f) f = [NSFont systemFontOfSize:size];
+    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    if (tv) {
+        [tv setFont:f];
+        if ([[tv string] length] > 0)
+            [[tv textStorage] addAttribute:NSFontAttributeName value:f
+                range:NSMakeRange(0, [[tv string] length])];
+    } else if ([(id)view isKindOfClass:[NSTextField class]]) {
+        [(NSTextField*)view setFont:f];
+    } else if ([(id)view isKindOfClass:[NSButton class]]) {
+        [(NSButton*)view setFont:f];
+    }
+}
+
+// Letter-spacing for display type. Applies to the label's current
+// text, so set the text first (or re-apply after ui_set_text).
+void fui_set_tracking(void* view, double pts) {
+    if (![(id)view isKindOfClass:[NSTextField class]]) return;
+    NSTextField* t = (NSTextField*)view;
+    NSDictionary* attrs = @{NSKernAttributeName: @(pts)};
+    NSAttributedString* s = [[NSAttributedString alloc]
+        initWithString:[t stringValue] attributes:attrs];
+    if ([t font]) {
+        NSMutableAttributedString* ms = [s mutableCopy];
+        [ms addAttribute:NSFontAttributeName value:[t font]
+            range:NSMakeRange(0, [ms length])];
+        if ([t textColor])
+            [ms addAttribute:NSForegroundColorAttributeName value:[t textColor]
+                range:NSMakeRange(0, [ms length])];
+        s = ms;
+    }
+    [t setAttributedStringValue:s];
+}
+
 
 // ---- Split view, menus/shortcuts, web view (production layout) ---------
 
