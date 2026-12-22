@@ -151,6 +151,7 @@ static void fui_add_to_parent(NSView* parent, NSView* child) {
 }
 
 void* fui_app_new(const char* title, double width, double height) {
+    NSCAssert([NSThread isMainThread], @"Flint UI must run on the main thread");
     NSApplication* app = [NSApplication sharedApplication];
     [app setActivationPolicy:NSApplicationActivationPolicyRegular];
     NSString* appName = title ? [NSString stringWithUTF8String:title] : @"Flint";
@@ -331,6 +332,7 @@ void fui_set_frame(void* view, double x, double y, double w, double h) {
 }
 
 void fui_run(void) {
+    NSCAssert([NSThread isMainThread], @"Flint UI must run on the main thread");
     NSApplication* app = [NSApplication sharedApplication];
     [app activateIgnoringOtherApps:YES];
     [gWindow makeKeyAndOrderFront:nil];
@@ -820,8 +822,8 @@ void* fui_image_symbol(void* parent, const char* name) {
     if (img) [iv setImage:img];
     [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
     [iv setTranslatesAutoresizingMaskIntoConstraints:NO];
-    [[iv.widthAnchor constraintEqualToConstant:20.0] setActive:YES];
-    [[iv.heightAnchor constraintEqualToConstant:20.0] setActive:YES];
+    [[iv.widthAnchor constraintEqualToConstant:18.0] setActive:YES];
+    [[iv.heightAnchor constraintEqualToConstant:18.0] setActive:YES];
     fui_add_to_parent((NSView*)parent, iv);
     return (void*)iv;
 }
@@ -1622,6 +1624,25 @@ void fui_list_select(void* scroll, int64_t idx) {
 
 void fui_set_focus_ring(void* view, int64_t none) {
     [(NSView*)view setFocusRingType:none ? NSFocusRingTypeNone : NSFocusRingTypeDefault];
+}
+
+void fui_set_tint(void* view, double r, double g, double b) {
+    NSColor* c = [NSColor colorWithRed:r green:g blue:b alpha:1.0];
+    if ([(id)view respondsToSelector:@selector(setContentTintColor:)])
+        [(id)view setContentTintColor:c];
+}
+
+void fui_clear_gradient(void* view) {
+    CALayer* old = objc_getAssociatedObject(view, "fui.grad");
+    if (old) [old removeFromSuperlayer];
+    objc_setAssociatedObject(view, "fui.grad", nil, OBJC_ASSOCIATION_ASSIGN);
+}
+
+// Accessibility: VoiceOver label + help hint for any view.
+void fui_set_accessibility(void* view, const char* label, const char* hint) {
+    NSView* v = (NSView*)view;
+    if (label) [v setAccessibilityLabel:[NSString stringWithUTF8String:label]];
+    if (hint && hint[0]) [v setAccessibilityHelp:[NSString stringWithUTF8String:hint]];
 }
 
 void fui_set_window_title(void* win, const char* title) {

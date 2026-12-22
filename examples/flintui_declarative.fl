@@ -1,0 +1,79 @@
+# Flint UI Declarative -- reactive state in action.
+#
+# Handlers only write state cells (st_set_*). Views are bound once:
+# the count label, the conditional Big number label, and the progress
+# bar all refresh themselves after every dispatch. No handler touches
+# a view directly -- that is the declarative model on top of the
+# imperative bridge.
+#
+# Build and run: ./flint-ui run examples/flintui_declarative.fl
+
+import "std.flintui"
+
+# state cells: 0 = count (i64), 1 = slider fraction (f64),
+# 2 = derived flag: count >= 10 (i64)
+fn sync_derived() -> i64 {
+    if st_get_i(0) >= 10 {
+        st_set_i(2, 1)
+    } else {
+        st_set_i(2, 0)
+    }
+    return 0
+}
+
+fn on_inc(_x: i64) -> i64 {
+    st_set_i(0, st_get_i(0) + 1)
+    sync_derived()
+    return 0
+}
+
+fn on_dec(_x: i64) -> i64 {
+    st_set_i(0, st_get_i(0) - 1)
+    sync_derived()
+    return 0
+}
+
+fn on_slider(_x: i64) -> i64 {
+    st_set_f(1, ui_get_double(g_slider) / 100.0)
+    return 0
+}
+
+mut g_slider: ptr = ""
+
+fn on_slider_val(_x: i64) -> i64 {
+    return on_slider(_x)
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Reactive Counter", 560.0, 420.0)
+    ui_set_window_min_size(win, 420.0, 320.0)
+    root = ui_vstack(ui_content(win), 16.0)
+    ui_set_padding(root, 28.0)
+    ui_theme_dark(win, root)
+    title = ui_text(root, "Reactive Counter")
+    ui_set_font(title, 24.0, 3)
+    ui_set_text_color(title, 0.95, 0.95, 0.98)
+    count_lbl = ui_text_state_i(root, 0, "Count: ")
+    ui_set_font(count_lbl, 30.0, 2)
+    ui_set_text_color(count_lbl, 0.95, 0.95, 0.98)
+    big = ui_text(root, "Big number!")
+    ui_set_font(big, 18.0, 3)
+    ui_set_text_color(big, 0.98, 0.80, 0.35)
+    ui_vis_if(big, 2)
+    pct_lbl = ui_text_state_f(root, 1, "Slider fraction: ")
+    ui_set_font(pct_lbl, 14.0, 0)
+    ui_set_text_color(pct_lbl, 0.75, 0.75, 0.80)
+    ui_progress_state(root, 1)
+    g_slider = ui_slider(root, 0.0, 100.0, 0.0, on_slider_val)
+    ui_set_accessibility(g_slider, "Amount", "Sets the fraction state")
+    row = ui_hstack(root, 10.0)
+    dec_btn = ui_button(row, "Decrease", on_dec)
+    ui_set_tooltip(dec_btn, "Subtract one")
+    inc_btn = ui_button(row, "Increase", on_inc)
+    ui_set_accent(inc_btn)
+    ui_set_accessibility(inc_btn, "Increase count", "Adds one to the counter")
+    ui_set_accessibility(dec_btn, "Decrease count", "Subtracts one from the counter")
+    ui_refresh()
+    ui_run()
+    return 0
+}

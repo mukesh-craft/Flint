@@ -84,6 +84,8 @@ extern void fui_set_window_title(void* win, const char* title);
 extern void* fui_textfield(void* parent, const char* placeholder);
 extern void fui_set_field_action(void* view, int64_t cbId);
 extern void* fui_search_list_new(void* parent, const char* placeholder, int64_t cbId);
+extern void fui_set_accessibility(void* view, const char* label, const char* hint);
+extern void* fui_label(void* parent, const char* text);
 extern void* fui_menu_new(const char* title);
 extern void fui_add_menu(void* menu);
 extern void fui_menu_item(void* menu, const char* title, const char* key, int64_t modifiers, int64_t cbId, int64_t arg);
@@ -353,6 +355,13 @@ int main(void) {
     NSTableView* ltv = (NSTableView*)[lsv documentView];
     CHECK([lds tableView:ltv shouldEditTableColumn:nil row:0] == NO,
           "list cells non-editable by default");
+
+    // --- accessibility label/hint ---
+    void* alabel = fui_label(content, "Hello");
+    fui_set_accessibility(alabel, "Greeting", "A friendly label");
+    CHECK([[(NSView*)alabel accessibilityLabel] isEqualToString:@"Greeting"] &&
+          [[(NSView*)alabel accessibilityHelp] isEqualToString:@"A friendly label"],
+          "accessibility label+hint set");
 
     printf("harness: %d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;
