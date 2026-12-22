@@ -1,0 +1,66 @@
+# Flint UI Demo -- Phase 2 showcase: text field + bound greeting, slider
+# driving a bound label and a progress bar, and a toggle with bound status.
+# State lives in plain Flint globals; bound texts recompute after every
+# callback, so handlers only write state (or read controls) -- never views.
+#
+# Build and run (from the repository root):
+#   clang -c runtime/flintui_bridge.m -o flintui_bridge.o   (or bash build.sh)
+#   ./flintc --lib-path . examples/flintui_demo.fl --link "-framework AppKit flintui_bridge.o" -o /tmp/flintui_demo
+#   /tmp/flintui_demo
+
+import "std.flintui"
+
+mut g_name_field: ptr = ""
+mut g_slider: ptr = ""
+mut g_toggle: ptr = ""
+mut g_progress: ptr = ""
+mut g_greeting: str = "Hello, stranger"
+
+fn greeting_text() -> str {
+    return g_greeting
+}
+
+fn volume_text() -> str {
+    vs = f64_to_string(ui_get_double(g_slider))
+    return "Volume: {vs}"
+}
+
+fn toggle_text() -> str {
+    if ui_get_double(g_toggle) > 0.5 {
+        return "Dark mode: On"
+    }
+    return "Dark mode: Off"
+}
+
+fn on_greet() -> i64 {
+    name = ui_get_text(g_name_field)
+    g_greeting = str_concat("Hello, ", name)
+    return 0
+}
+
+fn on_slider() -> i64 {
+    ui_set_double(g_progress, ui_get_double(g_slider) / 100.0)
+    return 0
+}
+
+fn on_toggle() -> i64 {
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint UI Demo", 560.0, 420.0)
+    root = ui_vstack(ui_content(win), 16.0)
+    ui_set_padding(root, 24.0)
+    ui_text(root, "Flint UI Demo")
+    g_name_field = ui_text_field(root, "Your name")
+    ui_button(root, "Greet", on_greet)
+    ui_text_bind(root, greeting_text)
+    g_slider = ui_slider(root, 0.0, 100.0, 40.0, on_slider)
+    ui_text_bind(root, volume_text)
+    g_progress = ui_progress(root)
+    ui_set_double(g_progress, 0.4)
+    g_toggle = ui_toggle(root, "Dark mode", 0.0, on_toggle)
+    ui_text_bind(root, toggle_text)
+    ui_run()
+    return 0
+}

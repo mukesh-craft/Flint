@@ -1,37 +1,40 @@
 # Flint UI -- declarative native macOS UI in Flint.
 #
-# The public API is deliberately small and Flint-idiomatic: create a
-# window, compose stacks and controls into it, mutate state in callbacks,
-# call ui_run(). All layout/state policy lives here in Flint; the native
-# bridge (runtime/flintui_bridge.m) only creates AppKit views and invokes
-# callbacks by id. Nothing here depends on AppKit types.
+# Public API: create a window, compose stacks and controls into it, bind
+# labels to getter functions, mutate state in callbacks, call ui_run().
+# After every callback the dispatcher refreshes all bound texts, so app
+# code reads declaratively: state changes in one place, views follow.
 #
-# Callback model: Flint fn values are closure descriptors (code + env),
-# not code pointers, so they never cross the bridge. ui_button registers
-# the closure in g_cbs and passes its integer id; the bridge calls
-# fui_dispatch(id) on click and Flint invokes the closure itself.
+# Callbacks cross the bridge by integer id (never raw fn pointers: a
+# Flint fn value is a closure descriptor, not a code pointer).
 #
 # Example (examples/flintui_counter.fl):
 #   win = ui_app("Counter")
 #   root = ui_vstack(ui_content(win), 12.0)
-#   g_label = ui_text(root, "Count: 0")
+#   ui_text_bind(root, count_text)
 #   ui_button(root, "Increase", on_increase)
 #   ui_run()
 #
-# Build (from the repo root, AOT -- the bridge is a native object):
+# Build (repo root, AOT):
 #   ./flintc --lib-path . examples/flintui_counter.fl --link "-framework AppKit flintui_bridge.o" -o counter
-# (compile the bridge first: clang -c runtime/flintui_bridge.m -o flintui_bridge.o;
-# build.sh does this automatically on macOS.)
+# (build.sh compiles flintui_bridge.o automatically on macOS.)
 
 extern "C" {
-    fn fui_app_new(title: str) -> ptr
+    fn fui_app_new(title: str, w: f64, h: f64) -> ptr
     fn fui_window_content(win: ptr) -> ptr
     fn fui_vstack(parent: ptr, spacing: f64) -> ptr
     fn fui_hstack(parent: ptr, spacing: f64) -> ptr
     fn fui_label(parent: ptr, text: str) -> ptr
     fn fui_button(parent: ptr, title: str, cb_id: i64) -> ptr
+    fn fui_slider(parent: ptr, min_v: f64, max_v: f64, value: f64, cb_id: i64) -> ptr
+    fn fui_toggle(parent: ptr, title: str, cb_id: i64, initial: f64) -> ptr
+    fn fui_progress(parent: ptr) -> ptr
     fn fui_textfield(parent: ptr, placeholder: str) -> ptr
     fn fui_set_text(view: ptr, text: str)
+    fn fui_set_double(view: ptr, v: f64)
+    fn fui_get_text(view: ptr) -> str
+    fn fui_get_double(view: ptr) -> f64
+    fn fui_set_padding(view: ptr, inset: f64)
     fn fui_set_frame(view: ptr, x: f64, y: f64, w: f64, h: f64)
     fn fui_run()
 }
@@ -40,46 +43,76 @@ fn noop() -> i64 {
     return 0
 }
 
+fn empty_text() -> str {
+    return ""
+}
+
 # Callback registry: fixed-size table (bounded memory, no growth leaks).
-# Slots are overwritten on re-register; ids are handed out in order.
 mut g_cbs: [fn() -> i64] = [noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop]
 mut g_next_cb: i64 = 0
 
-# Bridge entry point: invoked from the native trampoline on click.
+# Bound-text registry: view handle + getter pairs refreshed after every
+# callback dispatch.
+mut g_bound_views: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+mut g_bound_fns: [fn() -> str] = [empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text]
+mut g_bound_n: i64 = 0
+
+fn ui_refresh_all() -> i64 {
+    mut i: i64 = 0
+    while i < g_bound_n {
+        bf = g_bound_fns[i]
+        ui_set_text(g_bound_views[i], bf())
+        i = i + 1
+    }
+    return 0
+}
+
+# Bridge entry point: invoked from the native trampoline on click/change.
 fn fui_dispatch(id: i64) -> i64 {
     cb = g_cbs[id]
-    return cb()
+    r = cb()
+    ui_refresh_all()
+    return r
 }
 
-# Create the application and its first window. Returns the window handle.
+# Create the application and its first window (480x320).
 fn ui_app(title: str) -> ptr {
-    return fui_app_new(title)
+    return fui_app_new(title, 480.0, 320.0)
 }
 
-# The window's content view: the parent for your root stack.
+# Create the application and window with an explicit content size.
+fn ui_app_sized(title: str, w: f64, h: f64) -> ptr {
+    return fui_app_new(title, w, h)
+}
+
 fn ui_content(win: ptr) -> ptr {
     return fui_window_content(win)
 }
 
-# Vertical stack container. Children are arranged top-to-bottom with the
-# given spacing; the stack itself takes its parent's layout role.
 fn ui_vstack(parent: ptr, spacing: f64) -> ptr {
     return fui_vstack(parent, spacing)
 }
 
-# Horizontal stack container (children left-to-right).
 fn ui_hstack(parent: ptr, spacing: f64) -> ptr {
     return fui_hstack(parent, spacing)
 }
 
-# Static text label. Keep the returned handle to update it later with
-# ui_set_text when state changes.
 fn ui_text(parent: ptr, s: str) -> ptr {
     return fui_label(parent, s)
 }
 
+# Text label bound to a getter: refreshed automatically after every
+# callback dispatch. The getter reads current Flint state each time.
+fn ui_text_bind(parent: ptr, get: fn() -> str) -> ptr {
+    lbl = fui_label(parent, get())
+    g_bound_views[g_bound_n] = lbl
+    g_bound_fns[g_bound_n] = get
+    g_bound_n = g_bound_n + 1
+    return lbl
+}
+
 # Button whose action is a zero-argument Flint function (named fn or a
-# closure). Registered by id; invoked on the main thread when clicked.
+# closure). Runs on the main thread; bindings refresh right after it.
 fn ui_button(parent: ptr, title: str, cb: fn() -> i64) -> ptr {
     id = g_next_cb
     g_next_cb = g_next_cb + 1
@@ -87,23 +120,60 @@ fn ui_button(parent: ptr, title: str, cb: fn() -> i64) -> ptr {
     return fui_button(parent, title, id)
 }
 
+# Slider with continuous change callback (read ui_get_double(view) in it).
+fn ui_slider(parent: ptr, min_v: f64, max_v: f64, value: f64, cb: fn() -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_slider(parent, min_v, max_v, value, id)
+}
+
+# Toggle switch with initial state 0/1 (read ui_get_double(view) in cb).
+fn ui_toggle(parent: ptr, title: str, initial: f64, cb: fn() -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_toggle(parent, title, id, initial)
+}
+
+# Progress bar (0.0 .. 1.0 via ui_set_double).
+fn ui_progress(parent: ptr) -> ptr {
+    return fui_progress(parent)
+}
+
 # Editable single-line text field with a placeholder.
 fn ui_text_field(parent: ptr, placeholder: str) -> ptr {
     return fui_textfield(parent, placeholder)
 }
 
-# Update a label's or button's text (the reactive primitive: mutate your
-# Flint state in a callback, then push the new values here).
 fn ui_set_text(view: ptr, s: str) {
     fui_set_text(view, s)
 }
 
-# Explicit frame for views whose parent is not a stack.
+fn ui_set_double(view: ptr, v: f64) {
+    fui_set_double(view, v)
+}
+
+# Current text of a text field / button title. Copy it immediately in
+# callbacks (the buffer is owned by the native string).
+fn ui_get_text(view: ptr) -> str {
+    return fui_get_text(view)
+}
+
+# Current value of a slider/progress (0..1), or toggle state (0.0/1.0).
+fn ui_get_double(view: ptr) -> f64 {
+    return fui_get_double(view)
+}
+
+# Uniform inset padding around a view (stacks and controls alike).
+fn ui_set_padding(view: ptr, inset: f64) {
+    fui_set_padding(view, inset)
+}
+
 fn ui_set_frame(view: ptr, x: f64, y: f64, w: f64, h: f64) {
     fui_set_frame(view, x, y, w, h)
 }
 
-# Hand control to the native event loop. Returns when the app quits.
 fn ui_run() {
     fui_run()
 }

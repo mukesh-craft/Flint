@@ -47,21 +47,25 @@ static void fui_add_to_parent(NSView* parent, NSView* child) {
         [(NSStackView*)parent addArrangedSubview:child];
     } else if (parent == [gWindow contentView]) {
         // Root stack: pin to the window edges so resizing just works.
+        // Constraints are kept so fui_set_padding can inset them later
+        // (alignmentRectInsets is readonly in AppKit).
         [child setTranslatesAutoresizingMaskIntoConstraints:NO];
         [parent addSubview:child];
-        [NSLayoutConstraint activateConstraints:@[
+        NSArray* cons = @[
             [child.topAnchor constraintEqualToAnchor:parent.topAnchor],
             [child.bottomAnchor constraintEqualToAnchor:parent.bottomAnchor],
             [child.leftAnchor constraintEqualToAnchor:parent.leftAnchor],
             [child.rightAnchor constraintEqualToAnchor:parent.rightAnchor],
-        ]];
+        ];
+        [NSLayoutConstraint activateConstraints:cons];
+        objc_setAssociatedObject(child, "fui.padcons", cons, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else {
         [child setFrame:NSMakeRect(20, 20, 240, 28)];
         [parent addSubview:child];
     }
 }
 
-void* fui_app_new(const char* title) {
+void* fui_app_new(const char* title, double width, double height) {
     NSApplication* app = [NSApplication sharedApplication];
     [app setActivationPolicy:NSApplicationActivationPolicyRegular];
     NSString* appName = title ? [NSString stringWithUTF8String:title] : @"Flint";
@@ -76,7 +80,7 @@ void* fui_app_new(const char* title) {
     [appItem setSubmenu:appMenu];
     [mainMenu addItem:appItem];
     [app setMainMenu:mainMenu];
-    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 320)
+    NSWindow* w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width > 0 ? width : 480, height > 0 ? height : 320)
         styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                   NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
         backing:NSBackingStoreBuffered defer:NO];
@@ -153,3 +157,71 @@ void fui_run(void) {
     [gWindow makeKeyAndOrderFront:nil];
     [app run];
 }
+void* fui_slider(void* parent, double minV, double maxV, double value, int64_t cbId) {
+    NSSlider* s = [[NSSlider alloc] init];
+    [s setMinValue:minV];
+    [s setMaxValue:maxV];
+    [s setDoubleValue:value];
+    [s setTarget:fuiSharedTarget()];
+    [s setAction:@selector(onClick:)];
+    objc_setAssociatedObject(s, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    fui_add_to_parent((NSView*)parent, s);
+    return (void*)s;
+}
+
+void* fui_toggle(void* parent, const char* title, int64_t cbId, double initial) {
+    NSButton* b = [NSButton buttonWithTitle:
+        title ? [NSString stringWithUTF8String:title] : @"Toggle"
+        target:fuiSharedTarget() action:@selector(onClick:)];
+    [b setButtonType:NSButtonTypePushOnPushOff];
+    [b setState:initial != 0 ? NSOnState : NSOffState];
+    objc_setAssociatedObject(b, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    fui_add_to_parent((NSView*)parent, b);
+    return (void*)b;
+}
+
+void* fui_progress(void* parent) {
+    NSProgressIndicator* p = [[NSProgressIndicator alloc] init];
+    [p setStyle:NSProgressIndicatorStyleBar];
+    [p setMinValue:0.0];
+    [p setMaxValue:1.0];
+    [p setDoubleValue:0.0];
+    [p setControlSize:NSControlSizeRegular];
+    fui_add_to_parent((NSView*)parent, p);
+    return (void*)p;
+}
+
+const char* fui_get_text(void* view) {
+    if ([(id)view isKindOfClass:[NSTextField class]])
+        return [(NSTextField*)view stringValue].UTF8String;
+    if ([(id)view isKindOfClass:[NSButton class]])
+        return [(NSButton*)view title].UTF8String;
+    return "";
+}
+
+double fui_get_double(void* view) {
+    if ([(id)view isKindOfClass:[NSSlider class]])
+        return [(NSSlider*)view doubleValue];
+    if ([(id)view isKindOfClass:[NSProgressIndicator class]])
+        return [(NSProgressIndicator*)view doubleValue];
+    if ([(id)view isKindOfClass:[NSButton class]])
+        return [(NSButton*)view state] == NSOnState ? 1.0 : 0.0;
+    return 0.0;
+}
+
+void fui_set_double(void* view, double v) {
+    if ([(id)view isKindOfClass:[NSSlider class]])
+        [(NSSlider*)view setDoubleValue:v];
+    else if ([(id)view isKindOfClass:[NSProgressIndicator class]])
+        [(NSProgressIndicator*)view setDoubleValue:v];
+}
+
+void fui_set_padding(void* view, double inset) {
+    NSArray* cons = objc_getAssociatedObject(view, "fui.padcons");
+    if (!cons || [cons count] < 4) return;
+    [(NSLayoutConstraint*)cons[0] setConstant:inset];       // top
+    [(NSLayoutConstraint*)cons[1] setConstant:-inset];      // bottom
+    [(NSLayoutConstraint*)cons[2] setConstant:inset];       // left
+    [(NSLayoutConstraint*)cons[3] setConstant:-inset];      // right
+}
+
