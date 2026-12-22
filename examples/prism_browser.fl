@@ -1,11 +1,10 @@
-# Prism Browser -- Zen-style calm chrome over the Prism backend.
+# Prism Browser -- calm floating chrome in the Zen style over Prism.
 #
-# Prism (prism/main.fl) does the fetching: title and fetch run as the
-# prism subprocess; fetched HTML renders in WKWebView. Addresses are
-# normalized (bare words become searches, domains get https://), and
-# backend errors become a friendly error page, never raw text.
-# Chrome: centered floating pill address bar, floating sidebar card
-# with essentials tiles, workspace tabs, New Tab pill, inset viewport.
+# Design: tinted gradient window, centered floating pill address bar,
+# flush frosted sidebar (workspaces with real tab sets, OPEN TABS,
+# New Tab pill, workspace switcher), inset rounded viewport. Gear
+# opens Settings (theme, homepage, search engine, history) persisted
+# to prism-settings.txt. Prism (prism/main.fl) is the backend.
 #
 # Build and run (repo root; rebuild prism first if stale):
 #   ./flintc prism/main.fl -o prism/prism --no-run --link "-lcurl"
@@ -13,15 +12,34 @@
 
 import "std.flintui"
 
+extern "C" {
+    fn access(path: str, mode: i64) -> i64
+}
+
 mut g_win: ptr = ""
+mut g_root: ptr = ""
 mut g_addr: ptr = ""
 mut g_web: ptr = ""
 mut g_hist_list: ptr = ""
 mut g_side_pane: ptr = ""
-mut g_hist: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
-mut g_hist_titles: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
-mut g_hist_n: i64 = 0
+mut g_viewport_outer: ptr = ""
+mut g_settings_pane: ptr = ""
+mut g_home_field: ptr = ""
+mut g_hist_toggle: ptr = ""
+mut g_dot: ptr = ""
+mut g_ws_lbl: ptr = ""
+mut g_ws1: ptr = ""
+mut g_ws2: ptr = ""
+mut g_ws3: ptr = ""
+mut g_urls: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+mut g_tab_titles: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+mut g_counts: [i64] = [0, 0, 0]
+mut g_ws: i64 = 0
 mut g_side_hidden: i64 = 0
+mut g_theme: i64 = 3
+mut g_engine: i64 = 0
+mut g_hist_on: i64 = 1
+mut g_home_url: str = "prism/tests/fixtures/page.html"
 
 # Reject shell metacharacters before interpolating into a command.
 fn url_ok(u: str) -> i64 {
@@ -74,22 +92,6 @@ fn has_dot(u: str) -> i64 {
     return 0
 }
 
-fn encode_spaces(u: str) -> str {
-    mut out: str = ""
-    mut i: i64 = 0
-    n = str_length(u)
-    while i < n {
-        if str_char_at(u, i) == 32 {
-            out = str_concat(out, "%20")
-        } else {
-            out = str_concat(out, u.substring(i, i + 1))
-        }
-        i = i + 1
-    }
-    return out
-}
-
-# Bare words search, domains get https, full URLs pass through.
 fn is_local_path(u: str) -> i64 {
     if str_length(u) == 0 {
         return 0
@@ -108,6 +110,21 @@ fn is_local_path(u: str) -> i64 {
     return 0
 }
 
+fn encode_spaces(u: str) -> str {
+    mut out: str = ""
+    mut i: i64 = 0
+    n = str_length(u)
+    while i < n {
+        if str_char_at(u, i) == 32 {
+            out = str_concat(out, "%20")
+        } else {
+            out = str_concat(out, u.substring(i, i + 1))
+        }
+        i = i + 1
+    }
+    return out
+}
+
 fn normalize_url(u: str) -> str {
     if is_http(u) == 1 {
         return u
@@ -116,6 +133,9 @@ fn normalize_url(u: str) -> str {
         return u
     }
     if has_space(u) == 1 || has_dot(u) == 0 {
+        if g_engine == 1 {
+            return str_concat("https://html.duckduckgo.com/html/?q=", encode_spaces(u))
+        }
         return str_concat("https://www.google.com/search?q=", encode_spaces(u))
     }
     return str_concat("https://", u)
@@ -134,13 +154,6 @@ fn is_error(s: str) -> i64 {
 fn prism_run(mode: str, target: str) -> str {
     cmd = str_concat("./prism/prism ", str_concat(mode, str_concat(" '", str_concat(target, "'"))))
     return command_output(cmd)
-}
-
-fn show_error(msg: str) -> i64 {
-    page = str_concat("<html><body style=font-family:system-ui;background:#141416;color:#ddd;padding:72px;text-align:center><h1 style=font-size:28px>Unable to load this page</h1><p style=color:#999>", str_concat(msg, "</p><p style=color:#777>Check the address and your connection, then try again.</p></body></html>"))
-    ui_web_load_html(g_web, page)
-    ui_set_window_title(g_win, "Failed to load")
-    return 0
 }
 
 fn inject_ua(html: str) -> str {
@@ -175,6 +188,13 @@ fn inject_ua(html: str) -> str {
     str_concat(style, html)
 }
 
+fn show_error(msg: str) -> i64 {
+    page = str_concat("<html><body style=font-family:system-ui;background:#141416;color:#ddd;padding:72px;text-align:center><h1 style=font-size:28px>Unable to load this page</h1><p style=color:#999>", str_concat(msg, "</p><p style=color:#777>Check the address and your connection, then try again.</p></body></html>"))
+    ui_web_load_html(g_web, page)
+    ui_set_window_title(g_win, "Failed to load")
+    return 0
+}
+
 fn load_current(raw_url: str) -> i64 {
     url = normalize_url(raw_url)
     if url_ok(url) == 0 {
@@ -202,15 +222,27 @@ fn load_current(raw_url: str) -> i64 {
     } else {
         list_label = str_concat(url, "")
     }
-    if g_hist_n == 0 || g_hist[g_hist_n - 1] != url {
-        if g_hist_n < 64 {
-            g_hist[g_hist_n] = url
-            g_hist_titles[g_hist_n] = list_label
-            g_hist_n = g_hist_n + 1
-            ui_list_append(g_hist_list, list_label)
-            ui_list_select(g_hist_list, g_hist_n - 1)
+    if g_hist_on == 1 {
+        base = g_ws * 64
+        cnt = g_counts[g_ws]
+        if cnt == 0 || g_urls[base + cnt - 1] != url {
+            if cnt < 64 {
+                g_urls[base + cnt] = url
+                g_tab_titles[base + cnt] = list_label
+                g_counts[g_ws] = cnt + 1
+                ui_list_append(g_hist_list, list_label)
+                ui_list_select(g_hist_list, cnt)
+            }
+        } else {
+            ui_list_select(g_hist_list, cnt - 1)
         }
     }
+    return 0
+}
+
+fn blank_page() -> i64 {
+    ui_web_load_html(g_web, inject_ua("<html><body><h1>New Tab</h1><p>Type an address above and press Enter.</p></body></html>"))
+    ui_set_window_title(g_win, "New Tab")
     return 0
 }
 
@@ -224,14 +256,15 @@ fn on_reload(_x: i64) -> i64 {
 
 fn on_new_tab(_x: i64) -> i64 {
     ui_set_text(g_addr, "")
-    ui_web_load_html(g_web, "<html><body style=font-family:system-ui;background:#141416;padding:64px;color:#888><h1>New Tab</h1><p>Type an address above and press Enter.</p></body></html>")
-    ui_set_window_title(g_win, "New Tab")
-    return 0
+    if str_length(g_home_url) > 0 {
+        return load_current(g_home_url)
+    }
+    return blank_page()
 }
 
 fn on_hist(idx: i64) -> i64 {
-    if idx >= 0 && idx < g_hist_n {
-        return load_current(g_hist[idx])
+    if idx >= 0 && idx < g_counts[g_ws] {
+        return load_current(g_urls[g_ws * 64 + idx])
     }
     return 0
 }
@@ -247,21 +280,155 @@ fn on_toggle_sidebar(_x: i64) -> i64 {
     return 0
 }
 
-fn on_workspace(_x: i64) -> i64 {
+# --- workspaces: each has its own tab set ---
+fn set_workspace(idx: i64) -> i64 {
+    g_ws = idx
+    mut label: str = "Personal"
+    mut dr: f64 = 0.98
+    mut dg: f64 = 0.80
+    mut db: f64 = 0.25
+    if idx == 1 {
+        label = "Work"
+        dr = 0.35
+        dg = 0.65
+        db = 1.0
+    } elif idx == 2 {
+        label = "Play"
+        dr = 0.75
+        dg = 0.45
+        db = 1.0
+    }
+    ui_set_text(g_ws_lbl, label)
+    ui_set_background(g_dot, dr, dg, db, 1.0)
+    mut a1: f64 = 0.0
+    mut a2: f64 = 0.0
+    mut a3: f64 = 0.0
+    if idx == 0 { a1 = 0.14 } elif idx == 1 { a2 = 0.14 } else { a3 = 0.14 }
+    ui_set_background(g_ws1, 1.0, 1.0, 1.0, a1)
+    ui_set_background(g_ws2, 1.0, 1.0, 1.0, a2)
+    ui_set_background(g_ws3, 1.0, 1.0, 1.0, a3)
+    ui_list_clear(g_hist_list)
+    base = idx * 64
+    cnt = g_counts[idx]
+    mut i: i64 = 0
+    while i < cnt {
+        ui_list_append(g_hist_list, g_tab_titles[base + i])
+        i = i + 1
+    }
+    if cnt > 0 {
+        ui_list_select(g_hist_list, cnt - 1)
+        return load_current(g_urls[base + cnt - 1])
+    }
+    return blank_page()
+}
+
+fn on_workspace(idx: i64) -> i64 {
+    return set_workspace(idx)
+}
+
+# --- settings (persisted to prism-settings.txt) ---
+fn save_settings() -> i64 {
+    text = str_concat(i64_to_string(g_theme), str_concat("\n", str_concat(g_home_url, str_concat("\n", str_concat(i64_to_string(g_engine), str_concat("\n", i64_to_string(g_hist_on)))))))
+    write_file("prism-settings.txt", text)
     return 0
 }
 
-fn tile(parent: ptr, symbol: str) -> ptr {
-    t = ui_vstack(parent, 0.0)
-    ui_set_background(t, 1.0, 1.0, 1.0, 0.07)
-    ui_set_corner(t, 12.0)
-    ui_set_border(t, 1.0, 0.42, 0.42, 0.46)
-    ui_set_size(t, 0.0, 44.0)
-    ui_image_symbol(t, symbol)
-    return t
+fn load_settings() -> i64 {
+    if access("prism-settings.txt", 0) != 0 {
+        return 0
+    }
+    content = read_file("prism-settings.txt")
+    mut lines: [str] = ["", "", "", ""]
+    mut li: i64 = 0
+    mut start: i64 = 0
+    mut i: i64 = 0
+    n = str_length(content)
+    while i <= n {
+        mut c: i64 = 0
+        if i < n {
+            c = str_char_at(content, i)
+        }
+        if i == n || c == 10 {
+            if li < 4 {
+                lines[li] = content.substring(start, i)
+            }
+            li = li + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    if str_length(lines[0]) > 0 {
+        g_theme = str_to_i64(lines[0])
+    }
+    if str_length(lines[1]) > 0 {
+        g_home_url = lines[1]
+    }
+    if str_length(lines[2]) > 0 {
+        g_engine = str_to_i64(lines[2])
+    }
+    if str_length(lines[3]) > 0 {
+        g_hist_on = str_to_i64(lines[3])
+    }
+    return 0
+}
+
+fn apply_theme_setting() -> i64 {
+    ui_clear_gradient(g_root)
+    if g_theme == 0 {
+        ui_theme_light(g_win, g_root)
+    } elif g_theme == 1 {
+        ui_theme_dark(g_win, g_root)
+    } elif g_theme == 2 {
+        ui_theme_system(g_win, g_root)
+    } else {
+        ui_theme_midnight(g_win, g_root)
+    }
+    return 0
+}
+
+fn on_theme_popup(idx: i64) -> i64 {
+    g_theme = idx
+    apply_theme_setting()
+    save_settings()
+    return 0
+}
+
+fn on_engine_popup(idx: i64) -> i64 {
+    g_engine = idx
+    save_settings()
+    return 0
+}
+
+fn on_home_field(_x: i64) -> i64 {
+    g_home_url = ui_get_text(g_home_field)
+    save_settings()
+    return 0
+}
+
+fn on_hist_toggle(_x: i64) -> i64 {
+    if ui_get_double(g_hist_toggle) > 0.5 {
+        g_hist_on = 1
+    } else {
+        g_hist_on = 0
+    }
+    save_settings()
+    return 0
+}
+
+fn on_settings(_x: i64) -> i64 {
+    ui_set_hidden(g_viewport_outer, 1)
+    ui_set_hidden(g_settings_pane, 0)
+    return 0
+}
+
+fn on_settings_back(_x: i64) -> i64 {
+    ui_set_hidden(g_viewport_outer, 0)
+    ui_set_hidden(g_settings_pane, 1)
+    return 0
 }
 
 fn main() -> i64 {
+    load_settings()
     g_win = ui_app_sized("Prism Browser", 1240.0, 800.0)
     ui_set_window_min_size(g_win, 880.0, 600.0)
     ui_set_appearance(g_win, 2)
@@ -270,41 +437,49 @@ fn main() -> i64 {
     ui_menu_item(filemenu, "Go to Address", "l", 1048576, on_go)
     ui_menu_item(filemenu, "Reload via Prism", "r", 1048576, on_reload)
     ui_menu_item(filemenu, "New Tab", "t", 1048576, on_new_tab)
+    ui_menu_separator(filemenu)
+    ui_menu_item(filemenu, "Settings", ",", 1048576, on_settings)
     root = ui_vstack(ui_content(g_win), 12.0)
+    g_root = root
     ui_set_stack_alignment(root, 3)
     ui_set_padding(root, 14.0)
-    ui_set_gradient(root, 0.10, 0.09, 0.13, 0.17, 0.13, 0.18, 1)
+    apply_theme_setting()
     header = ui_hstack(root, 10.0)
     side_btn = ui_button(header, "", on_toggle_sidebar)
     ui_set_image_symbol(side_btn, "sidebar.left")
     ui_set_button_style(side_btn, 1)
+    ui_set_tint(side_btn, 0.82, 0.82, 0.86)
     ui_set_tooltip(side_btn, "Toggle sidebar")
     ui_spacer(header)
-    pill = ui_hstack(header, 6.0)
+    pill = ui_hstack(header, 8.0)
     ui_set_background(pill, 1.0, 1.0, 1.0, 0.07)
     ui_set_border(pill, 1.0, 0.38, 0.38, 0.42)
     ui_set_corner(pill, 16.0)
-    ui_set_padding(pill, 9.0)
-    ui_set_size(pill, 620.0, 0.0)
-    ui_image_symbol(pill, "lock.fill")
+    ui_set_padding(pill, 12.0)
+    ui_set_size(pill, 640.0, 0.0)
+    lock = ui_image_symbol(pill, "lock.fill")
+    ui_set_tint(lock, 0.88, 0.88, 0.92)
     g_addr = ui_text_field(pill, "Search or enter address")
     ui_set_background(g_addr, 0.0, 0.0, 0.0, 0.0)
+    ui_set_stretch(g_addr)
     ui_set_field_action(g_addr, on_go)
     ui_set_focus_ring(g_addr, 1)
-    ui_set_stretch(g_addr)
     go_btn = ui_button(pill, "", on_go)
     ui_set_image_symbol(go_btn, "arrow.right.circle.fill")
     ui_set_button_style(go_btn, 1)
+    ui_set_tint(go_btn, 0.92, 0.92, 0.95)
     ui_set_tooltip(go_btn, "Go (Cmd+L)")
     reload_btn = ui_button(pill, "", on_reload)
     ui_set_image_symbol(reload_btn, "arrow.clockwise")
     ui_set_button_style(reload_btn, 1)
+    ui_set_tint(reload_btn, 0.82, 0.82, 0.86)
     ui_set_tooltip(reload_btn, "Reload (Cmd+R)")
     ui_spacer(header)
-    gear = ui_button(header, "", on_workspace)
+    gear = ui_button(header, "", on_settings)
     ui_set_image_symbol(gear, "gearshape")
     ui_set_button_style(gear, 1)
-    ui_set_tooltip(gear, "Settings")
+    ui_set_tint(gear, 0.82, 0.82, 0.86)
+    ui_set_tooltip(gear, "Settings (Cmd+,)")
     ui_set_stack_distribution(header, 4)
     split = ui_split_view(root, 1)
     ui_set_stretch(split)
@@ -315,26 +490,16 @@ fn main() -> i64 {
     sidebar = ui_vstack(g_side_pane, 12.0)
     ui_set_stack_alignment(sidebar, 3)
     ui_set_padding(sidebar, 14.0)
-    ess_row = ui_hstack(sidebar, 8.0)
-    ui_set_stack_distribution(ess_row, 1)
-    tile(ess_row, "message.fill")
-    tile(ess_row, "globe")
-    tile(ess_row, "music.note")
-    ess_row2 = ui_hstack(sidebar, 8.0)
-    ui_set_stack_distribution(ess_row2, 1)
-    tile(ess_row2, "video.fill")
-    tile(ess_row2, "photo")
-    tile(ess_row2, "cart.fill")
     ws_row = ui_hstack(sidebar, 8.0)
     ui_set_background(ws_row, 1.0, 1.0, 1.0, 0.06)
     ui_set_corner(ws_row, 10.0)
-    ui_set_padding(ws_row, 9.0)
-    dot = ui_color_box(ws_row, 0.98, 0.80, 0.25)
-    ui_set_size(dot, 8.0, 8.0)
-    ui_set_corner(dot, 4.0)
-    ws_lbl = ui_text(ws_row, "Personal")
-    ui_set_font(ws_lbl, 13.0, 2)
-    ui_set_text_color(ws_lbl, 0.92, 0.92, 0.95)
+    ui_set_padding(ws_row, 10.0)
+    g_dot = ui_color_box(ws_row, 0.98, 0.80, 0.25)
+    ui_set_size(g_dot, 8.0, 8.0)
+    ui_set_corner(g_dot, 4.0)
+    g_ws_lbl = ui_text(ws_row, "Personal")
+    ui_set_font(g_ws_lbl, 13.0, 2)
+    ui_set_text_color(g_ws_lbl, 0.92, 0.92, 0.95)
     ui_spacer(ws_row)
     ui_image_symbol(ws_row, "chevron.down")
     lib = ui_text(sidebar, "OPEN TABS")
@@ -355,25 +520,26 @@ fn main() -> i64 {
     ui_set_background(wsbar, 1.0, 1.0, 1.0, 0.06)
     ui_set_corner(wsbar, 12.0)
     ui_set_padding(wsbar, 6.0)
-    ws1 = ui_button_a(wsbar, "", on_workspace, 1)
-    ui_set_image_symbol(ws1, "house.fill")
-    ui_set_button_style(ws1, 1)
-    ui_set_size(ws1, 36.0, 32.0)
-    ui_set_background(ws1, 1.0, 1.0, 1.0, 0.14)
-    ui_set_corner(ws1, 8.0)
-    ws2 = ui_button_a(wsbar, "", on_workspace, 2)
-    ui_set_image_symbol(ws2, "briefcase.fill")
-    ui_set_button_style(ws2, 1)
-    ui_set_size(ws2, 36.0, 32.0)
-    ws3 = ui_button_a(wsbar, "", on_workspace, 3)
-    ui_set_image_symbol(ws3, "gamecontroller.fill")
-    ui_set_button_style(ws3, 1)
-    ui_set_size(ws3, 36.0, 32.0)
+    g_ws1 = ui_button_a(wsbar, "", on_workspace, 0)
+    ui_set_image_symbol(g_ws1, "house.fill")
+    ui_set_button_style(g_ws1, 1)
+    ui_set_size(g_ws1, 36.0, 32.0)
+    ui_set_tint(g_ws1, 0.9, 0.9, 0.93)
+    g_ws2 = ui_button_a(wsbar, "", on_workspace, 1)
+    ui_set_image_symbol(g_ws2, "briefcase.fill")
+    ui_set_button_style(g_ws2, 1)
+    ui_set_size(g_ws2, 36.0, 32.0)
+    ui_set_tint(g_ws2, 0.82, 0.82, 0.86)
+    g_ws3 = ui_button_a(wsbar, "", on_workspace, 2)
+    ui_set_image_symbol(g_ws3, "gamecontroller.fill")
+    ui_set_button_style(g_ws3, 1)
+    ui_set_size(g_ws3, 36.0, 32.0)
+    ui_set_tint(g_ws3, 0.82, 0.82, 0.86)
     ui_spacer(sidebar)
     content_pane = ui_vstack(split, 0.0)
     ui_set_stack_alignment(content_pane, 3)
-    ui_set_padding(content_pane, 12.0)
-    content = ui_vstack(content_pane, 0.0)
+    ui_set_padding(content_pane, 10.0)
+    content = ui_vstack(content_pane, 10.0)
     ui_set_stack_alignment(content, 3)
     viewport_outer = ui_vstack(content, 0.0)
     ui_set_shadow(viewport_outer, 0.35, 18.0, 3.0)
@@ -382,9 +548,43 @@ fn main() -> i64 {
     ui_set_border(viewport, 1.0, 0.34, 0.34, 0.38)
     ui_set_corner(viewport, 16.0)
     g_web = ui_web_view(viewport)
+    g_settings_pane = ui_vstack(content, 14.0)
+    ui_set_padding(g_settings_pane, 20.0)
+    back_btn = ui_button(g_settings_pane, "Back", on_settings_back)
+    ui_set_image_symbol(back_btn, "chevron.left")
+    ui_set_button_style(back_btn, 1)
+    settings_title = ui_text(g_settings_pane, "Settings")
+    ui_set_font(settings_title, 24.0, 3)
+    ui_set_text_color(settings_title, 0.95, 0.95, 0.98)
+    theme_row = ui_hstack(g_settings_pane, 12.0)
+    theme_lbl = ui_text(theme_row, "Theme")
+    ui_set_size(theme_lbl, 150.0, 0.0)
+    theme_pop = ui_popup(theme_row, ["Light", "Dark", "System", "Midnight"], on_theme_popup)
+    ui_popup_select(theme_pop, g_theme)
+    home_row = ui_hstack(g_settings_pane, 12.0)
+    home_lbl = ui_text(home_row, "Homepage")
+    ui_set_size(home_lbl, 150.0, 0.0)
+    g_home_field = ui_text_field(home_row, "URL or local path")
+    ui_set_stretch(g_home_field)
+    ui_set_field_action(g_home_field, on_home_field)
+    ui_set_text(g_home_field, g_home_url)
+    engine_row = ui_hstack(g_settings_pane, 12.0)
+    engine_lbl = ui_text(engine_row, "Search engine")
+    ui_set_size(engine_lbl, 150.0, 0.0)
+    engine_pop = ui_popup(engine_row, ["Google", "DuckDuckGo"], on_engine_popup)
+    ui_popup_select(engine_pop, g_engine)
+    mut init_hist: f64 = 0.0
+    if g_hist_on == 1 {
+        init_hist = 1.0
+    }
+    g_hist_toggle = ui_toggle(g_settings_pane, "Remember history", init_hist, on_hist_toggle)
+    note = ui_text(g_settings_pane, "Settings save automatically.")
+    ui_set_font(note, 12.0, 0)
+    ui_set_text_color(note, 0.62, 0.62, 0.66)
+    ui_set_hidden(g_settings_pane, 1)
     ui_set_split_position(split, 264.0)
-    ui_set_text(g_addr, "prism/tests/fixtures/page.html")
-    load_current("prism/tests/fixtures/page.html")
+    set_workspace(0)
+    load_current(g_home_url)
     ui_run()
     return 0
 }
