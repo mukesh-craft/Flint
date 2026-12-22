@@ -926,6 +926,12 @@ void* fui_split_view(void* parent, int64_t vertical) {
 void fui_set_split_position(void* split, double pos) {
     NSSplitView* s = (NSSplitView*)split;
     if ([s subviews].count > 1) [s setPosition:pos ofDividerAtIndex:0];
+    // At build time the split still has its placeholder frame, so the
+    // position clamps/drifts; re-apply next run-loop turn when the
+    // real pane size is known (same pattern as async tab select).
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([s subviews].count > 1) [s setPosition:pos ofDividerAtIndex:0];
+    });
 }
 
 void* fui_menu_new(const char* title) {

@@ -43,6 +43,7 @@ extern void* fui_tab_add(void* tabView, const char* title);
 extern void fui_tab_select(void* tabView, int64_t idx);
 extern void* fui_scroll_view(void* parent, double spacing);
 extern void* fui_split_view(void* parent, int64_t vertical);
+extern void fui_set_split_position(void* split, double pos);
 extern void* fui_segmented_new(void* parent, int64_t cbId);
 extern void fui_segmented_add(void* seg, const char* label);
 extern int64_t fui_segmented_get(void* seg);
@@ -180,6 +181,10 @@ int main(void) {
     fui_vstack(split, 8);
     fui_vstack(split, 8);
     CHECK([[(NSSplitView*)split subviews] count] >= 2, "split panes");
+    fui_set_split_position(split, 200);
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+    double spos = [[[(NSSplitView*)split subviews] objectAtIndex:0] frame].size.width; // first pane width == divider position (vertical split)
+    CHECK(spos > 150 && spos < 260, "split divider position sticks");
     void* sc = fui_scroll_view(content, 10);
     CHECK([(NSView*)sc isKindOfClass:[NSStackView class]], "scroll returns content stack");
 
