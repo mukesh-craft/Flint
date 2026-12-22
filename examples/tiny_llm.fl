@@ -42,7 +42,19 @@ fn forward(x: ptr, w1: ptr, b1: ptr, w2: ptr, b2: ptr) -> ptr {
 
 fn main() -> i64 {
     srand(42)
-    text = read_file("README.md")
+    # Corpus lookup tolerates being run from the repo root or a subdir
+    # (e.g. examples/): try each parent level in turn.
+    mut text: str = ""
+    corpus_paths = ["README.md", "../README.md", "../../README.md", "../../../README.md"]
+    mut pi: i64 = 0
+    while pi < 4 {
+        cand = read_file(corpus_paths[pi])
+        if str_length(cand) >= 1000 {
+            text = cand
+            pi = 4
+        }
+        pi = pi + 1
+    }
     mut n: i64 = str_length(text)
     if n > 20000 {
         n = 20000
