@@ -1,0 +1,210 @@
+# Tiny character-level language model trained entirely in Flint.
+#
+# A makemore-style MLP (the classic first neural LM): the previous K=3
+# characters, one-hot encoded, predict the next character over a 27-symbol
+# vocabulary (a-z + space; everything else folds to space). One-hot input
+# through the first weight matrix IS the embedding layer, so the whole
+# model is two matmuls -- exactly what the ag_*/flt_* runtime provides:
+#
+#     logits = W2 @ relu(W1 @ onehot(ctx) + b1) + b2     (column batches)
+#
+# Training is the canonical loop from tests/nn_two_layer.fl (track tensors,
+# zero grads, seed with mse_loss_grad, ag_backward, adam_step), batched 32
+# contexts per step. The loss history is collected into a CSV string and
+# shown through the std.dataframe API at the end. Generation samples
+# from the predicted distribution (greedy argmax collapses to a space
+# fixed point at this scale) from the seed context "the".
+#
+# Corpus: README.md from the repository root (first 20000 chars), read at
+# runtime. Run from the repository root:
+#   ./flintc --lib-path . examples/tiny_llm.fl
+# or with the driver:  ./flint run examples/tiny_llm.fl
+
+import "std.dataframe"
+
+fn encode_char(c: i64) -> i64 {
+    if c >= 97 && c <= 122 {
+        return c - 97
+    }
+    if c >= 65 && c <= 90 {
+        return c - 65
+    }
+    return 26
+}
+
+fn forward(x: ptr, w1: ptr, b1: ptr, w2: ptr, b2: ptr) -> ptr {
+    h1 = ag_matmul(w1, x)
+    h2 = ag_add(h1, b1)
+    h3 = ag_relu(h2)
+    o1 = ag_matmul(w2, h3)
+    ag_add(o1, b2)
+}
+
+fn main() -> i64 {
+    srand(42)
+    text = read_file("README.md")
+    mut n: i64 = str_length(text)
+    if n > 20000 {
+        n = 20000
+    }
+    if n < 1000 {
+        print("tiny_llm: corpus too small (run from the repository root)\n")
+        return 1
+    }
+    V = 27
+    K = 3
+    H = 128
+    B = 32
+    IN = K * V
+    codes = flt_create_1d(n)
+    mut i: i64 = 0
+    while i < n {
+        flt_set(codes, i, encode_char(str_char_at(text, i)) * 1.0)
+        i = i + 1
+    }
+
+    w1 = flt_create_2d(H, IN)
+    b1 = flt_create_2d(H, 1)
+    w2 = flt_create_2d(V, H)
+    b2 = flt_create_2d(V, 1)
+    flt_uniform(w1, -0.15, 0.15)
+    flt_uniform(w2, -0.15, 0.15)
+    flt_fill(b1, 0.0)
+    flt_fill(b2, 0.0)
+    w1id = ag_track_tensor(w1)
+    b1id = ag_track_tensor(b1)
+    w2id = ag_track_tensor(w2)
+    b2id = ag_track_tensor(b2)
+    opt = adam_create(0.002)
+    adam_add_param(opt, w1id, H * IN)
+    adam_add_param(opt, b1id, H)
+    adam_add_param(opt, w2id, V * H)
+    adam_add_param(opt, b2id, V)
+
+    hdr_n = i64_to_string(n)
+    hdr_v = i64_to_string(V)
+    hdr = "tiny_llm: chars={hdr_n} vocab={hdr_v}\n"
+    print(hdr)
+    mut csv: str = "step,loss\n"
+    steps = 1200
+    mut step: i64 = 0
+    mut loss: f64 = 0.0
+    while step < steps {
+        ag_zero_grad(w1id)
+        ag_zero_grad(b1id)
+        ag_zero_grad(w2id)
+        ag_zero_grad(b2id)
+        x = flt_create_2d(IN, B)
+        flt_fill(x, 0.0)
+        y = flt_create_2d(V, B)
+        flt_fill(y, 0.0)
+        tgts = flt_create_1d(B)
+        mut b: i64 = 0
+        while b < B {
+            mut pos: i64 = rand_i64_range(0, n - K - 1)
+            if pos > n - K - 1 {
+                pos = n - K - 1
+            }
+            mut k: i64 = 0
+            while k < K {
+                code = flt_get(codes, pos + k) as i64
+                flt_set(x, (k * V + code) * B + b, 1.0)
+                k = k + 1
+            }
+            tgt = flt_get(codes, pos + K) as i64
+            flt_set(y, tgt * B + b, 1.0)
+            flt_set(tgts, b, tgt * 1.0)
+            b = b + 1
+        }
+        yp = forward(x, w1, b1, w2, b2)
+        # Cross-entropy gradient w.r.t. the logits: softmax(logits) - onehot.
+        # flt_softmax normalizes over the last axis, so work in (B x V) layout:
+        # transpose the logits, softmax, subtract the transposed one-hot
+        # targets, transpose the gradient back, and seed it into the graph.
+        ypclone = flt_clone(yp)
+        ypT = flt_transpose(ypclone, 0, 1)
+        probs = flt_softmax(ypT)
+        yt = flt_transpose(y, 0, 1)
+        gT = flt_sub_tt(probs, yt)
+        g = flt_transpose(gT, 0, 1)
+        if step % 50 == 0 {
+            mut ce: f64 = 0.0
+            mut bb: i64 = 0
+            while bb < B {
+                mut p: f64 = flt_get(probs, bb * V + (flt_get(tgts, bb) as i64))
+                if p < 0.0000000001 {
+                    p = 0.0000000001
+                }
+                ce = ce - log(p)
+                bb = bb + 1
+            }
+            loss = ce / (B * 1.0)
+            step_s = i64_to_string(step)
+            loss_s = f64_to_string(loss)
+            row = "{step_s},{loss_s}\n"
+            csv = str_concat(csv, row)
+            msg = "step {step_s} loss {loss_s}\n"
+            print(msg)
+        }
+        ag_seed(g)
+        ag_backward(ag_grad_id(yp))
+        adam_step(opt)
+        flt_destroy(x); flt_destroy(y); flt_destroy(yp); flt_destroy(g)
+        flt_destroy(ypclone); flt_destroy(ypT); flt_destroy(probs); flt_destroy(yt); flt_destroy(gT); flt_destroy(tgts)
+        step = step + 1
+    }
+
+    # ---- loss history through the DataFrame API
+    hist = df_from_csv_text(csv)
+    print("== loss history ==\n")
+    df_show(hist)
+    mean_s = f64_to_string(df_col_mean(hist, "loss"))
+    mean_msg = "mean loss: {mean_s}\n"
+    print(mean_msg)
+    df_free(hist)
+
+    # ---- greedy generation from the seed context "the"
+    vocab = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", " "]
+    mut ctx0: i64 = encode_char(str_char_at("the", 0))
+    mut ctx1: i64 = encode_char(str_char_at("the", 1))
+    mut ctx2: i64 = encode_char(str_char_at("the", 2))
+    print("== generated ==\n")
+    mut gen_str: str = "the"
+    # Sample (not greedy): argmax collapses to the space fixed point on a
+    # model this small; sampling from the predicted distribution does not.
+    mut gen: i64 = 0
+    while gen < 300 {
+        gx = flt_create_2d(IN, 1)
+        flt_fill(gx, 0.0)
+        flt_set(gx, ctx0, 1.0)
+        flt_set(gx, V + ctx1, 1.0)
+        flt_set(gx, 2 * V + ctx2, 1.0)
+        out = forward(gx, w1, b1, w2, b2)
+        oc = flt_clone(out)
+        oT = flt_transpose(oc, 0, 1)
+        probs = flt_softmax(oT)
+        draw = rand_f64()
+        mut cum: f64 = 0.0
+        mut best: i64 = 26
+        mut picked: i64 = -1
+        mut v: i64 = 0
+        while v < V {
+            cum = cum + flt_get(probs, v)
+            if picked < 0 && draw <= cum {
+                picked = v
+                best = v
+            }
+            v = v + 1
+        }
+        gen_str = str_concat(gen_str, vocab[best])
+        ctx0 = ctx1
+        ctx1 = ctx2
+        ctx2 = best
+        flt_destroy(gx)
+        flt_destroy(out)
+        flt_destroy(oc); flt_destroy(oT); flt_destroy(probs)
+        gen = gen + 1
+    }
+    print(gen_str)
+    return 0
+}
