@@ -116,6 +116,14 @@ extern "C" {
     fn fui_grid_new(parent: ptr, cb_id: i64) -> ptr
     fn fui_grid_add_item(scroll: ptr, icon: str, title: str)
     fn fui_grid_clear(scroll: ptr)
+    fn fui_segmented_new(parent: ptr, cb_id: i64) -> ptr
+    fn fui_segmented_add(seg: ptr, label: str)
+    fn fui_segmented_get(seg: ptr) -> i64
+    fn fui_segmented_select(seg: ptr, idx: i64)
+    fn fui_search_list_new(parent: ptr, placeholder: str, cb_id: i64) -> ptr
+    fn fui_search_field(stack: ptr) -> ptr
+    fn fui_search_list_add(stack: ptr, text: str)
+    fn fui_search_apply(stack: ptr)
     fn fui_run()
 }
 
@@ -769,6 +777,60 @@ fn ui_grid_add_item(grid: ptr, icon: str, title: str) {
 
 fn ui_grid_clear(grid: ptr) {
     fui_grid_clear(grid)
+}
+
+# ---- Segmented control --------------------------------------------------
+
+# Segmented picker. The callback receives the selected index.
+fn ui_segmented(parent: ptr, labels: [str], cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    seg = fui_segmented_new(parent, id)
+    mut i: i64 = 0
+    n = array_len(labels)
+    while i < n {
+        fui_segmented_add(seg, labels[i])
+        i = i + 1
+    }
+    if n > 0 {
+        fui_segmented_select(seg, 0)
+    }
+    return seg
+}
+
+fn ui_segmented_get(seg: ptr) -> i64 {
+    return fui_segmented_get(seg)
+}
+
+fn ui_segmented_select(seg: ptr, idx: i64) {
+    fui_segmented_select(seg, idx)
+}
+
+# ---- Searchable list ----------------------------------------------------
+
+# Search field over a list; typing filters rows live (case-insensitive
+# substring). The callback fires after each filter change (arg 0) and
+# on row selection (arg = visible row index, -1 when cleared).
+fn ui_search_list(parent: ptr, placeholder: str, cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_search_list_new(parent, placeholder, id)
+}
+
+fn ui_search_list_add(list: ptr, text: str) {
+    fui_search_list_add(list, text)
+}
+
+# The search field view (for ui_get_text / ui_set_text).
+fn ui_search_field(list: ptr) -> ptr {
+    return fui_search_field(list)
+}
+
+# Re-apply the current search text (after ui_set_text on the field).
+fn ui_search_apply(list: ptr) {
+    fui_search_apply(list)
 }
 fn ui_run() {
     fui_run()

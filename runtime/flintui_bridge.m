@@ -48,6 +48,9 @@ static const char* kFuiCbKey = "fui.cb";
 - (void)onClick:(id)sender {
     int64_t cbId = (int64_t)objc_getAssociatedObject(sender, kFuiCbKey);
     int64_t arg = (int64_t)objc_getAssociatedObject(sender, "fui.arg");
+    // Segmented controls report the live selection as the argument.
+    if ([sender isKindOfClass:[NSSegmentedControl class]])
+        arg = (int64_t)[(NSSegmentedControl*)sender selectedSegment];
     fui_dispatch_arg(cbId, arg);
 }
 @end
@@ -176,14 +179,34 @@ void* fui_textfield(void* parent, const char* placeholder) {
 
 static BOOL fuiSuppressTextChange = NO;
 
-@interface FuiTextDelegate : NSObject <NSTextViewDelegate>
+@class FuiListDS;
+
+@interface FuiTextDelegate : NSObject <NSTextViewDelegate, NSTextFieldDelegate, NSSearchFieldDelegate>
 @end
 
 @implementation FuiTextDelegate
+- (void)controlTextDidChange:(NSNotification*)n {
+    [self textDidChange:n];
+}
 - (void)textDidChange:(NSNotification*)n {
     if (fuiSuppressTextChange) return;
-    NSTextView* tv = [n object];
-    int64_t cbId = (int64_t)objc_getAssociatedObject(tv, "fui.cb");
+    id field = [n object];
+    // Searchable list: filter the associated list before dispatching.
+    NSScrollView* filterScroll = objc_getAssociatedObject(field, "fui.filter");
+    if (filterScroll) {
+        NSString* q = [[field stringValue] lowercaseString];
+        NSMutableArray* all = objc_getAssociatedObject(filterScroll, "fui.allitems");
+        FuiListDS* ds = objc_getAssociatedObject(filterScroll, "fui.ds");
+        NSMutableArray* shown = [NSMutableArray array];
+        for (NSString* item in all) {
+            if ([q length] == 0 ||
+                [[item lowercaseString] rangeOfString:q].location != NSNotFound)
+                [shown addObject:item];
+        }
+        [ds setItems:shown];
+        [[filterScroll documentView] reloadData];
+    }
+    int64_t cbId = (int64_t)objc_getAssociatedObject(field, "fui.cb");
     if (cbId) fui_dispatch_arg(cbId, 0);
 }
 @end
@@ -984,6 +1007,112 @@ int64_t fui_perform_key(const char* key, int64_t modifiers) {
     BOOL handled = [[NSApp mainMenu] performKeyEquivalent:ev];
     return handled ? 1 : 0;
 }
+
+// ---- Segmented control --------------------------------------------------
+
+void* fui_segmented_new(void* parent, int64_t cbId) {
+    NSSegmentedControl* seg = [[NSSegmentedControl alloc] init];
+    [seg setSegmentCount:0];
+    [seg setTarget:fuiSharedTarget()];
+    [seg setAction:@selector(onClick:)];
+    objc_setAssociatedObject(seg, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    fui_add_to_parent((NSView*)parent, seg);
+    return (void*)seg;
+}
+
+void fui_segmented_add(void* seg, const char* label) {
+    NSSegmentedControl* s = (NSSegmentedControl*)seg;
+    NSInteger n = [s segmentCount];
+    [s setSegmentCount:n + 1];
+    [s setLabel:label ? [NSString stringWithUTF8String:label] : @""
+        forSegment:n];
+}
+
+int64_t fui_segmented_get(void* seg) {
+    return (int64_t)[(NSSegmentedControl*)seg selectedSegment];
+}
+
+void fui_segmented_select(void* seg, int64_t idx) {
+    [(NSSegmentedControl*)seg setSelectedSegment:(NSInteger)idx];
+}
+
+// ---- Searchable list ----------------------------------------------------
+
+void* fui_search_list_new(void* parent, const char* placeholder, int64_t cbId) {
+    NSStackView* stack = [[NSStackView alloc] init];
+    [stack setOrientation:NSUserInterfaceLayoutOrientationVertical];
+    [stack setSpacing:8.0];
+    [stack setAlignment:NSLayoutAttributeCenterX];
+    NSSearchField* sf = [[NSSearchField alloc] init];
+    [sf setPlaceholderString:
+        placeholder ? [NSString stringWithUTF8String:placeholder] : @"Search"];
+    [sf setDelegate:fuiTextDelegate()];
+    objc_setAssociatedObject(sf, "fui.cb", (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    [sf setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[sf.widthAnchor constraintEqualToConstant:320.0] setActive:YES];
+    // List identical to fui_list_new, but owned by this stack.
+    NSTableView* tv = [[NSTableView alloc] init];
+    NSTableColumn* col = [[NSTableColumn alloc] initWithIdentifier:@"col"];
+    [col setWidth:300.0];
+    [tv addTableColumn:col];
+    [tv setHeaderView:nil];
+    FuiListDS* ds = [[FuiListDS alloc] init];
+    [ds setItems:[NSArray array]];
+    [ds setCbId:cbId];
+    [tv setDataSource:ds];
+    [tv setDelegate:ds];
+    NSScrollView* sv = [[NSScrollView alloc] init];
+    [sv setDocumentView:tv];
+    [sv setHasVerticalScroller:YES];
+    [sv setBorderType:NSNoBorder];
+    objc_setAssociatedObject(sv, "fui.ds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sv, "fui.allitems",
+        [NSMutableArray array], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sf, "fui.filter", sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[sv.widthAnchor constraintEqualToConstant:320.0] setActive:YES];
+    [[sv.heightAnchor constraintEqualToConstant:220.0] setActive:YES];
+    [stack addArrangedSubview:sf];
+    [stack addArrangedSubview:sv];
+    objc_setAssociatedObject(stack, "fui.field", sf, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(stack, "fui.sv", sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    fui_add_to_parent((NSView*)parent, stack);
+    return (void*)stack;
+}
+
+void* fui_search_field(void* stack) {
+    return objc_getAssociatedObject(stack, "fui.field");
+}
+
+void fui_search_list_add(void* stack, const char* text) {
+    NSScrollView* sv = objc_getAssociatedObject(stack, "fui.sv");
+    if (!sv) return;
+    NSMutableArray* all = objc_getAssociatedObject(sv, "fui.allitems");
+    [all addObject:text ? [NSString stringWithUTF8String:text] : @""];
+    id ds = objc_getAssociatedObject(sv, "fui.ds");
+    [ds setItems:[NSArray arrayWithArray:all]];
+    [[sv documentView] reloadData];
+}
+
+// Re-apply the current search text as the filter (e.g. after a
+// programmatic ui_set_text on the search field).
+void fui_search_apply(void* stack) {
+    NSScrollView* sv = objc_getAssociatedObject(stack, "fui.sv");
+    NSSearchField* sf = objc_getAssociatedObject(stack, "fui.field");
+    if (!sv || !sf) return;
+    NSString* q = [[sf stringValue] lowercaseString];
+    NSMutableArray* all = objc_getAssociatedObject(sv, "fui.allitems");
+    FuiListDS* ds = objc_getAssociatedObject(sv, "fui.ds");
+    NSMutableArray* shown = [NSMutableArray array];
+    for (NSString* item in all) {
+        if ([q length] == 0 ||
+            [[item lowercaseString] rangeOfString:q].location != NSNotFound)
+            [shown addObject:item];
+    }
+    [ds setItems:shown];
+    [[sv documentView] reloadData];
+}
+
 
 // ---- Grid / collection view ---------------------------------------------
 

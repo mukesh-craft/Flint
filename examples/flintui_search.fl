@@ -1,0 +1,51 @@
+# Flint UI Search + Segments -- searchable list and segmented control.
+# Typing in the search field filters rows live (case-insensitive).
+# The segmented control reports its selected index to its callback.
+#
+# Build and run (repo root): ./flint-ui run examples/flintui_search.fl
+
+import "std.flintui"
+
+mut g_list: ptr = ""
+mut g_status: str = "Type to filter the people list."
+
+fn status_text(_x: i64) -> str {
+    return g_status
+}
+
+fn on_segment(idx: i64) -> i64 {
+    g_status = str_concat("Segment ", i64_to_string(idx))
+    return 0
+}
+
+fn on_search_event(arg: i64) -> i64 {
+    if arg == 0 {
+        field = ui_search_field(g_list)
+        g_status = str_concat("Filter: ", ui_get_text(field))
+    } else {
+        g_status = str_concat("Selected visible row ", i64_to_string(arg))
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint Search + Segments", 640.0, 560.0)
+    ui_set_window_min_size(win, 480.0, 400.0)
+    root = ui_vstack(ui_content(win), 14.0)
+    ui_set_padding(root, 24.0)
+    ui_theme_dark(win, root)
+    title = ui_text(root, "People")
+    ui_set_font(title, 24.0, 3)
+    ui_set_text_color(title, 0.95, 0.95, 0.98)
+    ui_segmented(root, ["All", "Active", "Away"], on_segment)
+    g_list = ui_search_list(root, "Search people...", on_search_event)
+    ui_search_list_add(g_list, "Mukesh - Active")
+    ui_search_list_add(g_list, "Ada - Active")
+    ui_search_list_add(g_list, "Grace - Away")
+    ui_search_list_add(g_list, "Alan - Active")
+    ui_search_list_add(g_list, "Priya - Away")
+    ui_search_list_add(g_list, "Kenji - Active")
+    ui_text_bind(root, status_text)
+    ui_run()
+    return 0
+}
