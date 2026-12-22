@@ -124,6 +124,17 @@ extern "C" {
     fn fui_search_field(stack: ptr) -> ptr
     fn fui_search_list_add(stack: ptr, text: str)
     fn fui_search_apply(stack: ptr)
+    fn fui_popup_new(parent: ptr, cb_id: i64) -> ptr
+    fn fui_popup_add(popup: ptr, label: str)
+    fn fui_popup_get(popup: ptr) -> i64
+    fn fui_popup_select(popup: ptr, idx: i64)
+    fn fui_alert_new(title: str, message: str) -> ptr
+    fn fui_alert_add_button(alert: ptr, label: str)
+    fn fui_alert_run(alert: ptr) -> i64
+    fn fui_textfield_secure(parent: ptr, placeholder: str) -> ptr
+    fn fui_color_well(parent: ptr, r: f64, g: f64, b: f64, cb_id: i64) -> ptr
+    fn fui_get_color(view: ptr) -> i64
+    fn fui_set_view_menu(view: ptr, menu: ptr)
     fn fui_run()
 }
 
@@ -831,6 +842,73 @@ fn ui_search_field(list: ptr) -> ptr {
 # Re-apply the current search text (after ui_set_text on the field).
 fn ui_search_apply(list: ptr) {
     fui_search_apply(list)
+}
+
+# ---- Popup, alerts, secure field, color well, context menus ------------
+
+# Dropdown popup button. Callback receives the selected index.
+fn ui_popup(parent: ptr, labels: [str], cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    p = fui_popup_new(parent, id)
+    mut i: i64 = 0
+    n = array_len(labels)
+    while i < n {
+        fui_popup_add(p, labels[i])
+        i = i + 1
+    }
+    if n > 0 {
+        fui_popup_select(p, 0)
+    }
+    return p
+}
+
+fn ui_popup_get(popup: ptr) -> i64 {
+    return fui_popup_get(popup)
+}
+
+fn ui_popup_select(popup: ptr, idx: i64) {
+    fui_popup_select(popup, idx)
+}
+
+# Modal alert. Build with ui_alert_new + ui_alert_add_button, show
+# with ui_alert_run (blocks; returns the zero-based button index).
+fn ui_alert_new(title: str, message: str) -> ptr {
+    return fui_alert_new(title, message)
+}
+
+fn ui_alert_add_button(alert: ptr, label: str) {
+    fui_alert_add_button(alert, label)
+}
+
+fn ui_alert_run(alert: ptr) -> i64 {
+    return fui_alert_run(alert)
+}
+
+# Password-style field (bulleted text; ui_get_text reads the value).
+fn ui_text_field_secure(parent: ptr, placeholder: str) -> ptr {
+    return fui_textfield_secure(parent, placeholder)
+}
+
+# Color picker well preset to an RGB color (0..1). Callback fires
+# (arg 0) when the user picks a color; read it with ui_get_color.
+fn ui_color_well(parent: ptr, r: f64, g: f64, b: f64, cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_color_well(parent, r, g, b, id)
+}
+
+# Well color packed as 0xRRGGBB.
+fn ui_get_color(view: ptr) -> i64 {
+    return fui_get_color(view)
+}
+
+# Attach a right-click menu (built with ui_new_menu/ui_menu_item
+# but NOT ui_add_menu) to any view.
+fn ui_set_view_menu(view: ptr, menu: ptr) {
+    fui_set_view_menu(view, menu)
 }
 fn ui_run() {
     fui_run()

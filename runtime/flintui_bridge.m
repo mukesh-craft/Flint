@@ -51,6 +51,8 @@ static const char* kFuiCbKey = "fui.cb";
     // Segmented controls report the live selection as the argument.
     if ([sender isKindOfClass:[NSSegmentedControl class]])
         arg = (int64_t)[(NSSegmentedControl*)sender selectedSegment];
+    else if ([sender isKindOfClass:[NSPopUpButton class]])
+        arg = (int64_t)[(NSPopUpButton*)sender indexOfSelectedItem];
     fui_dispatch_arg(cbId, arg);
 }
 @end
@@ -1013,6 +1015,90 @@ int64_t fui_perform_key(const char* key, int64_t modifiers) {
     BOOL handled = [[NSApp mainMenu] performKeyEquivalent:ev];
     return handled ? 1 : 0;
 }
+
+// ---- Popup button, alerts, secure field, color well, context menus -----
+
+void* fui_popup_new(void* parent, int64_t cbId) {
+    NSPopUpButton* p = [[NSPopUpButton alloc] init];
+    [p setPullsDown:NO];
+    [p setTarget:fuiSharedTarget()];
+    [p setAction:@selector(onClick:)];
+    objc_setAssociatedObject(p, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    fui_add_to_parent((NSView*)parent, p);
+    [p setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[p.widthAnchor constraintEqualToConstant:190.0] setActive:YES];
+    [[p.heightAnchor constraintEqualToConstant:28.0] setActive:YES];
+    return (void*)p;
+}
+
+void fui_popup_add(void* popup, const char* label) {
+    [(NSPopUpButton*)popup addItemWithTitle:
+        label ? [NSString stringWithUTF8String:label] : @""];
+}
+
+int64_t fui_popup_get(void* popup) {
+    return (int64_t)[(NSPopUpButton*)popup indexOfSelectedItem];
+}
+
+void fui_popup_select(void* popup, int64_t idx) {
+    [(NSPopUpButton*)popup selectItemAtIndex:(NSInteger)idx];
+}
+
+void* fui_alert_new(const char* title, const char* message) {
+    NSAlert* a = [[NSAlert alloc] init];
+    [a setMessageText:title ? [NSString stringWithUTF8String:title] : @""];
+    [a setInformativeText:message ? [NSString stringWithUTF8String:message] : @""];
+    [a setAlertStyle:NSAlertStyleInformational];
+    return (void*)a;
+}
+
+void fui_alert_add_button(void* alert, const char* label) {
+    [(NSAlert*)alert addButtonWithTitle:
+        label ? [NSString stringWithUTF8String:label] : @"OK"];
+}
+
+// Blocks modally. Returns the zero-based button index.
+int64_t fui_alert_run(void* alert) {
+    NSInteger r = [(NSAlert*)alert runModal];
+    return (int64_t)(r - NSAlertFirstButtonReturn);
+}
+
+void* fui_textfield_secure(void* parent, const char* placeholder) {
+    NSSecureTextField* t = [[NSSecureTextField alloc] init];
+    [t setPlaceholderString:
+        placeholder ? [NSString stringWithUTF8String:placeholder] : @""];
+    fui_add_to_parent((NSView*)parent, t);
+    return (void*)t;
+}
+
+void* fui_color_well(void* parent, double r, double g, double b, int64_t cbId) {
+    NSColorWell* w = [[NSColorWell alloc] init];
+    [w setColor:[NSColor colorWithRed:r green:g blue:b alpha:1.0]];
+    [w setTarget:fuiSharedTarget()];
+    [w setAction:@selector(onClick:)];
+    objc_setAssociatedObject(w, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    fui_add_to_parent((NSView*)parent, w);
+    [w setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[w.widthAnchor constraintEqualToConstant:52.0] setActive:YES];
+    [[w.heightAnchor constraintEqualToConstant:28.0] setActive:YES];
+    return (void*)w;
+}
+
+// Packed 0xRRGGBB of the well color (sRGB).
+int64_t fui_get_color(void* view) {
+    if (![(id)view isKindOfClass:[NSColorWell class]]) return 0;
+    NSColor* c = [[(NSColorWell*)view color]
+        colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+    CGFloat r = 0, g = 0, b = 0, a = 1;
+    [c getRed:&r green:&g blue:&b alpha:&a];
+    return (int64_t)(((int)(r * 255.0)) << 16) |
+           (int64_t)(((int)(g * 255.0)) << 8) | (int64_t)((int)(b * 255.0));
+}
+
+void fui_set_view_menu(void* view, void* menu) {
+    [(NSView*)view setMenu:(NSMenu*)menu];
+}
+
 
 // ---- Segmented control --------------------------------------------------
 

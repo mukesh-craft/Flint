@@ -1,0 +1,94 @@
+# Flint UI More Controls -- popup button, secure field, color well,
+# modal alert, and a right-click context menu. All production library.
+#
+# Build and run (repo root): ./flint-ui run examples/flintui_controls2.fl
+
+import "std.flintui"
+
+mut g_label: ptr = ""
+mut g_secure: ptr = ""
+mut g_well: ptr = ""
+mut g_box: ptr = ""
+mut g_alert: ptr = ""
+mut g_status: str = "Interact with the controls."
+
+fn status_text(_x: i64) -> str {
+    return g_status
+}
+
+fn on_popup(idx: i64) -> i64 {
+    if idx == 0 {
+        ui_set_font(g_label, 14.0, 0)
+        g_status = "Popup: Small"
+    } elif idx == 1 {
+        ui_set_font(g_label, 22.0, 2)
+        g_status = "Popup: Medium"
+    } else {
+        ui_set_font(g_label, 34.0, 3)
+        g_status = "Popup: Large"
+    }
+    return 0
+}
+
+fn on_check(_x: i64) -> i64 {
+    n = str_length(ui_get_text(g_secure))
+    g_status = str_concat("Password length: ", i64_to_string(n))
+    return 0
+}
+
+fn on_color(_x: i64) -> i64 {
+    packed = ui_get_color(g_well)
+    r = (packed / 65536) % 256
+    g = (packed / 256) % 256
+    b = packed % 256
+    ui_set_background(g_box, (r as f64) / 255.0, (g as f64) / 255.0, (b as f64) / 255.0, 1.0)
+    g_status = "Color updated"
+    return 0
+}
+
+fn on_alert(_x: i64) -> i64 {
+    picked = ui_alert_run(g_alert)
+    g_status = str_concat("Alert button ", i64_to_string(picked))
+    return 0
+}
+
+fn on_ctx(_x: i64) -> i64 {
+    g_status = "Context menu item chosen"
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint More Controls", 680.0, 600.0)
+    ui_set_window_min_size(win, 520.0, 440.0)
+    root = ui_vstack(ui_content(win), 16.0)
+    ui_set_padding(root, 28.0)
+    ui_theme_dark(win, root)
+    title = ui_text(root, "More Controls")
+    ui_set_font(title, 24.0, 3)
+    ui_set_text_color(title, 0.95, 0.95, 0.98)
+    ui_popup(root, ["Small", "Medium", "Large"], on_popup)
+    g_label = ui_text(root, "Preview text")
+    ui_set_font(g_label, 14.0, 0)
+    g_secure = ui_text_field_secure(root, "Password")
+    ui_button(root, "Check password", on_check)
+    color_row = ui_hstack(root, 12.0)
+    g_well = ui_color_well(color_row, 0.2, 0.65, 0.95, on_color)
+    g_box = ui_color_box(color_row, 0.2, 0.65, 0.95)
+    ui_set_size(g_box, 120.0, 36.0)
+    ui_button(root, "Show alert...", on_alert)
+    ctx = ui_plain_view(root)
+    ui_set_background(ctx, 0.16, 0.16, 0.18, 1.0)
+    ui_set_corner(ctx, 12.0)
+    ui_text(ctx, "Right-click this box")
+    ctxmenu = ui_new_menu("Box")
+    ui_menu_item(ctxmenu, "Copy Style", "", 0, on_ctx)
+    ui_menu_separator(ctxmenu)
+    ui_menu_item(ctxmenu, "Reset", "", 0, on_ctx)
+    ui_set_view_menu(ctx, ctxmenu)
+    ui_text_bind(root, status_text)
+    g_alert = ui_alert_new("Save changes?", "Your document has unsaved changes.")
+    ui_alert_add_button(g_alert, "Save")
+    ui_alert_add_button(g_alert, "Cancel")
+    ui_run()
+    return 0
+}

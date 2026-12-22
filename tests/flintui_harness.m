@@ -60,6 +60,16 @@ extern void fui_grid_add_item(void* scroll, const char* icon, const char* title)
 extern void* fui_popover_new(int64_t cbId);
 extern void* fui_popover_content(void* pop);
 extern void fui_popover_close(void* pop);
+extern void* fui_popup_new(void* parent, int64_t cbId);
+extern void fui_popup_add(void* popup, const char* label);
+extern int64_t fui_popup_get(void* popup);
+extern void fui_popup_select(void* popup, int64_t idx);
+extern void* fui_alert_new(const char* title, const char* message);
+extern void fui_alert_add_button(void* alert, const char* label);
+extern void* fui_textfield_secure(void* parent, const char* placeholder);
+extern void* fui_color_well(void* parent, double r, double g, double b, int64_t cbId);
+extern int64_t fui_get_color(void* view);
+extern void fui_set_view_menu(void* view, void* menu);
 extern void* fui_menu_new(const char* title);
 extern void fui_add_menu(void* menu);
 extern void fui_menu_item(void* menu, const char* title, const char* key, int64_t modifiers, int64_t cbId, int64_t arg);
@@ -214,6 +224,38 @@ int main(void) {
     [[etv delegate] textDidChange:en];
     CHECK(gDispatchCount == before + 1 && gLastId == 55,
           "editor textDidChange dispatched");
+
+    // --- popup dispatch (live index arg) ---
+    void* popup = fui_popup_new(content, 61);
+    fui_popup_add(popup, "Small");
+    fui_popup_add(popup, "Large");
+    fui_popup_select(popup, 1);
+    CHECK(fui_popup_get(popup) == 1, "popup select/get");
+    before = gDispatchCount;
+    [(NSPopUpButton*)popup sendAction:[(NSPopUpButton*)popup action] to:[(NSPopUpButton*)popup target]];
+    CHECK(gDispatchCount == before + 1 && gLastId == 61 && gLastArg == 1,
+          "popup action dispatches selected index");
+
+    // --- secure field roundtrip ---
+    void* sec = fui_textfield_secure(content, "Password");
+    fui_set_text(sec, "s3cret");
+    CHECK(strcmp(fui_get_text(sec), "s3cret") == 0, "secure field get/set");
+
+    // --- color well packed color ---
+    void* well = fui_color_well(content, 1.0, 0.0, 0.0, 62);
+    CHECK(fui_get_color(well) == 0xFF0000, "color well packed red");
+
+    // --- alert construction (never run: modal would block harness) ---
+    void* alert = fui_alert_new("Title", "Message");
+    fui_alert_add_button(alert, "OK");
+    CHECK([(NSAlert*)alert buttons] != nil && [[(NSAlert*)alert buttons] count] == 1,
+          "alert construction");
+
+    // --- context menu attachment ---
+    void* ctxmenu = fui_menu_new("Box");
+    NSView* host = [[NSView alloc] init];
+    fui_set_view_menu(host, ctxmenu);
+    CHECK([host menu] == (NSMenu*)ctxmenu, "context menu attached");
 
     printf("harness: %d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;
