@@ -22,12 +22,19 @@
 
 // ---- weak probe -----------------------------------------------------------
 // Declared, not defined, here. If the linker resolves it we have BLAS.
+// Mach-O needs weak_import for a lazy-null undefined symbol; plain weak
+// is a hard link error there when the library is absent.
+#if defined(__APPLE__)
+#define FLINT_WEAK_IMPORT __attribute__((weak_import))
+#else
+#define FLINT_WEAK_IMPORT __attribute__((weak))
+#endif
 extern void cblas_dgemm(int Order, int TransA, int TransB,
                         int M, int N, int K,
                         double alpha, const double* A, int lda,
                         const double* B, int ldb,
                         double beta, double* C, int ldc)
-    __attribute__((weak));
+    FLINT_WEAK_IMPORT;
 
 // Single precision, resolved the same weak way. A build linked against
 // OpenBLAS gets the tuned sgemm; one without it falls back to the portable
@@ -37,7 +44,7 @@ extern void cblas_sgemm(int Order, int TransA, int TransB,
                         float alpha, const float* A, int lda,
                         const float* B, int ldb,
                         float beta, float* C, int ldc)
-    __attribute__((weak));
+    FLINT_WEAK_IMPORT;
 
 #define CBLAS_ROW_MAJOR 101
 #define CBLAS_NO_TRANS   111

@@ -409,6 +409,10 @@ static bool objectNeedsSymbols(const std::string& objPath,
     llvm::object::ObjectFile* obj = parsed->getBinary();
     for (const auto& sym : obj->symbols()) {
         llvm::StringRef name = *sym.getName();
+        // Mach-O symbol names carry a leading underscore; match both forms
+        // so prefix probes work there too (they silently never matched on
+        // macOS, disabling the sqlite/BLAS link decisions entirely).
+        if (!name.empty() && name.front() == '_') name = name.substr(1);
         for (auto& p : prefixes)
             if (name.starts_with(p)) return true;
     }
@@ -896,16 +900,15 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
     for (const auto& libArg : pendingLibs) args.push_back(libArg);
 
     // OpenBLAS, when it is installed. flint_blas.o references cblas_dgemm
-    // weakly, so this is an optimisation rather than a requirement: without the
-    // library the symbol resolves to NULL at runtime and matmul falls back to
-    // the portable loop. Passing -lopenblas when it does not exist would fail
-    // the link, hence the probe.
-    if (const char* p = getenv("PREFIX")) {
-        std::string blasLib = std::string(p) + "/lib/libopenblas.so";
+    // weakly, so this is an optimisation rather than a requirement: without
+    // the library the symbol resolves to NULL at runtime and matmul falls
+    // back to the portable loop. Passing -lopenblas when it does not exist
+    // would fail the link, hence the probe. On macOS the probe covers the
+    // Homebrew prefixes and falls back to the Accelerate framework, which
+    // ships the same cblas symbols.
+    {
         // Only when the program uses the matrix/tensor path: an unrelated
         // program should not acquire a BLAS runtime dependency.
-        // Only when the program reaches a matrix/tensor/AI entry point: an
-        // unrelated program should not acquire a BLAS runtime dependency.
         // (--as-needed would also drop the unused entry, but deciding here
         // keeps the dependency out of the link line itself.)
         // The entry points that reach the BLAS-backed kernels: the tensor
@@ -916,19 +919,44 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
         // 14.4 s instead of ~0.1 s.
         bool needsBlas = objectNeedsSymbols(objPath,
             {"flt_", "flint_matmul", "flint_nn", "flint_ai", "flint_blas"});
-        if (useBlas && needsBlas && stat(blasLib.c_str(), &st) == 0) {
-            // --no-as-needed for THIS library: flint_blas.o references
-            // cblas_dgemm WEAKLY (so the runtime can probe for it and fall
-            // back to the portable loop), and --as-needed ignores weak
-            // undefined symbols -- it dropped libopenblas even for a
-            // program that wanted the fast path. Measured: n=200 matmul
-            // took 14.4 s with the library dropped and ~0.1 s with it.
+        std::cerr << "link: needsBlas=" << needsBlas << " useBlas=" << useBlas << "\n";
+        if (useBlas && needsBlas) {
+            std::string blasLib;
+            auto blasProbe = [&](const std::string& cand) {
+                return stat(cand.c_str(), &st) == 0;
+            };
+            if (const char* p = getenv("PREFIX")) {
+                std::string cand = std::string(p) + "/lib/libopenblas.so";
+                if (blasProbe(cand)) blasLib = cand;
+            }
+            if (blasLib.empty()) {
+                for (const char* cand : {"/opt/homebrew/lib/libopenblas.dylib",
+                                         "/usr/local/lib/libopenblas.dylib",
+                                         "/opt/homebrew/lib/libopenblas.so",
+                                         "/usr/local/lib/libopenblas.so"}) {
+                    if (blasProbe(cand)) { blasLib = cand; break; }
+                }
+            }
+            if (!blasLib.empty()) {
+                // --no-as-needed for THIS library: flint_blas.o references
+                // cblas_dgemm WEAKLY (so the runtime can probe for it and
+                // fall back to the portable loop), and --as-needed ignores
+                // weak undefined symbols -- it dropped libopenblas even for
+                // a program that wanted the fast path. Measured: n=200
+                // matmul took 14.4 s with the library dropped and ~0.1 s.
 #ifndef __APPLE__
-            args.push_back("-Wl,--no-as-needed");
+                args.push_back("-Wl,--no-as-needed");
 #endif
-            args.push_back("-lopenblas");
+                args.push_back(blasLib);
 #ifndef __APPLE__
-            args.push_back("-Wl,--as-needed");
+                args.push_back("-Wl,--as-needed");
+#endif
+            }
+#if defined(__APPLE__)
+            else {
+                args.push_back("-framework");
+                args.push_back("Accelerate");
+            }
 #endif
         }
     }
