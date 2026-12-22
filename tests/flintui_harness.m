@@ -70,6 +70,13 @@ extern void* fui_textfield_secure(void* parent, const char* placeholder);
 extern void* fui_color_well(void* parent, double r, double g, double b, int64_t cbId);
 extern int64_t fui_get_color(void* view);
 extern void fui_set_view_menu(void* view, void* menu);
+extern void* fui_date_picker_new(void* parent, int64_t cbId);
+extern int64_t fui_date_get(void* picker);
+extern void fui_date_set(void* picker, int64_t seconds);
+extern void* fui_combo_new(void* parent, int64_t cbId);
+extern void fui_combo_add(void* combo, const char* label);
+extern const char* fui_combo_get(void* combo);
+extern void fui_combo_set(void* combo, const char* text);
 extern void* fui_menu_new(const char* title);
 extern void fui_add_menu(void* menu);
 extern void fui_menu_item(void* menu, const char* title, const char* key, int64_t modifiers, int64_t cbId, int64_t arg);
@@ -256,6 +263,24 @@ int main(void) {
     NSView* host = [[NSView alloc] init];
     fui_set_view_menu(host, ctxmenu);
     CHECK([host menu] == (NSMenu*)ctxmenu, "context menu attached");
+
+    // --- date picker roundtrip + dispatch ---
+    void* dp = fui_date_picker_new(content, 71);
+    fui_date_set(dp, 1700000000);
+    CHECK(fui_date_get(dp) == 1700000000, "date picker set/get epoch");
+    before = gDispatchCount;
+    [(NSDatePicker*)dp sendAction:[(NSDatePicker*)dp action] to:[(NSDatePicker*)dp target]];
+    CHECK(gDispatchCount == before + 1 && gLastId == 71, "date action dispatched");
+
+    // --- combo box get/set + dispatch ---
+    void* cmb = fui_combo_new(content, 72);
+    fui_combo_add(cmb, "Alpha");
+    fui_combo_add(cmb, "Beta");
+    fui_combo_set(cmb, "Beta");
+    CHECK(strcmp(fui_combo_get(cmb), "Beta") == 0, "combo set/get");
+    before = gDispatchCount;
+    [(NSComboBox*)cmb sendAction:[(NSComboBox*)cmb action] to:[(NSComboBox*)cmb target]];
+    CHECK(gDispatchCount == before + 1 && gLastId == 72, "combo action dispatched");
 
     printf("harness: %d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;

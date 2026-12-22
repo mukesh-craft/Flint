@@ -1016,6 +1016,62 @@ int64_t fui_perform_key(const char* key, int64_t modifiers) {
     return handled ? 1 : 0;
 }
 
+// ---- Date picker + combo box --------------------------------------------
+
+void* fui_date_picker_new(void* parent, int64_t cbId) {
+    NSDatePicker* p = [[NSDatePicker alloc] init];
+    [p setDatePickerElements:NSDatePickerElementFlagYearMonthDay | NSDatePickerElementFlagHourMinuteSecond];
+    [p setTarget:fuiSharedTarget()];
+    [p setAction:@selector(onClick:)];
+    objc_setAssociatedObject(p, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    fui_add_to_parent((NSView*)parent, p);
+    [p setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[p.widthAnchor constraintEqualToConstant:300.0] setActive:YES];
+    [[p.heightAnchor constraintEqualToConstant:28.0] setActive:YES];
+    return (void*)p;
+}
+
+// Seconds since the Unix epoch.
+int64_t fui_date_get(void* picker) {
+    return (int64_t)[[(NSDatePicker*)picker dateValue] timeIntervalSince1970];
+}
+
+void fui_date_set(void* picker, int64_t seconds) {
+    [(NSDatePicker*)picker setDateValue:
+        [NSDate dateWithTimeIntervalSince1970:(NSTimeInterval)seconds]];
+}
+
+void* fui_combo_new(void* parent, int64_t cbId) {
+    NSComboBox* c = [[NSComboBox alloc] init];
+    [c setCompletes:YES];
+    [c setTarget:fuiSharedTarget()];
+    [c setAction:@selector(onClick:)];
+    objc_setAssociatedObject(c, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    fui_add_to_parent((NSView*)parent, c);
+    [c setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[c.widthAnchor constraintEqualToConstant:220.0] setActive:YES];
+    [[c.heightAnchor constraintEqualToConstant:28.0] setActive:YES];
+    return (void*)c;
+}
+
+void fui_combo_add(void* combo, const char* label) {
+    [(NSComboBox*)combo addItemWithObjectValue:
+        label ? [NSString stringWithUTF8String:label] : @""];
+}
+
+const char* fui_combo_get(void* combo) {
+    NSComboBox* c = (NSComboBox*)combo;
+    id v = [c objectValueOfSelectedItem];
+    if (v) return [v UTF8String];
+    return [[c stringValue] UTF8String];
+}
+
+void fui_combo_set(void* combo, const char* text) {
+    [(NSComboBox*)combo setStringValue:
+        text ? [NSString stringWithUTF8String:text] : @""];
+}
+
+
 // ---- Popup button, alerts, secure field, color well, context menus -----
 
 void* fui_popup_new(void* parent, int64_t cbId) {

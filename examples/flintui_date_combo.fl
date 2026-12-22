@@ -1,0 +1,43 @@
+# Flint UI Date + Combo -- date picker and editable combo box.
+#
+# Build and run (repo root): ./flint-ui run examples/flintui_date_combo.fl
+
+import "std.flintui"
+
+mut g_date: ptr = ""
+mut g_combo: ptr = ""
+mut g_status: str = "Pick a date and a city type-in."
+
+fn status_text(_x: i64) -> str {
+    return g_status
+}
+
+fn on_date(_x: i64) -> i64 {
+    g_status = str_concat("Epoch seconds: ", i64_to_string(ui_date_get(g_date)))
+    return 0
+}
+
+fn on_combo(_x: i64) -> i64 {
+    g_status = str_concat("City: ", ui_combo_get(g_combo))
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint Date + Combo", 620.0, 480.0)
+    ui_set_window_min_size(win, 480.0, 360.0)
+    root = ui_vstack(ui_content(win), 16.0)
+    ui_set_padding(root, 28.0)
+    ui_theme_dark(win, root)
+    title = ui_text(root, "Date + Combo")
+    ui_set_font(title, 24.0, 3)
+    ui_set_text_color(title, 0.95, 0.95, 0.98)
+    ui_text(root, "When")
+    g_date = ui_date_picker(root, on_date)
+    ui_date_set(g_date, 1735689600)
+    ui_text(root, "City (pick or type)")
+    g_combo = ui_combo(root, ["Berlin", "Tokyo", "Nairobi", "Reykjavik"], on_combo)
+    ui_combo_set(g_combo, "Tokyo")
+    ui_text_bind(root, status_text)
+    ui_run()
+    return 0
+}

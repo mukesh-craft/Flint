@@ -135,6 +135,13 @@ extern "C" {
     fn fui_color_well(parent: ptr, r: f64, g: f64, b: f64, cb_id: i64) -> ptr
     fn fui_get_color(view: ptr) -> i64
     fn fui_set_view_menu(view: ptr, menu: ptr)
+    fn fui_date_picker_new(parent: ptr, cb_id: i64) -> ptr
+    fn fui_date_get(picker: ptr) -> i64
+    fn fui_date_set(picker: ptr, seconds: i64)
+    fn fui_combo_new(parent: ptr, cb_id: i64) -> ptr
+    fn fui_combo_add(combo: ptr, label: str)
+    fn fui_combo_get(combo: ptr) -> str
+    fn fui_combo_set(combo: ptr, text: str)
     fn fui_run()
 }
 
@@ -909,6 +916,48 @@ fn ui_get_color(view: ptr) -> i64 {
 # but NOT ui_add_menu) to any view.
 fn ui_set_view_menu(view: ptr, menu: ptr) {
     fui_set_view_menu(view, menu)
+}
+
+# ---- Date picker + combo box --------------------------------------------
+
+# Date/time picker. Callback fires (arg 0) on change; ui_date_get
+# returns seconds since the Unix epoch.
+fn ui_date_picker(parent: ptr, cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_date_picker_new(parent, id)
+}
+
+fn ui_date_get(picker: ptr) -> i64 {
+    return fui_date_get(picker)
+}
+
+fn ui_date_set(picker: ptr, seconds: i64) {
+    fui_date_set(picker, seconds)
+}
+
+# Editable combo box (pick from items or type your own).
+fn ui_combo(parent: ptr, items: [str], cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    c = fui_combo_new(parent, id)
+    mut i: i64 = 0
+    n = array_len(items)
+    while i < n {
+        fui_combo_add(c, items[i])
+        i = i + 1
+    }
+    return c
+}
+
+fn ui_combo_get(combo: ptr) -> str {
+    return fui_combo_get(combo)
+}
+
+fn ui_combo_set(combo: ptr, text: str) {
+    fui_combo_set(combo, text)
 }
 fn ui_run() {
     fui_run()
