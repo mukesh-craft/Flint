@@ -188,6 +188,14 @@ $CC -c $CFLAGS_RT examples/ffi_helper.c -o ffi_helper.o
 fi
 echo "  ffi helper:   ./ffi_helper.o"
 
+echo "=== Building Flint UI bridge (macOS) ==="
+if [ "$OS" = "Darwin" ]; then
+    if needs_rebuild flintui_bridge.o runtime/flintui_bridge.m; then
+        clang -c runtime/flintui_bridge.m -o flintui_bridge.o
+    fi
+    echo "  flintui bridge: ./flintui_bridge.o"
+fi
+
 echo "=== Building Flint tensor runtime (parallel) ==="
 # OpenBLAS is optional. flint_blas.c probes cblas_dgemm with a weak symbol, so
 # linking -lopenblas turns the accelerated matmul on and omitting it leaves the

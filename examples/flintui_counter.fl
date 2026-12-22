@@ -1,0 +1,42 @@
+# Flint UI Counter -- the Phase 1 validation app: a real native macOS
+# window, declarative stacks, and state-driven label updates through
+# Flint callbacks. No AppKit code in the app itself.
+#
+# Build and run (from the repository root):
+#   clang -c runtime/flintui_bridge.m -o flintui_bridge.o
+#   ./flintc --lib-path . examples/flintui_counter.fl --link "-framework AppKit flintui_bridge.o" -o /tmp/flintui_counter
+#   /tmp/flintui_counter
+# (build.sh compiles flintui_bridge.o automatically on macOS.)
+
+import "std.flintui"
+
+mut g_count: i64 = 0
+mut g_label: ptr = ""
+
+fn show_count() -> i64 {
+    cs = i64_to_string(g_count)
+    msg = "Count: {cs}"
+    ui_set_text(g_label, msg)
+    return 0
+}
+
+fn on_increase() -> i64 {
+    g_count = g_count + 1
+    return show_count()
+}
+
+fn on_decrease() -> i64 {
+    g_count = g_count - 1
+    return show_count()
+}
+
+fn main() -> i64 {
+    win = ui_app("Flint UI Counter")
+    root = ui_vstack(ui_content(win), 12.0)
+    g_label = ui_text(root, "Count: 0")
+    row = ui_hstack(root, 12.0)
+    ui_button(row, "Decrease", on_decrease)
+    ui_button(row, "Increase", on_increase)
+    ui_run()
+    return 0
+}
