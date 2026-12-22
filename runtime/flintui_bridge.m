@@ -505,6 +505,13 @@ void* fui_list_new(void* parent, int64_t cbId) {
     return (void*)sv;
 }
 
+void fui_list_clear(void* scrollView) {
+    FuiListDS* ds = objc_getAssociatedObject(scrollView, "fui.ds");
+    if (!ds) return;
+    [ds setItems:[NSArray array]];
+    [[(NSScrollView*)scrollView documentView] reloadData];
+}
+
 void fui_list_append(void* scrollView, const char* text) {
     FuiListDS* ds = objc_getAssociatedObject(scrollView, "fui.ds");
     if (!ds) return;

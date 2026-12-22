@@ -1,5 +1,9 @@
 # Flint UI -- declarative native macOS UI in Flint.
 #
+# API STATUS: frozen for production app development. Additive changes
+# only (new functions); existing signatures will not change, so apps
+# built on this API (e.g. examples/flint_tasks.fl) keep working.
+#
 # Public API: create a window, compose stacks and controls into it, bind
 # labels to getter functions, mutate state in callbacks, call ui_run().
 # After every callback the dispatcher refreshes all bound texts, so app
@@ -33,6 +37,7 @@ extern "C" {
     fn fui_progress(parent: ptr) -> ptr
     fn fui_list_new(parent: ptr, cb_id: i64) -> ptr
     fn fui_list_append(scroll: ptr, text: str)
+    fn fui_list_clear(scroll: ptr)
     fn fui_set_hidden(view: ptr, hidden: i64)
     fn fui_textfield(parent: ptr, placeholder: str) -> ptr
     fn fui_set_text(view: ptr, text: str)
@@ -399,6 +404,23 @@ fn ui_web_reload(view: ptr) {
 fn ui_perform_key(key: str, modifiers: i64) -> i64 {
     return fui_perform_key(key, modifiers)
 }
+
+# Append one row to a list created by ui_list (dynamic data).
+fn ui_list_append(list: ptr, text: str) {
+    fui_list_append(list, text)
+}
+
+# Remove every row from a list (pair with ui_list_append to rebuild).
+fn ui_list_clear(list: ptr) {
+    fui_list_clear(list)
+}
+
+# Recompute every bound text now (e.g. after loading persisted state
+# at startup, before the first callback dispatch refreshes them).
+fn ui_refresh() {
+    ui_refresh_all()
+}
+
 fn ui_run() {
     fui_run()
 }

@@ -1,0 +1,253 @@
+# Flint Tasks -- a complete application written in Flint itself.
+#
+# This is the production-readiness proof for Flint UI: the framework
+# API is frozen, and everything below is ordinary Flint app code --
+# state in globals, bound texts for reactive labels, a sidebar list,
+# HTML preview in WKWebView, File-menu shortcuts (Cmd+N/S/R), and
+# persistence to flint-tasks.txt via read_file/write_file.
+#
+# Build and run (repository root):
+#   ./flint-ui run examples/flint_tasks.fl
+# Tasks save to ./flint-tasks.txt in the working directory (Cmd+S).
+
+import "std.flintui"
+
+extern "C" {
+    fn access(path: str, mode: i64) -> i64
+}
+
+mut g_titles: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+mut g_done: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_n: i64 = 0
+mut g_sel: i64 = -1
+mut g_status: str = ""
+mut g_list: ptr = ""
+mut g_web: ptr = ""
+mut g_field: ptr = ""
+
+fn display_text(idx: i64) -> str {
+    if g_done[idx] == 1 {
+        return str_concat("[x] ", g_titles[idx])
+    }
+    return str_concat("[ ] ", g_titles[idx])
+}
+
+fn rebuild_list() -> i64 {
+    ui_list_clear(g_list)
+    mut i: i64 = 0
+    while i < g_n {
+        ui_list_append(g_list, display_text(i))
+        i = i + 1
+    }
+    return 0
+}
+
+fn stats_text(_x: i64) -> str {
+    mut d: i64 = 0
+    mut i: i64 = 0
+    while i < g_n {
+        if g_done[i] == 1 {
+            d = d + 1
+        }
+        i = i + 1
+    }
+    ds = i64_to_string(d)
+    ns = i64_to_string(g_n)
+    return "{ds} of {ns} done"
+}
+
+fn status_text(_x: i64) -> str {
+    return g_status
+}
+
+fn preview_html() -> str {
+    mut h: str = "<html><body style=font-family:system-ui;padding:20px><h1>Tasks</h1><ul>"
+    mut i: i64 = 0
+    while i < g_n {
+        mut item: str = display_text(i)
+        if i == g_sel {
+            item = str_concat("<b>", str_concat(item, "</b>"))
+        }
+        h = str_concat(h, str_concat("<li>", str_concat(item, "</li>")))
+        i = i + 1
+    }
+    h = str_concat(h, "</ul></body></html>")
+    return h
+}
+
+fn refresh_preview() -> i64 {
+    ui_web_load_html(g_web, preview_html())
+    return 0
+}
+
+fn append_title(title: str) -> i64 {
+    if g_n >= 64 {
+        g_status = "List is full (64)"
+        return 0
+    }
+    g_titles[g_n] = title
+    g_done[g_n] = 0
+    g_sel = g_n
+    g_n = g_n + 1
+    g_status = str_concat("Added: ", title)
+    rebuild_list()
+    refresh_preview()
+    return 0
+}
+
+fn on_add(_x: i64) -> i64 {
+    title = ui_get_text(g_field)
+    if str_length(title) == 0 {
+        g_status = "Type a task first"
+        return 0
+    }
+    ui_set_text(g_field, "")
+    return append_title(title)
+}
+
+fn on_new(_x: i64) -> i64 {
+    mut title: str = ui_get_text(g_field)
+    if str_length(title) == 0 {
+        title = "Untitled task"
+    } else {
+        ui_set_text(g_field, "")
+    }
+    return append_title(title)
+}
+
+fn on_complete(_x: i64) -> i64 {
+    if g_sel >= 0 && g_sel < g_n {
+        g_done[g_sel] = 1 - g_done[g_sel]
+        g_status = "Toggled selected task"
+        rebuild_list()
+        refresh_preview()
+    }
+    return 0
+}
+
+fn on_delete(_x: i64) -> i64 {
+    if g_sel >= 0 && g_sel < g_n {
+        mut j: i64 = g_sel
+        while j < g_n - 1 {
+            g_titles[j] = g_titles[j + 1]
+            g_done[j] = g_done[j + 1]
+            j = j + 1
+        }
+        g_n = g_n - 1
+        g_sel = g_n - 1
+        g_status = "Deleted selected task"
+        rebuild_list()
+        refresh_preview()
+    }
+    return 0
+}
+
+fn on_select(idx: i64) -> i64 {
+    if idx >= 0 {
+        g_sel = idx
+    }
+    refresh_preview()
+    return 0
+}
+
+fn on_refresh(_x: i64) -> i64 {
+    refresh_preview()
+    return 0
+}
+
+fn save_tasks() -> i64 {
+    mut text: str = ""
+    mut i: i64 = 0
+    while i < g_n {
+        mut flag: str = "0 "
+        if g_done[i] == 1 {
+            flag = "1 "
+        }
+        text = str_concat(text, str_concat(flag, str_concat(g_titles[i], "\n")))
+        i = i + 1
+    }
+    write_file("flint-tasks.txt", text)
+    g_status = str_concat("Saved ", str_concat(i64_to_string(g_n), " tasks"))
+    return 0
+}
+
+fn on_save(_x: i64) -> i64 {
+    save_tasks()
+    return 0
+}
+
+fn load_tasks() -> i64 {
+    if access("flint-tasks.txt", 0) != 0 {
+        g_status = "New list -- add a task, Cmd+S saves"
+        g_n = 0
+        return 0
+    }
+    content = read_file("flint-tasks.txt")
+    n = str_length(content)
+    mut start: i64 = 0
+    mut i: i64 = 0
+    while i <= n {
+        mut c: i64 = 0
+        if i < n {
+            c = str_char_at(content, i)
+        }
+        if i == n || c == 10 {
+            if i - start >= 2 && g_n < 64 {
+                if str_char_at(content, start) == 49 {
+                    g_done[g_n] = 1
+                } else {
+                    g_done[g_n] = 0
+                }
+                g_titles[g_n] = content.substring(start + 2, i)
+                g_n = g_n + 1
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    g_status = "Loaded tasks from flint-tasks.txt"
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint Tasks", 860.0, 560.0)
+    ui_set_window_min_size(win, 600.0, 400.0)
+    ui_set_appearance(win, 0)
+    filemenu = ui_new_menu("File")
+    ui_add_menu(filemenu)
+    ui_menu_item(filemenu, "New Task", "n", 1048576, on_new)
+    ui_menu_item(filemenu, "Save Tasks", "s", 1048576, on_save)
+    ui_menu_separator(filemenu)
+    ui_menu_item(filemenu, "Refresh Preview", "r", 1048576, on_refresh)
+    split = ui_split_view(ui_content(win), 1)
+    sidebar = ui_vstack(split, 8.0)
+    ui_set_material_sidebar(sidebar)
+    app_title = ui_text(sidebar, "Flint Tasks")
+    ui_set_font(app_title, 17.0, 2)
+    g_list = ui_list(sidebar, ["(empty)"], on_select)
+    ui_text_bind(sidebar, stats_text)
+    pane = ui_split_view(split, 0)
+    controls = ui_vstack(pane, 8.0)
+    ui_set_card(controls, 12.0)
+    ui_set_border(controls, 1.0, 0.82, 0.82, 0.82)
+    ui_set_padding(controls, 12.0)
+    addrow = ui_hstack(controls, 8.0)
+    g_field = ui_text_field(addrow, "New task title")
+    add_btn = ui_button(addrow, "Add", on_add)
+    ui_set_accent(add_btn)
+    btnrow = ui_hstack(controls, 8.0)
+    ui_button(btnrow, "Toggle Done", on_complete)
+    del_btn = ui_button(btnrow, "Delete Selected", on_delete)
+    ui_set_tooltip(del_btn, "Removes the selected task")
+    ui_text_bind(controls, status_text)
+    preview_pane = ui_vstack(pane, 0.0)
+    g_web = ui_web_view(preview_pane)
+    ui_set_split_position(split, 240.0)
+    ui_set_split_position(pane, 150.0)
+    load_tasks()
+    rebuild_list()
+    refresh_preview()
+    ui_refresh()
+    ui_run()
+    return 0
+}
