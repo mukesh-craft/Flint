@@ -39,6 +39,13 @@ extern "C" {
     fn fui_list_new(parent: ptr, cb_id: i64) -> ptr
     fn fui_list_append(scroll: ptr, text: str)
     fn fui_set_hidden(view: ptr, hidden: i64)
+    fn fui_window_new(title: str, w: f64, h: f64) -> ptr
+    fn fui_plain_view(parent: ptr) -> ptr
+    fn fui_color_box(parent: ptr, r: f64, g: f64, b: f64) -> ptr
+    fn fui_animate_frame(view: ptr, x: f64, y: f64, w: f64, h: f64, dur: f64)
+    fn fui_open_panel() -> str
+    fn fui_save_panel(suggested: str) -> str
+    fn fui_dump_hierarchy(win: ptr)
     fn fui_run()
 }
 
@@ -192,6 +199,45 @@ fn ui_set_padding(view: ptr, inset: f64) {
 
 fn ui_set_frame(view: ptr, x: f64, y: f64, w: f64, h: f64) {
     fui_set_frame(view, x, y, w, h)
+}
+
+
+# Open an additional window (multiple windows are first-class).
+fn ui_window(title: str, w: f64, h: f64) -> ptr {
+    return fui_window_new(title, w, h)
+}
+
+# Plain container view with manual frames (for ui_set_frame / animation
+# targets; stacks own their arranged subviews' geometry).
+fn ui_plain_view(parent: ptr) -> ptr {
+    return fui_plain_view(parent)
+}
+
+# Fixed-color box (color swatch, placeholder art, animation target).
+fn ui_color_box(parent: ptr, r: f64, g: f64, b: f64) -> ptr {
+    return fui_color_box(parent, r, g, b)
+}
+
+# Animate a view's frame to (x, y, w, h) over dur seconds (Core Animation).
+fn ui_animate_frame(view: ptr, x: f64, y: f64, w: f64, h: f64, dur: f64) {
+    fui_animate_frame(view, x, y, w, h, dur)
+}
+
+# Native open panel. Returns the chosen path, or "" when cancelled.
+fn ui_open_panel() -> str {
+    return fui_open_panel()
+}
+
+# Native save panel with a suggested file name. Returns the chosen path,
+# or "" when cancelled.
+fn ui_save_panel(suggested: str) -> str {
+    return fui_save_panel(suggested)
+}
+
+# Debug aid: print the native view hierarchy (class, frame, hidden, text)
+# to stderr. Development-only; cheap calls in callbacks are fine.
+fn ui_dump_hierarchy(win: ptr) {
+    fui_dump_hierarchy(win)
 }
 
 fn ui_run() {

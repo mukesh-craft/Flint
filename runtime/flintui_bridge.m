@@ -45,7 +45,7 @@ static NSWindow* gWindow = nil;
 static void fui_add_to_parent(NSView* parent, NSView* child) {
     if ([parent isKindOfClass:[NSStackView class]]) {
         [(NSStackView*)parent addArrangedSubview:child];
-    } else if (parent == [gWindow contentView]) {
+    } else if (parent == [[parent window] contentView]) {
         // Root stack: pin to the window edges so resizing just works.
         // Constraints are kept so fui_set_padding can inset them later
         // (alignmentRectInsets is readonly in AppKit).
@@ -86,7 +86,7 @@ void* fui_app_new(const char* title, double width, double height) {
         backing:NSBackingStoreBuffered defer:NO];
     [w setTitle:appName];
     [w center];
-    gWindow = w;
+    if (!gWindow) gWindow = w;
     return (void*)w;
 }
 
@@ -214,6 +214,103 @@ void fui_set_double(void* view, double v) {
         [(NSSlider*)view setDoubleValue:v];
     else if ([(id)view isKindOfClass:[NSProgressIndicator class]])
         [(NSProgressIndicator*)view setDoubleValue:v];
+}
+
+
+// ---- Phase 4: extra windows, animation, documents, canvas, inspector -----
+
+void* fui_window_new(const char* title, double w, double h) {
+    NSString* t = title ? [NSString stringWithUTF8String:title] : @"Flint";
+    NSWindow* win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, w > 0 ? w : 480, h > 0 ? h : 320)
+        styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
+        backing:NSBackingStoreBuffered defer:NO];
+    [win setTitle:t];
+    [win center];
+    if (gWindow && gWindow != win) {
+        // Cascade extra windows so they are not hidden behind the first.
+        static int cascade = 0;
+        cascade++;
+        NSPoint o = [gWindow frame].origin;
+        [win setFrameOrigin:NSMakePoint(o.x + 60.0 * cascade, o.y - 60.0 * cascade)];
+    }
+    [win makeKeyAndOrderFront:nil];
+    return (void*)win;
+}
+
+void* fui_plain_view(void* parent) {
+    NSView* v = [[NSView alloc] init];
+    fui_add_to_parent((NSView*)parent, v);
+    // A plain view has no intrinsic size; give it a stage size so stacks
+    // arrange it at a usable extent (children use manual frames inside).
+    [v setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[v.widthAnchor constraintEqualToConstant:400.0] setActive:YES];
+    [[v.heightAnchor constraintEqualToConstant:120.0] setActive:YES];
+    return (void*)v;
+}
+
+void* fui_color_box(void* parent, double r, double g, double b) {
+    NSBox* box = [[NSBox alloc] init];
+    [box setBoxType:NSBoxCustom];
+    [box setBorderWidth:0];
+    [box setFillColor:[NSColor colorWithRed:r green:g blue:b alpha:1.0]];
+    [box setFrameSize:NSMakeSize(120, 40)];
+    fui_add_to_parent((NSView*)parent, box);
+    return (void*)box;
+}
+
+void fui_animate_frame(void* view, double x, double y, double w, double h, double dur) {
+    [NSAnimationContext beginGrouping];
+    [[NSAnimationContext currentContext] setDuration:dur];
+    [[(NSView*)view animator] setFrame:NSMakeRect(x, y, w, h)];
+    [NSAnimationContext endGrouping];
+}
+
+const char* fui_open_panel(void) {
+    NSOpenPanel* p = [NSOpenPanel openPanel];
+    [p setCanChooseFiles:YES];
+    [p setCanChooseDirectories:NO];
+    [p setAllowsMultipleSelection:NO];
+    if ([p runModal] == NSModalResponseOK) {
+        NSURL* url = [[p URLs] firstObject];
+        if (url) return strdup([[url path] UTF8String]);
+    }
+    return "";
+}
+
+const char* fui_save_panel(const char* suggested) {
+    NSSavePanel* p = [NSSavePanel savePanel];
+    if (suggested && suggested[0])
+        [p setNameFieldStringValue:[NSString stringWithUTF8String:suggested]];
+    if ([p runModal] == NSModalResponseOK) {
+        NSURL* url = [p URL];
+        if (url) return strdup([[url path] UTF8String]);
+    }
+    return "";
+}
+
+static void fui_dump_rec(NSView* v, int depth) {
+    NSMutableString* pad = [NSMutableString string];
+    for (int i = 0; i < depth; i++) [pad appendString:@"  "];
+    NSString* extra = @"";
+    if ([v isKindOfClass:[NSTextField class]])
+        extra = [(NSTextField*)v stringValue];
+    else if ([v isKindOfClass:[NSButton class]])
+        extra = [(NSButton*)v title];
+    fprintf(stderr, "%s%s frame=(%.0f,%.0f %.0fx%.0f) hidden=%d %s\n",
+            [pad UTF8String], [NSStringFromClass([v class]) UTF8String],
+            [v frame].origin.x, [v frame].origin.y,
+            [v frame].size.width, [v frame].size.height,
+            [v isHidden] ? 1 : 0, [extra UTF8String]);
+    for (NSView* sub in [v subviews]) fui_dump_rec(sub, depth + 1);
+}
+
+void fui_dump_hierarchy(void* win) {
+    NSWindow* w = (NSWindow*)win;
+    fprintf(stderr, "window '%s' frame=(%.0f,%.0f %.0fx%.0f)\n",
+            [[w title] UTF8String], [w frame].origin.x, [w frame].origin.y,
+            [w frame].size.width, [w frame].size.height);
+    if ([w contentView]) fui_dump_rec([w contentView], 1);
 }
 
 void fui_set_padding(void* view, double inset) {
