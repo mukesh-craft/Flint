@@ -36,6 +36,7 @@ if [ -x "$SRC/bin/flintc" ] && [ -f "$SRC/lib/flint/runtime.o" ]; then
         rm -rf "$PREFIX/bin" "$PREFIX/lib"
         cp -R "$SRC/bin" "$PREFIX/bin"
         cp -R "$SRC/lib" "$PREFIX/lib"
+        mkdir -p "$PREFIX/lib/flint/tools/templates" 2>/dev/null; cp "$SRC/tools/templates/"*.tmpl "$PREFIX/lib/flint/tools/templates/" 2>/dev/null || true
         for f in install.sh LICENSE flint-ui; do
             [ -f "$SRC/$f" ] && cp "$SRC/$f" "$PREFIX/$f" || true
         done
@@ -65,6 +66,7 @@ else
         exit 1
     }
     cp -R "$SRC/std/." "$PREFIX/lib/flint/std/"
+    mkdir -p "$PREFIX/lib/flint/tools/templates"; cp "$SRC/tools/templates/"*.tmpl "$PREFIX/lib/flint/tools/templates/" 2>/dev/null || true
     for f in install.sh LICENSE; do
         [ -f "$SRC/$f" ] && cp "$SRC/$f" "$PREFIX/$f" || true
     done

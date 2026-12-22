@@ -1,0 +1,35 @@
+import "std.flintui"
+
+mut g_sel: i64 = 0
+mut g_p0: ptr = ""
+mut g_p1: ptr = ""
+
+fn hide_unless(idx: i64, mine: i64) -> i64 {
+    if idx == mine {
+        return 0
+    }
+    return 1
+}
+
+fn on_select(idx: i64) -> i64 {
+    g_sel = idx
+    ui_set_hidden(g_p0, hide_unless(idx, 0))
+    ui_set_hidden(g_p1, hide_unless(idx, 1))
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("%%NAME%%", 640.0, 420.0)
+    root = ui_hstack(ui_content(win), 0.0)
+    sidebar = ui_vstack(root, 8.0)
+    ui_text(sidebar, "%%NAME%%")
+    ui_list(sidebar, ["Home", "Settings"], on_select)
+    content = ui_vstack(root, 12.0)
+    g_p0 = ui_vstack(content, 12.0)
+    ui_text(g_p0, "Home panel")
+    g_p1 = ui_vstack(content, 12.0)
+    ui_text(g_p1, "Settings panel")
+    ui_set_hidden(g_p1, 1)
+    ui_run()
+    return 0
+}

@@ -19,7 +19,7 @@
 // bridge by integer id, never as raw function pointers: a Flint fn value
 // is a closure descriptor (code + env), not a code pointer, and calling
 // the descriptor faults (measured: SIGBUS executing __DATA_CONST).
-extern void fui_dispatch(int64_t id);
+extern void fui_dispatch_arg(int64_t id, int64_t arg);
 
 @interface FuiTarget : NSObject
 - (void)onClick:(id)sender;
@@ -30,7 +30,8 @@ static const char* kFuiCbKey = "fui.cb";
 @implementation FuiTarget
 - (void)onClick:(id)sender {
     int64_t cbId = (int64_t)objc_getAssociatedObject(sender, kFuiCbKey);
-    fui_dispatch(cbId);
+    int64_t arg = (int64_t)objc_getAssociatedObject(sender, "fui.arg");
+    fui_dispatch_arg(cbId, arg);
 }
 @end
 
@@ -121,12 +122,13 @@ void* fui_label(void* parent, const char* text) {
     return (void*)t;
 }
 
-void* fui_button(void* parent, const char* title, int64_t cbId) {
+void* fui_button(void* parent, const char* title, int64_t cbId, int64_t arg) {
     NSButton* b = [NSButton buttonWithTitle:
         title ? [NSString stringWithUTF8String:title] : @"Button"
         target:fuiSharedTarget() action:@selector(onClick:)];
     [b setBezelStyle:NSBezelStyleRounded];
     objc_setAssociatedObject(b, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(b, "fui.arg", (id)(uintptr_t)arg, OBJC_ASSOCIATION_ASSIGN);
     fui_add_to_parent((NSView*)parent, b);
     return (void*)b;
 }
@@ -174,7 +176,7 @@ void* fui_toggle(void* parent, const char* title, int64_t cbId, double initial) 
         title ? [NSString stringWithUTF8String:title] : @"Toggle"
         target:fuiSharedTarget() action:@selector(onClick:)];
     [b setButtonType:NSButtonTypePushOnPushOff];
-    [b setState:initial != 0 ? NSOnState : NSOffState];
+    [b setState:initial != 0 ? NSControlStateValueOn : NSControlStateValueOff];
     objc_setAssociatedObject(b, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
     fui_add_to_parent((NSView*)parent, b);
     return (void*)b;
@@ -205,7 +207,7 @@ double fui_get_double(void* view) {
     if ([(id)view isKindOfClass:[NSProgressIndicator class]])
         return [(NSProgressIndicator*)view doubleValue];
     if ([(id)view isKindOfClass:[NSButton class]])
-        return [(NSButton*)view state] == NSOnState ? 1.0 : 0.0;
+        return [(NSButton*)view state] == NSControlStateValueOn ? 1.0 : 0.0;
     return 0.0;
 }
 
@@ -438,5 +440,46 @@ void fui_list_append(void* scrollView, const char* text) {
 void fui_set_hidden(void* view, int64_t hidden) {
     [(NSView*)view setHidden:hidden != 0];
 }
+
+// ---- Customization: enable state, hints, borders, fade, appearance ------
+
+void fui_set_enabled(void* view, int64_t enabled) {
+    if ([(id)view respondsToSelector:@selector(setEnabled:)])
+        [(id)view setEnabled:enabled != 0];
+    else if ([(id)view isKindOfClass:[NSView class]])
+        [(NSView*)view setAlphaValue:enabled != 0 ? 1.0 : 0.5];
+}
+
+void fui_set_tooltip(void* view, const char* text) {
+    [(NSView*)view setToolTip:text ? [NSString stringWithUTF8String:text] : @""];
+}
+
+void fui_set_border(void* view, double width, double r, double g, double b) {
+    NSView* v = (NSView*)view;
+    [v setWantsLayer:YES];
+    [v layer].borderWidth = width;
+    [v layer].borderColor = [NSColor colorWithRed:r green:g blue:b alpha:1.0].CGColor;
+}
+
+void fui_animate_alpha(void* view, double alpha, double dur) {
+    [NSAnimationContext beginGrouping];
+    [[NSAnimationContext currentContext] setDuration:dur];
+    [[(NSView*)view animator] setAlphaValue:alpha];
+    [NSAnimationContext endGrouping];
+}
+
+// mode: 0 = follow system, 1 = light, 2 = dark.
+void fui_set_appearance(void* win, int64_t mode) {
+    NSWindow* w = (NSWindow*)win;
+    if (!w) return;
+    if (mode == 1) [w setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameAqua]];
+    else if (mode == 2) [w setAppearance:[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]];
+    else [w setAppearance:nil];
+}
+
+void fui_set_window_min_size(void* win, double w, double h) {
+    [(NSWindow*)win setContentMinSize:NSMakeSize(w, h)];
+}
+
 
 

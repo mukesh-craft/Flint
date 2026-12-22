@@ -1,0 +1,34 @@
+import "std.flintui"
+
+mut g_slider: ptr = ""
+mut g_toggle: ptr = ""
+
+fn volume_text(_x: i64) -> str {
+    vs = i64_to_string(ui_get_double(g_slider) as i64)
+    return "Volume: {vs}"
+}
+
+fn toggle_text(_x: i64) -> str {
+    if ui_get_double(g_toggle) > 0.5 {
+        return "Notifications: On"
+    }
+    return "Notifications: Off"
+}
+
+fn on_change(_x: i64) -> i64 {
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("%%NAME%% Settings", 480.0, 320.0)
+    root = ui_vstack(ui_content(win), 16.0)
+    ui_set_padding(root, 24.0)
+    title = ui_text(root, "Settings")
+    ui_set_font(title, 20.0, 2)
+    g_slider = ui_slider(root, 0.0, 100.0, 50.0, on_change)
+    ui_text_bind(root, volume_text)
+    g_toggle = ui_toggle(root, "Notifications", 0.0, on_change)
+    ui_text_bind(root, toggle_text)
+    ui_run()
+    return 0
+}

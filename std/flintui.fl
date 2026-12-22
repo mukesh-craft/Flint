@@ -5,115 +5,113 @@
 # After every callback the dispatcher refreshes all bound texts, so app
 # code reads declaratively: state changes in one place, views follow.
 #
-# Callbacks cross the bridge by integer id (never raw fn pointers: a
-# Flint fn value is a closure descriptor, not a code pointer).
+# Callbacks are indexed functions fn(i64) -> i64 registered by id and
+# invoked by the bridge with an integer argument (0 for plain buttons,
+# the component instance id for ui_button_a, the selected row for lists).
+# That single mechanism powers reusable components: a factory function
+# allocates an instance slot, registers generic handlers bound to that
+# slot index, and every instance stays independent (see
+# examples/flintui_components.fl). Flint fn values never cross the
+# bridge as raw pointers -- only integer ids do.
 #
-# Example (examples/flintui_counter.fl):
-#   win = ui_app("Counter")
-#   root = ui_vstack(ui_content(win), 12.0)
-#   ui_text_bind(root, count_text)
-#   ui_button(root, "Increase", on_increase)
-#   ui_run()
-#
-# Build (repo root, AOT):
+# Build (repo root, AOT -- the bridge is a native object):
 #   ./flintc --lib-path . examples/flintui_counter.fl --link "-framework AppKit flintui_bridge.o" -o counter
 # (build.sh compiles flintui_bridge.o automatically on macOS.)
 
 extern "C" {
     fn fui_app_new(title: str, w: f64, h: f64) -> ptr
+    fn fui_window_new(title: str, w: f64, h: f64) -> ptr
     fn fui_window_content(win: ptr) -> ptr
     fn fui_vstack(parent: ptr, spacing: f64) -> ptr
     fn fui_hstack(parent: ptr, spacing: f64) -> ptr
+    fn fui_plain_view(parent: ptr) -> ptr
+    fn fui_color_box(parent: ptr, r: f64, g: f64, b: f64) -> ptr
     fn fui_label(parent: ptr, text: str) -> ptr
-    fn fui_button(parent: ptr, title: str, cb_id: i64) -> ptr
+    fn fui_button(parent: ptr, title: str, cb_id: i64, arg: i64) -> ptr
     fn fui_slider(parent: ptr, min_v: f64, max_v: f64, value: f64, cb_id: i64) -> ptr
     fn fui_toggle(parent: ptr, title: str, cb_id: i64, initial: f64) -> ptr
     fn fui_progress(parent: ptr) -> ptr
+    fn fui_list_new(parent: ptr, cb_id: i64) -> ptr
+    fn fui_list_append(scroll: ptr, text: str)
+    fn fui_set_hidden(view: ptr, hidden: i64)
     fn fui_textfield(parent: ptr, placeholder: str) -> ptr
     fn fui_set_text(view: ptr, text: str)
     fn fui_set_double(view: ptr, v: f64)
     fn fui_get_text(view: ptr) -> str
     fn fui_get_double(view: ptr) -> f64
     fn fui_set_padding(view: ptr, inset: f64)
-    fn fui_set_frame(view: ptr, x: f64, y: f64, w: f64, h: f64)
-    fn fui_list_new(parent: ptr, cb_id: i64) -> ptr
-    fn fui_list_append(scroll: ptr, text: str)
-    fn fui_set_hidden(view: ptr, hidden: i64)
-    fn fui_window_new(title: str, w: f64, h: f64) -> ptr
-    fn fui_plain_view(parent: ptr) -> ptr
-    fn fui_color_box(parent: ptr, r: f64, g: f64, b: f64) -> ptr
-    fn fui_animate_frame(view: ptr, x: f64, y: f64, w: f64, h: f64, dur: f64)
-    fn fui_open_panel() -> str
-    fn fui_save_panel(suggested: str) -> str
-    fn fui_dump_hierarchy(win: ptr)
     fn fui_set_font(view: ptr, size: f64, weight: i64)
     fn fui_set_card(view: ptr, radius: f64)
     fn fui_set_material_sidebar(view: ptr)
     fn fui_set_accent(view: ptr)
+    fn fui_set_frame(view: ptr, x: f64, y: f64, w: f64, h: f64)
+    fn fui_animate_frame(view: ptr, x: f64, y: f64, w: f64, h: f64, dur: f64)
+    fn fui_open_panel() -> str
+    fn fui_save_panel(suggested: str) -> str
+    fn fui_dump_hierarchy(win: ptr)
+    fn fui_set_enabled(view: ptr, enabled: i64)
+    fn fui_set_tooltip(view: ptr, text: str)
+    fn fui_set_border(view: ptr, width: f64, r: f64, g: f64, b: f64)
+    fn fui_animate_alpha(view: ptr, alpha: f64, dur: f64)
+    fn fui_set_appearance(win: ptr, mode: i64)
+    fn fui_set_window_min_size(win: ptr, w: f64, h: f64)
     fn fui_run()
-}
-
-fn noop() -> i64 {
-    return 0
 }
 
 fn noop_arg(x: i64) -> i64 {
     return x
 }
 
-fn empty_text() -> str {
+fn empty_text(_x: i64) -> str {
     return ""
 }
 
-# Callback registry: fixed-size table (bounded memory, no growth leaks).
-mut g_cbs: [fn() -> i64] = [noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop, noop]
+# One callback registry for every control (buttons, sliders, toggles,
+# lists). Ids are handed out in order, never reused within a run.
+mut g_cbs: [fn(i64) -> i64] = [noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg]
 mut g_next_cb: i64 = 0
 
-# Bound-text registry: view handle + getter pairs refreshed after every
-# callback dispatch.
+# Bound-text registry: (view, getter, arg) triples refreshed after every
+# dispatch. The getter receives its arg (usually a component instance).
 mut g_bound_views: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
-mut g_bound_fns: [fn() -> str] = [empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text]
+mut g_bound_fns: [fn(i64) -> str] = [empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text]
+mut g_bound_args: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 mut g_bound_n: i64 = 0
 
-# Selection-callback registry for lists (indexed dispatch).
-mut g_list_cbs: [fn(i64) -> i64] = [noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg]
-mut g_next_list: i64 = 0
+# Anchor: keeps the bridge-called dispatcher emitted in every binary
+# that calls ui_run (it has no Flint-side caller by design).
+mut g_dispatch_ref: fn(i64, i64) -> i64 = fui_dispatch_arg
 
 fn ui_refresh_all() -> i64 {
     mut i: i64 = 0
     while i < g_bound_n {
         bf = g_bound_fns[i]
-        ui_set_text(g_bound_views[i], bf())
+        ui_set_text(g_bound_views[i], bf(g_bound_args[i]))
         i = i + 1
     }
     return 0
 }
 
-# Bridge entry point: invoked from the native trampoline on click/change.
-fn fui_dispatch(id: i64) -> i64 {
-    cb = g_cbs[id]
-    r = cb()
-    ui_refresh_all()
-    return r
-}
-
-# Bridge entry point for list selection: calls the indexed callback with
-# the selected row, then refreshes bound texts like any other dispatch.
+# Bridge entry point for every control callback (arg = instance id,
+# slider/toggle arg 0, list arg = selected row).
 fn fui_dispatch_arg(id: i64, arg: i64) -> i64 {
-    cb = g_list_cbs[id]
+    cb = g_cbs[id]
     r = cb(arg)
     ui_refresh_all()
     return r
 }
 
-# Create the application and its first window (480x320).
 fn ui_app(title: str) -> ptr {
     return fui_app_new(title, 480.0, 320.0)
 }
 
-# Create the application and window with an explicit content size.
 fn ui_app_sized(title: str, w: f64, h: f64) -> ptr {
     return fui_app_new(title, w, h)
+}
+
+# Open an additional window (multiple windows are first-class).
+fn ui_window(title: str, w: f64, h: f64) -> ptr {
+    return fui_window_new(title, w, h)
 }
 
 fn ui_content(win: ptr) -> ptr {
@@ -128,51 +126,83 @@ fn ui_hstack(parent: ptr, spacing: f64) -> ptr {
     return fui_hstack(parent, spacing)
 }
 
+# Plain container view with manual frames (for ui_set_frame / animation
+# targets; stacks own their arranged subviews' geometry).
+fn ui_plain_view(parent: ptr) -> ptr {
+    return fui_plain_view(parent)
+}
+
+# Fixed-color box (color swatch, placeholder art, animation target).
+fn ui_color_box(parent: ptr, r: f64, g: f64, b: f64) -> ptr {
+    return fui_color_box(parent, r, g, b)
+}
+
 fn ui_text(parent: ptr, s: str) -> ptr {
     return fui_label(parent, s)
 }
 
-# Text label bound to a getter: refreshed automatically after every
-# callback dispatch. The getter reads current Flint state each time.
-fn ui_text_bind(parent: ptr, get: fn() -> str) -> ptr {
-    lbl = fui_label(parent, get())
+# Text label bound to a getter fn(i64) -> str, refreshed automatically
+# after every callback dispatch. arg defaults to 0; use ui_text_bind_a
+# for per-instance bindings (components).
+fn ui_text_bind(parent: ptr, get: fn(i64) -> str) -> ptr {
+    return ui_text_bind_a(parent, get, 0)
+}
+
+fn ui_text_bind_a(parent: ptr, get: fn(i64) -> str, arg: i64) -> ptr {
+    lbl = fui_label(parent, get(arg))
     g_bound_views[g_bound_n] = lbl
     g_bound_fns[g_bound_n] = get
+    g_bound_args[g_bound_n] = arg
     g_bound_n = g_bound_n + 1
     return lbl
 }
 
-# Button whose action is a zero-argument Flint function (named fn or a
-# closure). Runs on the main thread; bindings refresh right after it.
-fn ui_button(parent: ptr, title: str, cb: fn() -> i64) -> ptr {
+# Button with a plain callback (arg 0).
+fn ui_button(parent: ptr, title: str, cb: fn(i64) -> i64) -> ptr {
+    return ui_button_a(parent, title, cb, 0)
+}
+
+# Button whose callback receives arg (component instance id).
+fn ui_button_a(parent: ptr, title: str, cb: fn(i64) -> i64, arg: i64) -> ptr {
     id = g_next_cb
     g_next_cb = g_next_cb + 1
     g_cbs[id] = cb
-    return fui_button(parent, title, id)
+    return fui_button(parent, title, id, arg)
 }
 
-# Slider with continuous change callback (read ui_get_double(view) in it).
-fn ui_slider(parent: ptr, min_v: f64, max_v: f64, value: f64, cb: fn() -> i64) -> ptr {
+fn ui_slider(parent: ptr, min_v: f64, max_v: f64, value: f64, cb: fn(i64) -> i64) -> ptr {
     id = g_next_cb
     g_next_cb = g_next_cb + 1
     g_cbs[id] = cb
     return fui_slider(parent, min_v, max_v, value, id)
 }
 
-# Toggle switch with initial state 0/1 (read ui_get_double(view) in cb).
-fn ui_toggle(parent: ptr, title: str, initial: f64, cb: fn() -> i64) -> ptr {
+fn ui_toggle(parent: ptr, title: str, initial: f64, cb: fn(i64) -> i64) -> ptr {
     id = g_next_cb
     g_next_cb = g_next_cb + 1
     g_cbs[id] = cb
     return fui_toggle(parent, title, id, initial)
 }
 
-# Progress bar (0.0 .. 1.0 via ui_set_double).
 fn ui_progress(parent: ptr) -> ptr {
     return fui_progress(parent)
 }
 
-# Editable single-line text field with a placeholder.
+# Single-column list from a Flint string array. The callback receives the selected row index (or -1 when the selection clears).
+fn ui_list(parent: ptr, items: [str], cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    lst = fui_list_new(parent, id)
+    mut i: i64 = 0
+    n = array_len(items)
+    while i < n {
+        fui_list_append(lst, items[i])
+        i = i + 1
+    }
+    return lst
+}
+
 fn ui_text_field(parent: ptr, placeholder: str) -> ptr {
     return fui_textfield(parent, placeholder)
 }
@@ -185,65 +215,17 @@ fn ui_set_double(view: ptr, v: f64) {
     fui_set_double(view, v)
 }
 
-# Current text of a text field / button title. Copy it immediately in
-# callbacks (the buffer is owned by the native string).
 fn ui_get_text(view: ptr) -> str {
     return fui_get_text(view)
 }
 
-# Current value of a slider/progress (0..1), or toggle state (0.0/1.0).
 fn ui_get_double(view: ptr) -> f64 {
     return fui_get_double(view)
 }
 
-# Uniform inset padding around a view (stacks and controls alike).
 fn ui_set_padding(view: ptr, inset: f64) {
     fui_set_padding(view, inset)
 }
-
-fn ui_set_frame(view: ptr, x: f64, y: f64, w: f64, h: f64) {
-    fui_set_frame(view, x, y, w, h)
-}
-
-
-# Open an additional window (multiple windows are first-class).
-fn ui_window(title: str, w: f64, h: f64) -> ptr {
-    return fui_window_new(title, w, h)
-}
-
-# Plain container view with manual frames (for ui_set_frame / animation
-# targets; stacks own their arranged subviews' geometry).
-fn ui_plain_view(parent: ptr) -> ptr {
-    return fui_plain_view(parent)
-}
-
-# Fixed-color box (color swatch, placeholder art, animation target).
-fn ui_color_box(parent: ptr, r: f64, g: f64, b: f64) -> ptr {
-    return fui_color_box(parent, r, g, b)
-}
-
-# Animate a view's frame to (x, y, w, h) over dur seconds (Core Animation).
-fn ui_animate_frame(view: ptr, x: f64, y: f64, w: f64, h: f64, dur: f64) {
-    fui_animate_frame(view, x, y, w, h, dur)
-}
-
-# Native open panel. Returns the chosen path, or "" when cancelled.
-fn ui_open_panel() -> str {
-    return fui_open_panel()
-}
-
-# Native save panel with a suggested file name. Returns the chosen path,
-# or "" when cancelled.
-fn ui_save_panel(suggested: str) -> str {
-    return fui_save_panel(suggested)
-}
-
-# Debug aid: print the native view hierarchy (class, frame, hidden, text)
-# to stderr. Development-only; cheap calls in callbacks are fine.
-fn ui_dump_hierarchy(win: ptr) {
-    fui_dump_hierarchy(win)
-}
-
 
 # Typography: system font at a point size and weight
 # (weight: 0 regular, 1 medium, 2 semibold, 3 bold).
@@ -266,23 +248,13 @@ fn ui_set_accent(view: ptr) {
     fui_set_accent(view)
 }
 
-fn ui_run() {
-    fui_run()
+fn ui_set_frame(view: ptr, x: f64, y: f64, w: f64, h: f64) {
+    fui_set_frame(view, x, y, w, h)
 }
-# Single-column list from a Flint string array. The callback receives
-# the selected row index (or -1 when the selection clears).
-fn ui_list(parent: ptr, items: [str], cb: fn(i64) -> i64) -> ptr {
-    id = g_next_list
-    g_next_list = g_next_list + 1
-    g_list_cbs[id] = cb
-    lst = fui_list_new(parent, id)
-    mut i: i64 = 0
-    n = array_len(items)
-    while i < n {
-        fui_list_append(lst, items[i])
-        i = i + 1
-    }
-    return lst
+
+# Animate a view's frame to (x, y, w, h) over dur seconds (Core Animation).
+fn ui_animate_frame(view: ptr, x: f64, y: f64, w: f64, h: f64, dur: f64) {
+    fui_animate_frame(view, x, y, w, h, dur)
 }
 
 # Hide or show a view (navigation panel switching, collapsible sections).
@@ -290,3 +262,54 @@ fn ui_set_hidden(view: ptr, hidden: i64) {
     fui_set_hidden(view, hidden)
 }
 
+# Native open panel. Returns the chosen path, or empty when cancelled.
+fn ui_open_panel() -> str {
+    return fui_open_panel()
+}
+
+# Native save panel with a suggested file name. Returns the chosen path,
+# or empty when cancelled.
+fn ui_save_panel(suggested: str) -> str {
+    return fui_save_panel(suggested)
+}
+
+# Debug aid: print the native view hierarchy (class, frame, hidden, text)
+# to stderr. Development-only; cheap calls in callbacks are fine.
+fn ui_dump_hierarchy(win: ptr) {
+    fui_dump_hierarchy(win)
+}
+
+
+# Enable or disable a control (disabled controls dim automatically).
+fn ui_set_enabled(view: ptr, enabled: i64) {
+    fui_set_enabled(view, enabled)
+}
+
+# Hover tooltip text (native help tag).
+fn ui_set_tooltip(view: ptr, text: str) {
+    fui_set_tooltip(view, text)
+}
+
+# Layer border: width in points, RGB in 0..1 (pair with ui_set_card).
+fn ui_set_border(view: ptr, width: f64, r: f64, g: f64, b: f64) {
+    fui_set_border(view, width, r, g, b)
+}
+
+# Fade a view to alpha over dur seconds (Core Animation).
+fn ui_animate_alpha(view: ptr, alpha: f64, dur: f64) {
+    fui_animate_alpha(view, alpha, dur)
+}
+
+# Window appearance: 0 follows the system, 1 forces light, 2 forces dark.
+fn ui_set_appearance(win: ptr, mode: i64) {
+    fui_set_appearance(win, mode)
+}
+
+# Smallest size a resizable window may shrink to.
+fn ui_set_window_min_size(win: ptr, w: f64, h: f64) {
+    fui_set_window_min_size(win, w, h)
+}
+
+fn ui_run() {
+    fui_run()
+}

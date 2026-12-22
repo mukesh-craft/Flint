@@ -16,34 +16,34 @@ mut g_toggle: ptr = ""
 mut g_progress: ptr = ""
 mut g_greeting: str = "Hello, stranger"
 
-fn greeting_text() -> str {
+fn greeting_text(_x: i64) -> str {
     return g_greeting
 }
 
-fn volume_text() -> str {
+fn volume_text(_x: i64) -> str {
     vs = f64_to_string(ui_get_double(g_slider))
     return "Volume: {vs}"
 }
 
-fn toggle_text() -> str {
+fn toggle_text(_x: i64) -> str {
     if ui_get_double(g_toggle) > 0.5 {
         return "Dark mode: On"
     }
     return "Dark mode: Off"
 }
 
-fn on_greet() -> i64 {
+fn on_greet(_x: i64) -> i64 {
     name = ui_get_text(g_name_field)
     g_greeting = str_concat("Hello, ", name)
     return 0
 }
 
-fn on_slider() -> i64 {
+fn on_slider(_x: i64) -> i64 {
     ui_set_double(g_progress, ui_get_double(g_slider) / 100.0)
     return 0
 }
 
-fn on_toggle() -> i64 {
+fn on_toggle(_x: i64) -> i64 {
     return 0
 }
 

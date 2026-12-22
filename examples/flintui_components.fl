@@ -1,0 +1,64 @@
+# Flint UI Components -- reusable, parameterized components in plain Flint.
+#
+# A component here is a factory function plus instance state kept in
+# parallel registries, indexed by an integer slot. Generic indexed
+# callbacks (fn(i64) -> i64) receive the slot id -- that is how one pair
+# of handlers serves every Counter instance independently, the same
+# shape as React's props+state, without any framework magic.
+#
+# Build and run (repo root): ./flint-ui run examples/flintui_components.fl
+
+import "std.flintui"
+
+mut g_counts: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_titles: [str] = ["", "", "", "", "", "", "", "", "", "", "", ""]
+mut g_next: i64 = 0
+
+fn counter_text(idx: i64) -> str {
+    title = g_titles[idx]
+    cs = i64_to_string(g_counts[idx])
+    return "{title}: {cs}"
+}
+
+fn counter_inc(idx: i64) -> i64 {
+    g_counts[idx] = g_counts[idx] + 1
+    return 0
+}
+
+fn counter_dec(idx: i64) -> i64 {
+    g_counts[idx] = g_counts[idx] - 1
+    return 0
+}
+
+# Component factory: builds a card with a bound count label and two
+# buttons wired to this instance's slot. Returns the card's root view.
+fn counter_card(parent: ptr, title: str, start: i64) -> ptr {
+    id = g_next
+    g_next = g_next + 1
+    g_titles[id] = title
+    g_counts[id] = start
+    card = ui_vstack(parent, 8.0)
+    ui_set_card(card, 12.0)
+    ui_set_border(card, 1.0, 0.82, 0.82, 0.82)
+    ui_set_padding(card, 16.0)
+    ui_text_bind_a(card, counter_text, id)
+    row = ui_hstack(card, 8.0)
+    ui_button_a(row, "-", counter_dec, id)
+    ui_button_a(row, "+", counter_inc, id)
+    return card
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint UI Components", 640.0, 420.0)
+    root = ui_vstack(ui_content(win), 16.0)
+    ui_set_padding(root, 24.0)
+    title = ui_text(root, "Reusable counters")
+    ui_set_font(title, 20.0, 2)
+    row = ui_hstack(root, 16.0)
+    counter_card(row, "Apples", 3)
+    counter_card(row, "Oranges", 7)
+    counter_card(row, "Pears", 0)
+    ui_text(root, "Each card is one counter_card() call; instances are independent.")
+    ui_run()
+    return 0
+}

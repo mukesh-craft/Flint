@@ -19,31 +19,31 @@ mut g_box_far: i64 = 0
 mut g_path: str = "No file chosen"
 mut g_win: ptr = ""
 
-fn count_text() -> str {
+fn count_text(_x: i64) -> str {
     cs = i64_to_string(g_count)
     return "Count: {cs}"
 }
 
-fn count2_text() -> str {
+fn count2_text(_x: i64) -> str {
     cs = i64_to_string(g_count2)
     return "Second window count: {cs}"
 }
 
-fn path_text() -> str {
+fn path_text(_x: i64) -> str {
     return g_path
 }
 
-fn on_increase2() -> i64 {
+fn on_increase2(_x: i64) -> i64 {
     g_count2 = g_count2 + 1
     return 0
 }
 
-fn on_increase() -> i64 {
+fn on_increase(_x: i64) -> i64 {
     g_count = g_count + 1
     return 0
 }
 
-fn on_decrease() -> i64 {
+fn on_decrease(_x: i64) -> i64 {
     g_count = g_count - 1
     return 0
 }
@@ -62,7 +62,7 @@ fn on_select(idx: i64) -> i64 {
     return 0
 }
 
-fn on_animate() -> i64 {
+fn on_animate(_x: i64) -> i64 {
     if g_box_far == 0 {
         ui_animate_frame(g_box, 240.0, 40.0, 120.0, 40.0, 0.6)
         g_box_far = 1
@@ -73,7 +73,7 @@ fn on_animate() -> i64 {
     return 0
 }
 
-fn on_open() -> i64 {
+fn on_open(_x: i64) -> i64 {
     p = ui_open_panel()
     if str_length(p) > 0 {
         g_path = p
@@ -81,7 +81,7 @@ fn on_open() -> i64 {
     return 0
 }
 
-fn on_save() -> i64 {
+fn on_save(_x: i64) -> i64 {
     p = ui_save_panel("notes.txt")
     if str_length(p) > 0 {
         g_path = p
@@ -89,7 +89,7 @@ fn on_save() -> i64 {
     return 0
 }
 
-fn open_second_window() -> i64 {
+fn open_second_window(_x: i64) -> i64 {
     win2 = ui_window("Second Window", 360.0, 240.0)
     root2 = ui_vstack(ui_content(win2), 12.0)
     ui_set_padding(root2, 24.0)
@@ -99,13 +99,15 @@ fn open_second_window() -> i64 {
     return 0
 }
 
-fn on_dump() -> i64 {
+fn on_dump(_x: i64) -> i64 {
     ui_dump_hierarchy(g_win)
     return 0
 }
 
 fn main() -> i64 {
     g_win = ui_app_sized("Flint UI Showcase", 720.0, 480.0)
+    ui_set_window_min_size(g_win, 560.0, 360.0)
+    ui_set_appearance(g_win, 0)
     root = ui_hstack(ui_content(g_win), 0.0)
     sidebar = ui_vstack(root, 8.0)
     ui_set_material_sidebar(sidebar)
@@ -117,10 +119,12 @@ fn main() -> i64 {
     cnt_lbl = ui_text_bind(g_p0, count_text)
     ui_set_font(cnt_lbl, 20.0, 2)
     ui_set_card(g_p0, 12.0)
+    ui_set_border(g_p0, 1.0, 0.82, 0.82, 0.82)
     row = ui_hstack(g_p0, 12.0)
     ui_button(row, "Decrease", on_decrease)
     inc_btn = ui_button(row, "Increase", on_increase)
     ui_set_accent(inc_btn)
+    ui_set_tooltip(inc_btn, "Increments the counter")
     g_p1 = ui_vstack(content, 12.0)
     p1_title = ui_text(g_p1, "Animation + documents")
     ui_set_font(p1_title, 17.0, 2)
@@ -142,7 +146,7 @@ fn main() -> i64 {
     ui_text(g_p2, "Native macOS UI, declared in Flint.")
     ui_button(g_p2, "Dump view hierarchy", on_dump)
     ui_set_hidden(g_p2, 1)
-    open_second_window()
+    open_second_window(0)
     ui_run()
     return 0
 }

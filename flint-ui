@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # flint-ui -- build and run Flint UI applications (macOS).
 #
-#   flint-ui new <Name>        scaffold apps/<Name>/main.fl
+#   flint-ui new <Name> [counter|list|settings]
+#                              scaffold apps/<Name>/main.fl from a template
+#   flint-ui watch <file.fl>   build, launch, rebuild+relaunch on change
 #   flint-ui build <file.fl> [out]   compile + link a Flint UI app
 #   flint-ui run <file.fl>     build and launch
 #   flint-ui doctor            check clang / SDK / compiler / bridge
@@ -23,7 +25,7 @@ ROOT="$(cd "$(dirname "$SCRIPT")" && pwd)"
 cd "$ROOT" || exit 1
 
 usage() {
-    echo "usage: flint-ui <new NAME | build FILE [OUT] | run FILE | doctor | package FILE APPNAME>"
+    echo "usage: flint-ui <new NAME [counter|list|settings] | build FILE [OUT] | run FILE | watch FILE | doctor | package FILE APPNAME>"
 }
 
 build_bridge() {
@@ -42,25 +44,34 @@ cmd_build() {
         mkdir -p .flint/bin
     fi
     build_bridge || return 1
-    ./flintc --lib-path . "$file" --link "-framework AppKit flintui_bridge.o" -o "$out"
+    ./flintc --lib-path . "$file" --link "-framework AppKit flintui_bridge.o" -o "$out" --no-run
 }
 
 case "${1:-}" in
     new)
         name="${2:-}"
+        tmpl="${3:-counter}"
         [ -n "$name" ] || { usage; exit 1; }
+        case "$tmpl" in counter|list|settings) ;; *) echo "unknown template: $tmpl (counter|list|settings)"; exit 1;; esac
         mkdir -p "apps/$name"
-        cat > "apps/$name/main.fl" <<EOF
+        tmpl_file=""
+        for d in "$ROOT/tools/templates" "$ROOT/lib/flint/tools/templates" "$ROOT/../lib/flint/tools/templates"; do
+            [ -f "$d/$tmpl.fl.tmpl" ] && { tmpl_file="$d/$tmpl.fl.tmpl"; break; }
+        done
+        if [ -n "$tmpl_file" ]; then
+            sed "s/%%NAME%%/$name/g" "$tmpl_file" > "apps/$name/main.fl"
+        elif [ "$tmpl" = counter ]; then
+            cat > "apps/$name/main.fl" <<EOF
 import "std.flintui"
 
 mut g_count: i64 = 0
 
-fn count_text() -> str {
+fn count_text(_x: i64) -> str {
     cs = i64_to_string(g_count)
     return "Count: {cs}"
 }
 
-fn on_increase() -> i64 {
+fn on_increase(_x: i64) -> i64 {
     g_count = g_count + 1
     return 0
 }
@@ -75,7 +86,10 @@ fn main() -> i64 {
     return 0
 }
 EOF
-        echo "created apps/$name/main.fl -- run it with: flint-ui run apps/$name/main.fl"
+        else
+            echo "FAIL: template $tmpl not found (looked in tools/templates)"; exit 1
+        fi
+        echo "created apps/$name/main.fl (template: $tmpl) -- run it with: flint-ui run apps/$name/main.fl"
         ;;
     build)
         cmd_build "${2:-}" "${3:-}"
@@ -96,6 +110,8 @@ EOF
         [ -n "$sdk" ] && [ -d "$sdk" ] && echo "ok: macOS SDK ($sdk)" || { echo "FAIL: macOS SDK not found (xcode-select --install)"; fail=1; }
         [ -x ./flintc ] && echo "ok: ./flintc" || { echo "FAIL: ./flintc missing (run bash build.sh)"; fail=1; }
         if build_bridge; then echo "ok: flintui bridge compiles"; else echo "FAIL: bridge compile"; fail=1; fi
+        n_tmpl=$(ls tools/templates/*.tmpl lib/flint/tools/templates/*.tmpl 2>/dev/null | wc -l | tr -d ' ')
+        [ "$n_tmpl" -ge 3 ] && echo "ok: $n_tmpl app templates" || echo "note: templates missing (flint-ui new falls back to inline counter)"
         exit $fail
         ;;
     package)
@@ -119,6 +135,37 @@ EOF
 </plist>
 EOF
         echo "created $bundle -- open it with: open $bundle"
+        ;;
+    watch)
+        file="${2:-}"
+        [ -n "$file" ] || { usage; exit 1; }
+        base="$(basename "$file" .fl)"
+        out=".flint/bin/$base"
+        mkdir -p .flint/bin
+        sum_file() { md5 -q "$file" std/flintui.fl runtime/flintui_bridge.m 2>/dev/null || shasum -a 256 "$file" std/flintui.fl runtime/flintui_bridge.m 2>/dev/null; }
+        APP=""
+        trap '[ -n "$APP" ] && kill "$APP" 2>/dev/null; exit 0' INT TERM
+        launch() {
+            if cmd_build "$file" "$out"; then
+                "$out" & APP=$!
+            else
+                APP=""
+            fi
+        }
+        launch
+        last="$(sum_file)"
+        echo "watching $file (Ctrl-C to stop)"
+        while true; do
+            sleep 1
+            cur="$(sum_file)"
+            if [ "$cur" != "$last" ]; then
+                last="$cur"
+                [ -n "$APP" ] && kill "$APP" 2>/dev/null
+                [ -n "$APP" ] && wait "$APP" 2>/dev/null
+                echo "--- changed: rebuilding $file"
+                launch
+            fi
+        done
         ;;
     *)
         usage

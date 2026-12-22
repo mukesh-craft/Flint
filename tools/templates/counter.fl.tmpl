@@ -1,0 +1,23 @@
+import "std.flintui"
+
+mut g_count: i64 = 0
+
+fn count_text(_x: i64) -> str {
+    cs = i64_to_string(g_count)
+    return "Count: {cs}"
+}
+
+fn on_increase(_x: i64) -> i64 {
+    g_count = g_count + 1
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app("%%NAME%%")
+    root = ui_vstack(ui_content(win), 12.0)
+    ui_set_padding(root, 24.0)
+    ui_text_bind(root, count_text)
+    ui_button(root, "Increase", on_increase)
+    ui_run()
+    return 0
+}
