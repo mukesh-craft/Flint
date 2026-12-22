@@ -85,6 +85,20 @@ extern "C" {
     fn fui_set_alignment(view: ptr, align: i64)
     fn fui_set_font_name(view: ptr, name: str, size: f64)
     fn fui_set_tracking(view: ptr, pts: f64)
+    fn fui_toolbar_new(win: ptr) -> ptr
+    fn fui_toolbar_attach(tb: ptr)
+    fn fui_toolbar_button(tb: ptr, label: str, symbol: str, cb_id: i64, arg: i64) -> ptr
+    fn fui_toolbar_search(tb: ptr, placeholder: str, cb_id: i64) -> ptr
+    fn fui_tab_view(parent: ptr, cb_id: i64) -> ptr
+    fn fui_tab_add(tab_view: ptr, title: str) -> ptr
+    fn fui_tab_select(tab_view: ptr, idx: i64)
+    fn fui_scroll_view(parent: ptr, spacing: f64) -> ptr
+    fn fui_set_gradient(view: ptr, r1: f64, g1: f64, b1: f64, r2: f64, g2: f64, b2: f64, horizontal: i64)
+    fn fui_spacer(parent: ptr) -> ptr
+    fn fui_divider(parent: ptr) -> ptr
+    fn fui_set_size(view: ptr, w: f64, h: f64)
+    fn fui_set_button_style(view: ptr, style: i64)
+    fn fui_image_view_sized(parent: ptr, path: str, w: f64, h: f64) -> ptr
     fn fui_run()
 }
 
@@ -502,6 +516,132 @@ fn ui_set_font_name(view: ptr, name: str, size: f64) {
 fn ui_set_tracking(view: ptr, pts: f64) {
     fui_set_tracking(view, pts)
 }
+
+# ---- Toolbar, tabs, scroll, gradients ---------------------------------
+
+# Native window toolbar (items appear in the title bar). Add items,
+# then call ui_toolbar_attach(tb) once at the end.
+fn ui_toolbar(win: ptr) -> ptr {
+    return fui_toolbar_new(win)
+}
+
+# Show the toolbar (call after the last ui_toolbar_* item is added).
+fn ui_toolbar_attach(tb: ptr) {
+    fui_toolbar_attach(tb)
+}
+
+# Toolbar button with an optional SF Symbol name ("" for none).
+fn ui_toolbar_button(tb: ptr, label: str, symbol: str, cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_toolbar_button(tb, label, symbol, id, 0)
+}
+
+# Toolbar search field; the callback fires when the text changes.
+fn ui_toolbar_search(tb: ptr, placeholder: str, cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_toolbar_search(tb, placeholder, id)
+}
+
+# Tab view. The callback receives the selected tab index (or 0 arg).
+fn ui_tab_view(parent: ptr, cb: fn(i64) -> i64) -> ptr {
+    id = g_next_cb
+    g_next_cb = g_next_cb + 1
+    g_cbs[id] = cb
+    return fui_tab_view(parent, id)
+}
+
+# Add a tab and get back its content stack (compose views into it).
+fn ui_tab_add(tab_view: ptr, title: str) -> ptr {
+    return fui_tab_add(tab_view, title)
+}
+
+# Programmatically select a tab by index.
+fn ui_tab_select(tab_view: ptr, idx: i64) {
+    fui_tab_select(tab_view, idx)
+}
+
+# Scrollable vertical stack. Returns the inner stack to build into.
+fn ui_scroll(parent: ptr, spacing: f64) -> ptr {
+    return fui_scroll_view(parent, spacing)
+}
+
+# Linear gradient background (start RGB -> end RGB). horizontal=0
+# paints top-to-bottom, 1 paints left-to-right.
+fn ui_set_gradient(view: ptr, r1: f64, g1: f64, b1: f64, r2: f64, g2: f64, b2: f64, horizontal: i64) {
+    fui_set_gradient(view, r1, g1, b1, r2, g2, b2, horizontal)
+}
+
+# ---- Theme presets (user picks the look) ------------------------------
+# Apply to the window root/content view. Each sets appearance +
+# accent-friendly card/border defaults so an app can restyle in 1 call.
+
+fn ui_theme_system(win: ptr, root: ptr) {
+    ui_set_appearance(win, 0)
+    ui_set_background(root, 0.95, 0.95, 0.96, 1.0)
+}
+
+fn ui_theme_light(win: ptr, root: ptr) {
+    ui_set_appearance(win, 1)
+    ui_set_background(root, 0.96, 0.96, 0.97, 1.0)
+}
+
+fn ui_theme_dark(win: ptr, root: ptr) {
+    ui_set_appearance(win, 2)
+    ui_set_background(root, 0.10, 0.10, 0.12, 1.0)
+}
+
+fn ui_theme_midnight(win: ptr, root: ptr) {
+    ui_set_appearance(win, 2)
+    ui_set_gradient(root, 0.06, 0.08, 0.16, 0.14, 0.18, 0.30, 0)
+}
+
+# ---- Layout helpers ----------------------------------------------------
+
+# Flexible spacer (pushes siblings apart in a stack).
+fn ui_spacer(parent: ptr) -> ptr {
+    return fui_spacer(parent)
+}
+
+# Horizontal/vertical separator line.
+fn ui_divider(parent: ptr) -> ptr {
+    return fui_divider(parent)
+}
+
+# Explicit size constraints (0 keeps the dimension flexible).
+fn ui_set_size(view: ptr, w: f64, h: f64) {
+    fui_set_size(view, w, h)
+}
+
+# Button style: 0 rounded, 1 plain/borderless, 2 default (Enter key).
+fn ui_set_button_style(view: ptr, style: i64) {
+    fui_set_button_style(view, style)
+}
+
+# Image view with explicit size.
+fn ui_image_view_sized(parent: ptr, path: str, w: f64, h: f64) -> ptr {
+    return fui_image_view_sized(parent, path, w, h)
+}
+
+# Convenience: a styled card (semantic surface + radius + padding).
+fn ui_card(parent: ptr, spacing: f64, radius: f64) -> ptr {
+    v = ui_vstack(parent, spacing)
+    ui_set_card(v, radius)
+    ui_set_padding(v, 16.0)
+    return v
+}
+
+# Convenience: colored label.
+fn ui_label(parent: ptr, text: str, size: f64, weight: i64, r: f64, g: f64, b: f64) -> ptr {
+    l = ui_text(parent, text)
+    ui_set_font(l, size, weight)
+    ui_set_text_color(l, r, g, b)
+    return l
+}
+
 fn ui_run() {
     fui_run()
 }

@@ -1,0 +1,119 @@
+# Flint UI Gallery -- full library showcase (toolbar, tabs, scroll, themes,
+# gradients, SF Symbols/icons, background images, rich typography).
+#
+# This demonstrates the production stdlib surface so app developers never
+# touch the bridge/metal. Build and run (repo root):
+#   ./flint-ui run examples/flintui_gallery.fl
+
+import "std.flintui"
+
+mut g_win: ptr = ""
+mut g_root: ptr = ""
+mut g_search: ptr = ""
+mut g_tabs: ptr = ""
+mut g_theme: i64 = 3
+mut g_status: str = "Midnight theme -- search and tabs are live."
+
+fn status_text(_x: i64) -> str {
+    return g_status
+}
+
+fn apply_theme() -> i64 {
+    if g_theme == 0 {
+        ui_theme_light(g_win, g_root)
+        g_status = "Light theme"
+    } elif g_theme == 1 {
+        ui_theme_dark(g_win, g_root)
+        g_status = "Dark theme"
+    } elif g_theme == 2 {
+        ui_theme_system(g_win, g_root)
+        g_status = "System theme"
+    } else {
+        ui_theme_midnight(g_win, g_root)
+        g_status = "Midnight theme"
+    }
+    ui_refresh()
+    return 0
+}
+
+fn on_theme(mode: i64) -> i64 {
+    g_theme = mode
+    apply_theme()
+    return 0
+}
+
+fn on_search(_x: i64) -> i64 {
+    q = ui_get_text(g_search)
+    g_status = str_concat("Search: ", q)
+    return 0
+}
+
+fn on_tab(idx: i64) -> i64 {
+    g_status = str_concat("Tab ", i64_to_string(idx))
+    return 0
+}
+
+fn main() -> i64 {
+    g_win = ui_app_sized("Flint UI Gallery", 980.0, 700.0)
+    ui_set_window_min_size(g_win, 760.0, 520.0)
+    tb = ui_toolbar(g_win)
+    ui_toolbar_button(tb, "Theme", "paintpalette", on_theme)
+    g_search = ui_toolbar_search(tb, "Search library...", on_search)
+    ui_toolbar_attach(tb)
+    g_root = ui_vstack(ui_content(g_win), 14.0)
+    ui_set_padding(g_root, 20.0)
+    title = ui_text(g_root, "Flint UI Gallery")
+    ui_set_font_name(title, "Helvetica-Bold", 30.0)
+    ui_set_text_color(title, 0.95, 0.95, 0.98)
+    ui_text_bind(g_root, status_text)
+
+    g_tabs = ui_tab_view(g_root, on_tab)
+    t1 = ui_tab_add(g_tabs, "Dashboard")
+    # gradient hero card
+    hero = ui_vstack(t1, 10.0)
+    ui_set_gradient(hero, 0.16, 0.35, 0.95, 0.58, 0.24, 0.93, 1)
+    ui_set_corner(hero, 16.0)
+    ui_set_padding(hero, 20.0)
+    hero_title = ui_text(hero, "Build beautiful native apps")
+    ui_set_font_name(hero_title, "Helvetica-Bold", 26.0)
+    ui_set_text_color(hero_title, 1.0, 1.0, 1.0)
+    hero_sub = ui_text(hero, "Pure Flint. Native macOS. Themes, icons, photos, tabs, scroll.")
+    ui_set_font_name(hero_sub, "Helvetica", 15.0)
+    ui_set_text_color(hero_sub, 0.92, 0.92, 0.98)
+    row = ui_hstack(t1, 12.0)
+    c1 = ui_vstack(row, 6.0)
+    ui_set_card(c1, 12.0)
+    ui_set_padding(c1, 14.0)
+    ui_image_symbol(c1, "star.fill")
+    ui_text(c1, "SF Symbols")
+    c2 = ui_vstack(row, 6.0)
+    ui_set_card(c2, 12.0)
+    ui_set_padding(c2, 14.0)
+    ui_image_symbol(c2, "photo")
+    ui_text(c2, "Photos / backdrops")
+    c3 = ui_vstack(row, 6.0)
+    ui_set_card(c3, 12.0)
+    ui_set_padding(c3, 14.0)
+    ui_image_symbol(c3, "paintpalette")
+    ui_text(c3, "Themes")
+
+    t2 = ui_tab_add(g_tabs, "Themes")
+    th = ui_hstack(t2, 10.0)
+    ui_button_a(th, "Light", on_theme, 0)
+    ui_button_a(th, "Dark", on_theme, 1)
+    ui_button_a(th, "System", on_theme, 2)
+    mid = ui_button_a(th, "Midnight", on_theme, 3)
+    ui_set_accent(mid)
+    note = ui_text(t2, "Users pick the look. Apps restyle by calling a theme function.")
+    ui_set_font_name(note, "Helvetica", 14.0)
+
+    t3 = ui_tab_add(g_tabs, "Photos")
+    sc = ui_scroll(t3, 10.0)
+    cap = ui_text(sc, "Background images and icons (file or SF Symbol).")
+    ui_set_font_name(cap, "Helvetica", 14.0)
+    ui_image_view(sc, "examples/assets/hero-final.jpg")
+
+    apply_theme()
+    ui_run()
+    return 0
+}

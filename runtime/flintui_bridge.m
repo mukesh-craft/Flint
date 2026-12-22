@@ -569,6 +569,48 @@ void fui_set_window_min_size(void* win, double w, double h) {
     [(NSWindow*)win setContentMinSize:NSMakeSize(w, h)];
 }
 
+void* fui_spacer(void* parent) {
+    NSView* v = [[NSView alloc] init];
+    [v setContentHuggingPriority:NSLayoutPriorityDefaultLow - 10
+        forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [v setContentHuggingPriority:NSLayoutPriorityDefaultLow - 10
+        forOrientation:NSLayoutConstraintOrientationVertical];
+    fui_add_to_parent((NSView*)parent, v);
+    return (void*)v;
+}
+
+void* fui_divider(void* parent) {
+    NSBox* box = [[NSBox alloc] init];
+    [box setBoxType:NSBoxSeparator];
+    fui_add_to_parent((NSView*)parent, box);
+    return (void*)box;
+}
+
+void fui_set_size(void* view, double w, double h) {
+    NSView* v = (NSView*)view;
+    [v setTranslatesAutoresizingMaskIntoConstraints:NO];
+    if (w > 0) [[v.widthAnchor constraintEqualToConstant:w] setActive:YES];
+    if (h > 0) [[v.heightAnchor constraintEqualToConstant:h] setActive:YES];
+}
+
+// style: 0 rounded, 1 plain/link, 2 bordered prominent-like accent.
+void fui_set_button_style(void* view, int64_t style) {
+    if (![(id)view isKindOfClass:[NSButton class]]) return;
+    NSButton* b = (NSButton*)view;
+    if (style == 1) {
+        [b setBezelStyle:NSBezelStyleInline];
+        [b setBordered:NO];
+    } else if (style == 2) {
+        [b setBezelStyle:NSBezelStyleRounded];
+        [b setKeyEquivalent:@"\r"]; // default button
+    } else {
+        [b setBezelStyle:NSBezelStyleRounded];
+        [b setBordered:YES];
+    }
+}
+
+
+
 // ---- Images, icons, rich typography, theming ----------------------------
 
 // NSImage imageWithContentsOfFile: is gone on current macOS; load via
@@ -603,6 +645,18 @@ void* fui_image_view(void* parent, const char* path) {
     [iv setTranslatesAutoresizingMaskIntoConstraints:NO];
     [[iv.widthAnchor constraintEqualToConstant:320.0] setActive:YES];
     [[iv.heightAnchor constraintEqualToConstant:200.0] setActive:YES];
+    fui_add_to_parent((NSView*)parent, iv);
+    return (void*)iv;
+}
+
+void* fui_image_view_sized(void* parent, const char* path, double w, double h) {
+    NSImageView* iv = [[NSImageView alloc] init];
+    NSImage* img = path ? fui_load_image(path) : nil;
+    if (img) [iv setImage:img];
+    [iv setImageScaling:NSImageScaleProportionallyUpOrDown];
+    [iv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    if (w > 0) [[iv.widthAnchor constraintEqualToConstant:w] setActive:YES];
+    if (h > 0) [[iv.heightAnchor constraintEqualToConstant:h] setActive:YES];
     fui_add_to_parent((NSView*)parent, iv);
     return (void*)iv;
 }
@@ -842,6 +896,218 @@ int64_t fui_perform_key(const char* key, int64_t modifiers) {
     BOOL handled = [[NSApp mainMenu] performKeyEquivalent:ev];
     return handled ? 1 : 0;
 }
+
+// ---- Toolbar, tabs, scrolling, gradients -------------------------------
+
+@interface FuiToolbarDelegate : NSObject <NSToolbarDelegate>
+@end
+
+@implementation FuiToolbarDelegate
+- (NSToolbarItem*)toolbar:(NSToolbar*)tb
+    itemForItemIdentifier:(NSString*)identifier
+    willBeInsertedIntoToolbar:(BOOL)flag {
+    (void)flag;
+    NSDictionary* items = objc_getAssociatedObject(tb, "fui.tbitems");
+    return items[identifier];
+}
+- (NSArray*)toolbarDefaultItemIdentifiers:(NSToolbar*)tb {
+    return [objc_getAssociatedObject(tb, "fui.tbids") copy];
+}
+- (NSArray*)toolbarAllowedItemIdentifiers:(NSToolbar*)tb {
+    return [objc_getAssociatedObject(tb, "fui.tbids") copy];
+}
+- (NSArray*)toolbarSelectableItemIdentifiers:(NSToolbar*)tb {
+    (void)tb;
+    return @[];
+}
+@end
+
+static FuiToolbarDelegate* fuiToolbarDelegate(void) {
+    static FuiToolbarDelegate* d = nil;
+    if (!d) d = [[FuiToolbarDelegate alloc] init];
+    return d;
+}
+
+static NSToolbarItem* fui_toolbar_add(void* tb, NSString* ident,
+                                      NSView* view, NSString* label) {
+    NSToolbarItem* it = [[NSToolbarItem alloc] initWithItemIdentifier:ident];
+    [it setLabel:label];
+    [it setPaletteLabel:label];
+    [it setToolTip:label];
+    [it setView:view];
+    NSMutableDictionary* items = objc_getAssociatedObject(tb, "fui.tbitems");
+    items[ident] = it;
+    NSMutableArray* ids = objc_getAssociatedObject(tb, "fui.tbids");
+    [ids addObject:ident];
+    return it;
+}
+
+void* fui_toolbar_new(void* win) {
+    NSToolbar* tb = [[NSToolbar alloc] initWithIdentifier:@"flint.main"];
+    [tb setDelegate:fuiToolbarDelegate()];
+    [tb setAllowsUserCustomization:NO];
+    [tb setDisplayMode:NSToolbarDisplayModeIconAndLabel];
+    [tb setVisible:YES];
+    objc_setAssociatedObject(tb, "fui.tbitems",
+        [NSMutableDictionary dictionary], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(tb, "fui.tbids",
+        [NSMutableArray array], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(tb, "fui.tbwin", (NSWindow*)win, OBJC_ASSOCIATION_ASSIGN);
+    return (void*)tb;
+}
+
+// Attach after all items are added: AppKit reads the identifier list
+// once at attach time, so attaching early hides later items.
+void fui_toolbar_attach(void* tb) {
+    NSWindow* w = objc_getAssociatedObject(tb, "fui.tbwin");
+    if (!w) return;
+    [w setToolbar:(NSToolbar*)tb];
+    if (@available(macOS 11.0, *)) [w setToolbarStyle:NSWindowToolbarStyleUnified];
+}
+
+void* fui_toolbar_button(void* tb, const char* label, const char* symbol,
+                         int64_t cbId, int64_t arg) {
+    NSString* t = label ? [NSString stringWithUTF8String:label] : @"";
+    NSButton* b = [NSButton buttonWithTitle:t
+        target:fuiSharedTarget() action:@selector(onClick:)];
+    [b setBezelStyle:NSBezelStyleRounded];
+    if (symbol && symbol[0]) {
+        NSImage* img = [NSImage imageWithSystemSymbolName:
+            [NSString stringWithUTF8String:symbol] accessibilityDescription:nil];
+        if (img) {
+            [b setImage:img];
+            [b setImagePosition:NSImageLeft];
+        }
+    }
+    objc_setAssociatedObject(b, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(b, "fui.arg", (id)(uintptr_t)arg, OBJC_ASSOCIATION_ASSIGN);
+    NSString* ident = [NSString stringWithFormat:@"flint.btn.%p", b];
+    fui_toolbar_add(tb, ident, b, t);
+    return (void*)b;
+}
+
+void* fui_toolbar_search(void* tb, const char* placeholder, int64_t cbId) {
+    NSSearchField* sf = [[NSSearchField alloc] init];
+    [sf setPlaceholderString:
+        placeholder ? [NSString stringWithUTF8String:placeholder] : @"Search"];
+    [sf setTarget:fuiSharedTarget()];
+    [sf setAction:@selector(onClick:)];
+    objc_setAssociatedObject(sf, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    [sf setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[sf.widthAnchor constraintEqualToConstant:220.0] setActive:YES];
+    NSString* ident = [NSString stringWithFormat:@"flint.search.%p", sf];
+    fui_toolbar_add(tb, ident, sf, @"Search");
+    return (void*)sf;
+}
+
+@interface FuiTabDelegate : NSObject <NSTabViewDelegate>
+@end
+
+@implementation FuiTabDelegate
+- (void)tabView:(NSTabView*)tv didSelectTabViewItem:(NSTabViewItem*)item {
+    int64_t cbId = (int64_t)objc_getAssociatedObject(tv, kFuiCbKey);
+    fui_dispatch_arg(cbId, (int64_t)[tv indexOfTabViewItem:item]);
+}
+@end
+
+static FuiTabDelegate* fuiTabDelegate(void) {
+    static FuiTabDelegate* d = nil;
+    if (!d) d = [[FuiTabDelegate alloc] init];
+    return d;
+}
+
+void* fui_tab_view(void* parent, int64_t cbId) {
+    NSTabView* tv = [[NSTabView alloc] init];
+    [tv setDelegate:fuiTabDelegate()];
+    [tv setTabPosition:NSTabPositionTop];
+    objc_setAssociatedObject(tv, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    fui_add_to_parent((NSView*)parent, tv);
+    [tv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    NSLayoutConstraint* tw = [tv.widthAnchor constraintEqualToConstant:520.0];
+    [tw setPriority:NSLayoutPriorityDefaultLow];
+    [tw setActive:YES];
+    NSLayoutConstraint* th = [tv.heightAnchor constraintEqualToConstant:360.0];
+    [th setPriority:NSLayoutPriorityDefaultLow];
+    [th setActive:YES];
+    return (void*)tv;
+}
+
+// A tab whose content is a ready-made vertical stack: the caller
+// builds controls by stacking into the returned view.
+void fui_tab_select(void* tabView, int64_t idx) {
+    NSTabView* tv = (NSTabView*)tabView;
+    // Before first layout the tab view forgets a selection, so defer
+    // to the next run-loop turn when it has real bounds.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (idx >= 0 && idx < (int64_t)[[tv tabViewItems] count])
+            [tv selectTabViewItemAtIndex:(NSInteger)idx];
+    });
+}
+
+void* fui_tab_add(void* tabView, const char* title) {
+    NSStackView* s = [[NSStackView alloc] init];
+    [s setOrientation:NSUserInterfaceLayoutOrientationVertical];
+    [s setSpacing:12.0];
+    [s setAlignment:NSLayoutAttributeCenterX];
+    NSTabViewItem* item = [[NSTabViewItem alloc] initWithIdentifier:
+        title ? [NSString stringWithUTF8String:title] : @"Tab"];
+    [item setLabel:title ? [NSString stringWithUTF8String:title] : @"Tab"];
+    [item setView:s];
+    [(NSTabView*)tabView addTabViewItem:item];
+    return (void*)s;
+}
+
+// Scrollable content: returns an inner vertical stack to build into.
+// The stack pins to the scroll width and grows past the viewport
+// height when its arranged content is taller than the pane.
+void* fui_scroll_view(void* parent, double spacing) {
+    NSScrollView* sv = [[NSScrollView alloc] init];
+    [sv setHasVerticalScroller:YES];
+    [sv setBorderType:NSNoBorder];
+    [sv setDrawsBackground:NO];
+    NSStackView* s = [[NSStackView alloc] init];
+    [s setOrientation:NSUserInterfaceLayoutOrientationVertical];
+    [s setSpacing:spacing];
+    [s setAlignment:NSLayoutAttributeCenterX];
+    [sv setDocumentView:s];
+    [s setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [NSLayoutConstraint activateConstraints:@[
+        [s.widthAnchor constraintEqualToAnchor:[sv contentView].widthAnchor],
+        [s.heightAnchor constraintGreaterThanOrEqualToAnchor:[sv contentView].heightAnchor],
+    ]];
+    fui_add_to_parent((NSView*)parent, sv);
+    [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    // Keep a reasonable viewport but let the stack stretch it wider
+    // when the surrounding layout offers more room.
+    NSLayoutConstraint* sh = [sv.heightAnchor constraintEqualToConstant:340.0];
+    [sh setPriority:NSLayoutPriorityDefaultLow];
+    [sh setActive:YES];
+    [[sv.heightAnchor constraintGreaterThanOrEqualToConstant:180.0] setActive:YES];
+    return (void*)s;
+}
+
+void fui_set_gradient(void* view, double r1, double g1, double b1,
+                      double r2, double g2, double b2, int64_t horizontal) {
+    NSView* v = (NSView*)view;
+    [v setWantsLayer:YES];
+    CAGradientLayer* g = [CAGradientLayer layer];
+    g.colors = @[(id)[NSColor colorWithRed:r1 green:g1 blue:b1 alpha:1.0].CGColor,
+                 (id)[NSColor colorWithRed:r2 green:g2 blue:b2 alpha:1.0].CGColor];
+    if (horizontal) {
+        g.startPoint = CGPointMake(0.0, 0.5);
+        g.endPoint = CGPointMake(1.0, 0.5);
+    } else {
+        g.startPoint = CGPointMake(0.5, 1.0);
+        g.endPoint = CGPointMake(0.5, 0.0);
+    }
+    g.frame = [v bounds];
+    g.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+    CALayer* old = objc_getAssociatedObject(v, "fui.grad");
+    if (old) [old removeFromSuperlayer];
+    [[v layer] insertSublayer:g atIndex:0];
+    objc_setAssociatedObject(v, "fui.grad", g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 
 
 
