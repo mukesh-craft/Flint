@@ -46,6 +46,10 @@ extern "C" {
     fn fui_open_panel() -> str
     fn fui_save_panel(suggested: str) -> str
     fn fui_dump_hierarchy(win: ptr)
+    fn fui_set_font(view: ptr, size: f64, weight: i64)
+    fn fui_set_card(view: ptr, radius: f64)
+    fn fui_set_material_sidebar(view: ptr)
+    fn fui_set_accent(view: ptr)
     fn fui_run()
 }
 
@@ -238,6 +242,28 @@ fn ui_save_panel(suggested: str) -> str {
 # to stderr. Development-only; cheap calls in callbacks are fine.
 fn ui_dump_hierarchy(win: ptr) {
     fui_dump_hierarchy(win)
+}
+
+
+# Typography: system font at a point size and weight
+# (weight: 0 regular, 1 medium, 2 semibold, 3 bold).
+fn ui_set_font(view: ptr, size: f64, weight: i64) {
+    fui_set_font(view, size, weight)
+}
+
+# Semantic card surface with rounded corners (adapts to light/dark).
+fn ui_set_card(view: ptr, radius: f64) {
+    fui_set_card(view, radius)
+}
+
+# Frosted sidebar material behind a container (native vibrancy).
+fn ui_set_material_sidebar(view: ptr) {
+    fui_set_material_sidebar(view)
+}
+
+# Accent-tinted primary button treatment.
+fn ui_set_accent(view: ptr) {
+    fui_set_accent(view)
 }
 
 fn ui_run() {

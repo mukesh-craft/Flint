@@ -313,6 +313,53 @@ void fui_dump_hierarchy(void* win) {
     if ([w contentView]) fui_dump_rec([w contentView], 1);
 }
 
+
+// ---- Polish: typography, surfaces, materials ------------------------------
+
+void fui_set_font(void* view, double size, int64_t weight) {
+    NSFontWeight w = NSFontWeightRegular;
+    if (weight == 1) w = NSFontWeightMedium;
+    else if (weight == 2) w = NSFontWeightSemibold;
+    else if (weight == 3) w = NSFontWeightBold;
+    NSFont* f = [NSFont systemFontOfSize:size weight:w];
+    if ([(id)view isKindOfClass:[NSTextField class]])
+        [(NSTextField*)view setFont:f];
+    else if ([(id)view isKindOfClass:[NSButton class]])
+        [(NSButton*)view setFont:f];
+}
+
+// Semantic card surface (adapts to light/dark automatically).
+void fui_set_card(void* view, double radius) {
+    NSView* v = (NSView*)view;
+    [v setWantsLayer:YES];
+    [v layer].backgroundColor = [NSColor controlBackgroundColor].CGColor;
+    [v layer].cornerRadius = radius;
+    [v layer].masksToBounds = YES;
+}
+
+// Frosted sidebar material behind a container's arranged subviews.
+void fui_set_material_sidebar(void* view) {
+    NSView* v = (NSView*)view;
+    NSVisualEffectView* eff = [[NSVisualEffectView alloc] init];
+    [eff setMaterial:NSVisualEffectMaterialSidebar];
+    [eff setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
+    [eff setState:NSVisualEffectStateActive];
+    [eff setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [v addSubview:eff positioned:NSWindowBelow relativeTo:nil];
+    [NSLayoutConstraint activateConstraints:@[
+        [eff.topAnchor constraintEqualToAnchor:v.topAnchor],
+        [eff.bottomAnchor constraintEqualToAnchor:v.bottomAnchor],
+        [eff.leftAnchor constraintEqualToAnchor:v.leftAnchor],
+        [eff.rightAnchor constraintEqualToAnchor:v.rightAnchor],
+    ]];
+}
+
+// Accent-tinted primary button (system accent color, native bezel).
+void fui_set_accent(void* view) {
+    if ([(id)view isKindOfClass:[NSButton class]])
+        [(NSButton*)view setBezelColor:[NSColor controlAccentColor]];
+}
+
 void fui_set_padding(void* view, double inset) {
     NSArray* cons = objc_getAssociatedObject(view, "fui.padcons");
     if (!cons || [cons count] < 4) return;
