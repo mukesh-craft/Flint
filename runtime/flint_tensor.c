@@ -690,7 +690,13 @@ int64_t ag_track_tensor(void* tensor) {
     if (!ag_initialized) ag_init();
     FlintTensor* t = _as_tensor(tensor);
     t->grad_id = ag_next_id++;
-    t->grad = calloc((size_t)t->size, sizeof(double));
+    // Re-tracking an already-tracked tensor (the cleanup + retrack cycle
+    // long training loops use to bound graph memory) reuses its gradient
+    // buffer instead of leaking a fresh allocation every cycle.
+    if (!t->grad)
+        t->grad = calloc((size_t)t->size, sizeof(double));
+    else
+        memset(t->grad, 0, (size_t)t->size * sizeof(double));
     _ag_reg_set(t->grad_id, t);
     return t->grad_id;
 }
@@ -705,7 +711,7 @@ void ag_init(void) {
 
 void ag_cleanup(void) {
     AGNode* n = ag_graph;
-    while (n) { AGNode* next = n->next; free(n->input_ids); free(n->extra); free(n); n = next; }
+    while (n) { AGNode* next = n->next; free(n->input_ids); free(n->extra); free(n->values); free(n->value_shapes); free(n->value_ndims); free(n); n = next; }
     ag_graph = NULL;
     ag_graph_last = NULL;
     ag_next_id = 0;
@@ -1552,16 +1558,17 @@ static void _adam_reserve(AdamState* s, int64_t total) {
     _adam_cap_elems = cap;
 }
 
-// Total parameter elements tracked so far, used to grow the m/v buffers.
-static int64_t _adam_total = 0;
-
 void adam_add_param(AdamState* s, int64_t grad_id, int64_t size) {
     if (s->n_params >= s->capacity) {
         s->capacity *= 2;
         s->ids = realloc(s->ids, s->capacity * sizeof(int64_t));
     }
     s->ids[s->n_params++] = grad_id;
-    _adam_reserve(s, (int64_t)s->capacity * (size > 0 ? size : 1));
+    // Size the moment buffers for the CUMULATIVE total. (The old formula,
+    // capacity * this param size, requested 177M elements for a 2.8M-param
+    // tensor at capacity 64 -- gigabytes of moments for a 10M model.)
+    s->total_elems += (size > 0 ? size : 1);
+    _adam_reserve(s, s->total_elems);
 }
 
 // Apply the accumulated gradients to the parameters and advance the moments.
@@ -1612,20 +1619,25 @@ void sgd_add_param(SGDState* s, int64_t grad_id, int64_t size) {
         s->ids = realloc(s->ids, s->capacity * sizeof(int64_t));
     }
     s->ids[s->n_params++] = grad_id;
-    (void)size;
+    // Velocities are one contiguous buffer with per-param slices (same
+    // layout as Adam moments); size it for the cumulative total up front
+    // instead of lazily at the first param size in sgd_step.
+    s->total_elems += (size > 0 ? size : 1);
+    s->velocities = (double*)realloc(s->velocities, (size_t)s->total_elems * sizeof(double));
+    if (s->velocities) memset(s->velocities, 0, (size_t)s->total_elems * sizeof(double));
 }
 
 void sgd_step(SGDState* s) {
-    if (!s) return;
+    if (!s || !s->velocities) return;
+    int64_t off = 0;
     for (int p = 0; p < s->n_params; p++) {
         FlintTensor* w = _ag_reg_get(s->ids[p]);
-        if (!w || !w->grad) continue;
-        if (!s->velocities) s->velocities = (double*)calloc((size_t)w->size, sizeof(double));
-        if (!s->velocities) continue;
+        if (!w || !w->grad) { off += w ? w->size : 0; continue; }
         for (int64_t i = 0; i < w->size; i++) {
-            s->velocities[i] = s->momentum * s->velocities[i] + w->grad[i];
-            w->data[i] -= s->lr * s->velocities[i];
+            s->velocities[off + i] = s->momentum * s->velocities[off + i] + w->grad[i];
+            w->data[i] -= s->lr * s->velocities[off + i];
         }
+        off += w->size;
     }
 }
 void sgd_destroy(SGDState* s) { free(s->ids); free(s->velocities); free(s); }

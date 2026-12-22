@@ -92,10 +92,10 @@ fn forward_xor() -> i64 {
     flt_set(y, 2, 1.0); flt_set(y, 3, 0.0)
 
     ag_init()
-    w1 = flt_create_2d(2, 4); gid1 = ag_track_tensor(w1)
-    b1 = flt_create_2d(1, 4); gid2 = ag_track_tensor(b1)
-    w2 = flt_create_2d(4, 1); gid3 = ag_track_tensor(w2)
-    b2 = flt_create_2d(1, 1); gid4 = ag_track_tensor(b2)
+    w1 = flt_create_2d(2, 4); _gid1 = ag_track_tensor(w1)
+    b1 = flt_create_2d(1, 4); _gid2 = ag_track_tensor(b1)
+    w2 = flt_create_2d(4, 1); _gid3 = ag_track_tensor(w2)
+    b2 = flt_create_2d(1, 1); _gid4 = ag_track_tensor(b2)
     flt_uniform(w1, -0.5, 0.5); flt_uniform(w2, -0.5, 0.5)
     flt_fill(b1, 0.0); flt_fill(b2, 0.0)
 

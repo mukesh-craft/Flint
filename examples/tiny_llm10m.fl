@@ -1,0 +1,856 @@
+# Tiny byte-level language model (~10M parameters) trained entirely in Flint.
+#
+# Architecture (column-batch convention, like tests/xor_mlp.fl):
+#   emb_k = E @ onehot_k                       (per context position)
+#   h1    = tanh(sum_k W1_k @ emb_k + b1)
+#   h2    = tanh(W2 @ h1 + b2)
+#   logits= W3 @ h2 + b3
+# with E (D x V), W1_k (H x D) x32, W2 (H x H), W3 (V x H). Splitting the
+# first layer per position is exactly a concat-then-matmul (block-matrix
+# multiply), written so every factor stays inside the autograd graph.
+#
+# Preprocessing (std.dataframe + string builtins): corpus files are loaded
+# and measured into a DataFrame (per-file char counts), codepoints are
+# sanitized to a 96-token alphabet (printable ASCII + newline; anything
+# else folds to space), tokens are split 90/10 train/validation, and the
+# loss history is collected into a second DataFrame at the end.
+#
+# Run from the repository root (or a subdir -- corpus lookup walks up):
+#   ./flintc --lib-path . examples/tiny_llm10m.fl
+#   ./flint run examples/tiny_llm10m.fl
+
+import "std.dataframe"
+
+mut gE: ptr = ""
+mut gW1_0: ptr = ""
+mut gW1_1: ptr = ""
+mut gW1_2: ptr = ""
+mut gW1_3: ptr = ""
+mut gW1_4: ptr = ""
+mut gW1_5: ptr = ""
+mut gW1_6: ptr = ""
+mut gW1_7: ptr = ""
+mut gW1_8: ptr = ""
+mut gW1_9: ptr = ""
+mut gW1_10: ptr = ""
+mut gW1_11: ptr = ""
+mut gW1_12: ptr = ""
+mut gW1_13: ptr = ""
+mut gW1_14: ptr = ""
+mut gW1_15: ptr = ""
+mut gW1_16: ptr = ""
+mut gW1_17: ptr = ""
+mut gW1_18: ptr = ""
+mut gW1_19: ptr = ""
+mut gW1_20: ptr = ""
+mut gW1_21: ptr = ""
+mut gW1_22: ptr = ""
+mut gW1_23: ptr = ""
+mut gW1_24: ptr = ""
+mut gW1_25: ptr = ""
+mut gW1_26: ptr = ""
+mut gW1_27: ptr = ""
+mut gW1_28: ptr = ""
+mut gW1_29: ptr = ""
+mut gW1_30: ptr = ""
+mut gW1_31: ptr = ""
+mut gb1: ptr = ""
+mut gW2: ptr = ""
+mut gb2: ptr = ""
+mut gW3: ptr = ""
+mut gb3: ptr = ""
+
+fn token_of_cp(cp: i64) -> i64 {
+    if cp == 10 {
+        return 95
+    }
+    if cp >= 32 && cp <= 126 {
+        return cp - 32
+    }
+    return 0
+}
+
+
+fn main() -> i64 {
+    srand(42)
+    V = 96
+    K = 32
+    D = 128
+    H = 1664
+    B = 32
+    files = ["README.md", "docs/DESIGN-PHILOSOPHY.md", "docs/LANGUAGE-ROADMAP.md", "examples/ai_demo.fl", "examples/dataframe.fl", "std/dataframe.fl"]
+    prefixes = ["", "../"]
+    mut stats: str = "file,chars\n"
+    mut total_chars: i64 = 0
+    texts = ["", "", "", "", "", ""]
+    mut fi: i64 = 0
+    while fi < 6 {
+        mut t: str = ""
+        mut pi: i64 = 0
+        while pi < 2 {
+            cand = read_file(str_concat(prefixes[pi], files[fi]))
+            if str_length(cand) > 0 {
+                t = cand
+                pi = 2
+            }
+            pi = pi + 1
+        }
+        texts[fi] = t
+        total_chars = total_chars + str_length(t)
+        fname = files[fi]
+        fchars = i64_to_string(str_length(t))
+        srow = "{fname},{fchars}\n"
+        stats = str_concat(stats, srow)
+        fi = fi + 1
+    }
+    print("== corpus files ==\n")
+    sdf = df_from_csv_text(stats)
+    df_show(sdf)
+    print("total chars: "); println_i64(total_chars)
+    df_free(sdf)
+    mut cap: i64 = total_chars + 1024
+    if cap > 400000 {
+        cap = 400000
+    }
+    codes = flt_create_1d(cap)
+    mut pos: i64 = 0
+    fi = 0
+    while fi < 6 {
+        t = texts[fi]
+        mut ci: i64 = 0
+        tlen = str_length(t)
+        while ci < tlen {
+            if pos < cap {
+                flt_set(codes, pos, token_of_cp(str_char_at(t, ci)) * 1.0)
+                pos = pos + 1
+            }
+            ci = ci + 1
+        }
+        # file separator token (newline) between corpus files
+        if pos < cap {
+            flt_set(codes, pos, 95.0)
+            pos = pos + 1
+        }
+        fi = fi + 1
+    }
+    n = pos
+    train_end = (n * 9) / 10
+    val_start = train_end
+    hdr_n = i64_to_string(n)
+    hdr_te = i64_to_string(train_end)
+    hdr = "tokens={hdr_n} train_end={hdr_te}\n"
+    print(hdr)
+
+    # ---- parameters
+    gE = flt_create_2d(D, V)
+    flt_uniform(gE, -0.1, 0.1)
+    gW1_0 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_0, 0.18)
+    gW1_1 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_1, 0.18)
+    gW1_2 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_2, 0.18)
+    gW1_3 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_3, 0.18)
+    gW1_4 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_4, 0.18)
+    gW1_5 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_5, 0.18)
+    gW1_6 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_6, 0.18)
+    gW1_7 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_7, 0.18)
+    gW1_8 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_8, 0.18)
+    gW1_9 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_9, 0.18)
+    gW1_10 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_10, 0.18)
+    gW1_11 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_11, 0.18)
+    gW1_12 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_12, 0.18)
+    gW1_13 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_13, 0.18)
+    gW1_14 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_14, 0.18)
+    gW1_15 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_15, 0.18)
+    gW1_16 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_16, 0.18)
+    gW1_17 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_17, 0.18)
+    gW1_18 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_18, 0.18)
+    gW1_19 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_19, 0.18)
+    gW1_20 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_20, 0.18)
+    gW1_21 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_21, 0.18)
+    gW1_22 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_22, 0.18)
+    gW1_23 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_23, 0.18)
+    gW1_24 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_24, 0.18)
+    gW1_25 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_25, 0.18)
+    gW1_26 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_26, 0.18)
+    gW1_27 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_27, 0.18)
+    gW1_28 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_28, 0.18)
+    gW1_29 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_29, 0.18)
+    gW1_30 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_30, 0.18)
+    gW1_31 = flt_create_2d(H, D)
+    flt_xavier_uniform(gW1_31, 0.18)
+    gb1 = flt_create_2d(H, 1)
+    flt_fill(gb1, 0.0)
+    gW2 = flt_create_2d(H, H)
+    flt_xavier_uniform(gW2, 1.0)
+    gb2 = flt_create_2d(H, 1)
+    flt_fill(gb2, 0.0)
+    gW3 = flt_create_2d(V, H)
+    flt_xavier_uniform(gW3, 1.0)
+    gb3 = flt_create_2d(V, 1)
+    flt_fill(gb3, 0.0)
+    total_params = D * V + K * H * D + H + H * H + H + V * H + V
+    tp_s = i64_to_string(total_params)
+    tp_msg = "params: {tp_s}\n"
+    print(tp_msg)
+    mut idE: i64 = ag_track_tensor(gE)
+    mut idW1_0: i64 = ag_track_tensor(gW1_0)
+    mut idW1_1: i64 = ag_track_tensor(gW1_1)
+    mut idW1_2: i64 = ag_track_tensor(gW1_2)
+    mut idW1_3: i64 = ag_track_tensor(gW1_3)
+    mut idW1_4: i64 = ag_track_tensor(gW1_4)
+    mut idW1_5: i64 = ag_track_tensor(gW1_5)
+    mut idW1_6: i64 = ag_track_tensor(gW1_6)
+    mut idW1_7: i64 = ag_track_tensor(gW1_7)
+    mut idW1_8: i64 = ag_track_tensor(gW1_8)
+    mut idW1_9: i64 = ag_track_tensor(gW1_9)
+    mut idW1_10: i64 = ag_track_tensor(gW1_10)
+    mut idW1_11: i64 = ag_track_tensor(gW1_11)
+    mut idW1_12: i64 = ag_track_tensor(gW1_12)
+    mut idW1_13: i64 = ag_track_tensor(gW1_13)
+    mut idW1_14: i64 = ag_track_tensor(gW1_14)
+    mut idW1_15: i64 = ag_track_tensor(gW1_15)
+    mut idW1_16: i64 = ag_track_tensor(gW1_16)
+    mut idW1_17: i64 = ag_track_tensor(gW1_17)
+    mut idW1_18: i64 = ag_track_tensor(gW1_18)
+    mut idW1_19: i64 = ag_track_tensor(gW1_19)
+    mut idW1_20: i64 = ag_track_tensor(gW1_20)
+    mut idW1_21: i64 = ag_track_tensor(gW1_21)
+    mut idW1_22: i64 = ag_track_tensor(gW1_22)
+    mut idW1_23: i64 = ag_track_tensor(gW1_23)
+    mut idW1_24: i64 = ag_track_tensor(gW1_24)
+    mut idW1_25: i64 = ag_track_tensor(gW1_25)
+    mut idW1_26: i64 = ag_track_tensor(gW1_26)
+    mut idW1_27: i64 = ag_track_tensor(gW1_27)
+    mut idW1_28: i64 = ag_track_tensor(gW1_28)
+    mut idW1_29: i64 = ag_track_tensor(gW1_29)
+    mut idW1_30: i64 = ag_track_tensor(gW1_30)
+    mut idW1_31: i64 = ag_track_tensor(gW1_31)
+    mut idb1: i64 = ag_track_tensor(gb1)
+    mut idW2: i64 = ag_track_tensor(gW2)
+    mut idb2: i64 = ag_track_tensor(gb2)
+    mut idW3: i64 = ag_track_tensor(gW3)
+    mut idb3: i64 = ag_track_tensor(gb3)
+    ids = [idE, idW1_0, idW1_1, idW1_2, idW1_3, idW1_4, idW1_5, idW1_6, idW1_7, idW1_8, idW1_9, idW1_10, idW1_11, idW1_12, idW1_13, idW1_14, idW1_15, idW1_16, idW1_17, idW1_18, idW1_19, idW1_20, idW1_21, idW1_22, idW1_23, idW1_24, idW1_25, idW1_26, idW1_27, idW1_28, idW1_29, idW1_30, idW1_31, idb1, idW2, idb2, idW3, idb3]
+    opt = adam_create(0.001)
+    adam_add_param(opt, idE, D * V)
+    adam_add_param(opt, idW1_0, H * D)
+    adam_add_param(opt, idW1_1, H * D)
+    adam_add_param(opt, idW1_2, H * D)
+    adam_add_param(opt, idW1_3, H * D)
+    adam_add_param(opt, idW1_4, H * D)
+    adam_add_param(opt, idW1_5, H * D)
+    adam_add_param(opt, idW1_6, H * D)
+    adam_add_param(opt, idW1_7, H * D)
+    adam_add_param(opt, idW1_8, H * D)
+    adam_add_param(opt, idW1_9, H * D)
+    adam_add_param(opt, idW1_10, H * D)
+    adam_add_param(opt, idW1_11, H * D)
+    adam_add_param(opt, idW1_12, H * D)
+    adam_add_param(opt, idW1_13, H * D)
+    adam_add_param(opt, idW1_14, H * D)
+    adam_add_param(opt, idW1_15, H * D)
+    adam_add_param(opt, idW1_16, H * D)
+    adam_add_param(opt, idW1_17, H * D)
+    adam_add_param(opt, idW1_18, H * D)
+    adam_add_param(opt, idW1_19, H * D)
+    adam_add_param(opt, idW1_20, H * D)
+    adam_add_param(opt, idW1_21, H * D)
+    adam_add_param(opt, idW1_22, H * D)
+    adam_add_param(opt, idW1_23, H * D)
+    adam_add_param(opt, idW1_24, H * D)
+    adam_add_param(opt, idW1_25, H * D)
+    adam_add_param(opt, idW1_26, H * D)
+    adam_add_param(opt, idW1_27, H * D)
+    adam_add_param(opt, idW1_28, H * D)
+    adam_add_param(opt, idW1_29, H * D)
+    adam_add_param(opt, idW1_30, H * D)
+    adam_add_param(opt, idW1_31, H * D)
+    adam_add_param(opt, idb1, H)
+    adam_add_param(opt, idW2, H * H)
+    adam_add_param(opt, idb2, H)
+    adam_add_param(opt, idW3, V * H)
+    adam_add_param(opt, idb3, V)
+
+    mut csv: str = "step,loss\n"
+    steps = 1200
+    mut step: i64 = 0
+    mut loss: f64 = 0.0
+    while step < steps {
+        mut zi: i64 = 0
+        while zi < 38 {
+            ag_zero_grad(ids[zi])
+            zi = zi + 1
+        }
+        xs = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+        mut k: i64 = 0
+        while k < K {
+            xk = flt_create_2d(V, B)
+            flt_fill(xk, 0.0)
+            xs[k] = xk
+            k = k + 1
+        }
+        y = flt_create_2d(V, B)
+        flt_fill(y, 0.0)
+        tgts = flt_create_1d(B)
+        mut b: i64 = 0
+        while b < B {
+            mut ppos: i64 = rand_i64_range(0, train_end - K - 1)
+            if ppos > train_end - K - 1 {
+                ppos = train_end - K - 1
+            }
+            mut k2: i64 = 0
+            while k2 < K {
+                code = flt_get(codes, ppos + k2) as i64
+                flt_set(xs[k2], code * B + b, 1.0)
+                k2 = k2 + 1
+            }
+            tgt = flt_get(codes, ppos + K) as i64
+            flt_set(y, tgt * B + b, 1.0)
+            flt_set(tgts, b, tgt * 1.0)
+            b = b + 1
+        }
+        tr_e0 = ag_matmul(gE, xs[0])
+        tr_e1 = ag_matmul(gE, xs[1])
+        tr_e2 = ag_matmul(gE, xs[2])
+        tr_e3 = ag_matmul(gE, xs[3])
+        tr_e4 = ag_matmul(gE, xs[4])
+        tr_e5 = ag_matmul(gE, xs[5])
+        tr_e6 = ag_matmul(gE, xs[6])
+        tr_e7 = ag_matmul(gE, xs[7])
+        tr_e8 = ag_matmul(gE, xs[8])
+        tr_e9 = ag_matmul(gE, xs[9])
+        tr_e10 = ag_matmul(gE, xs[10])
+        tr_e11 = ag_matmul(gE, xs[11])
+        tr_e12 = ag_matmul(gE, xs[12])
+        tr_e13 = ag_matmul(gE, xs[13])
+        tr_e14 = ag_matmul(gE, xs[14])
+        tr_e15 = ag_matmul(gE, xs[15])
+        tr_e16 = ag_matmul(gE, xs[16])
+        tr_e17 = ag_matmul(gE, xs[17])
+        tr_e18 = ag_matmul(gE, xs[18])
+        tr_e19 = ag_matmul(gE, xs[19])
+        tr_e20 = ag_matmul(gE, xs[20])
+        tr_e21 = ag_matmul(gE, xs[21])
+        tr_e22 = ag_matmul(gE, xs[22])
+        tr_e23 = ag_matmul(gE, xs[23])
+        tr_e24 = ag_matmul(gE, xs[24])
+        tr_e25 = ag_matmul(gE, xs[25])
+        tr_e26 = ag_matmul(gE, xs[26])
+        tr_e27 = ag_matmul(gE, xs[27])
+        tr_e28 = ag_matmul(gE, xs[28])
+        tr_e29 = ag_matmul(gE, xs[29])
+        tr_e30 = ag_matmul(gE, xs[30])
+        tr_e31 = ag_matmul(gE, xs[31])
+        tr_p0 = ag_matmul(gW1_0, tr_e0)
+        tr_p1 = ag_matmul(gW1_1, tr_e1)
+        tr_p2 = ag_matmul(gW1_2, tr_e2)
+        tr_p3 = ag_matmul(gW1_3, tr_e3)
+        tr_p4 = ag_matmul(gW1_4, tr_e4)
+        tr_p5 = ag_matmul(gW1_5, tr_e5)
+        tr_p6 = ag_matmul(gW1_6, tr_e6)
+        tr_p7 = ag_matmul(gW1_7, tr_e7)
+        tr_p8 = ag_matmul(gW1_8, tr_e8)
+        tr_p9 = ag_matmul(gW1_9, tr_e9)
+        tr_p10 = ag_matmul(gW1_10, tr_e10)
+        tr_p11 = ag_matmul(gW1_11, tr_e11)
+        tr_p12 = ag_matmul(gW1_12, tr_e12)
+        tr_p13 = ag_matmul(gW1_13, tr_e13)
+        tr_p14 = ag_matmul(gW1_14, tr_e14)
+        tr_p15 = ag_matmul(gW1_15, tr_e15)
+        tr_p16 = ag_matmul(gW1_16, tr_e16)
+        tr_p17 = ag_matmul(gW1_17, tr_e17)
+        tr_p18 = ag_matmul(gW1_18, tr_e18)
+        tr_p19 = ag_matmul(gW1_19, tr_e19)
+        tr_p20 = ag_matmul(gW1_20, tr_e20)
+        tr_p21 = ag_matmul(gW1_21, tr_e21)
+        tr_p22 = ag_matmul(gW1_22, tr_e22)
+        tr_p23 = ag_matmul(gW1_23, tr_e23)
+        tr_p24 = ag_matmul(gW1_24, tr_e24)
+        tr_p25 = ag_matmul(gW1_25, tr_e25)
+        tr_p26 = ag_matmul(gW1_26, tr_e26)
+        tr_p27 = ag_matmul(gW1_27, tr_e27)
+        tr_p28 = ag_matmul(gW1_28, tr_e28)
+        tr_p29 = ag_matmul(gW1_29, tr_e29)
+        tr_p30 = ag_matmul(gW1_30, tr_e30)
+        tr_p31 = ag_matmul(gW1_31, tr_e31)
+        mut tr_acc0: ptr = ag_add(tr_p0, tr_p1)
+        tr_acc1 = ag_add(tr_acc0, tr_p2)
+        tr_acc2 = ag_add(tr_acc1, tr_p3)
+        tr_acc3 = ag_add(tr_acc2, tr_p4)
+        tr_acc4 = ag_add(tr_acc3, tr_p5)
+        tr_acc5 = ag_add(tr_acc4, tr_p6)
+        tr_acc6 = ag_add(tr_acc5, tr_p7)
+        tr_acc7 = ag_add(tr_acc6, tr_p8)
+        tr_acc8 = ag_add(tr_acc7, tr_p9)
+        tr_acc9 = ag_add(tr_acc8, tr_p10)
+        tr_acc10 = ag_add(tr_acc9, tr_p11)
+        tr_acc11 = ag_add(tr_acc10, tr_p12)
+        tr_acc12 = ag_add(tr_acc11, tr_p13)
+        tr_acc13 = ag_add(tr_acc12, tr_p14)
+        tr_acc14 = ag_add(tr_acc13, tr_p15)
+        tr_acc15 = ag_add(tr_acc14, tr_p16)
+        tr_acc16 = ag_add(tr_acc15, tr_p17)
+        tr_acc17 = ag_add(tr_acc16, tr_p18)
+        tr_acc18 = ag_add(tr_acc17, tr_p19)
+        tr_acc19 = ag_add(tr_acc18, tr_p20)
+        tr_acc20 = ag_add(tr_acc19, tr_p21)
+        tr_acc21 = ag_add(tr_acc20, tr_p22)
+        tr_acc22 = ag_add(tr_acc21, tr_p23)
+        tr_acc23 = ag_add(tr_acc22, tr_p24)
+        tr_acc24 = ag_add(tr_acc23, tr_p25)
+        tr_acc25 = ag_add(tr_acc24, tr_p26)
+        tr_acc26 = ag_add(tr_acc25, tr_p27)
+        tr_acc27 = ag_add(tr_acc26, tr_p28)
+        tr_acc28 = ag_add(tr_acc27, tr_p29)
+        tr_acc29 = ag_add(tr_acc28, tr_p30)
+        tr_acc30 = ag_add(tr_acc29, tr_p31)
+        tr_h1pre = ag_add(tr_acc30, gb1)
+        tr_h1 = ag_tanh(tr_h1pre)
+        tr_h2pre = ag_add(ag_matmul(gW2, tr_h1), gb2)
+        tr_h2 = ag_tanh(tr_h2pre)
+        yp = ag_add(ag_matmul(gW3, tr_h2), gb3)
+        ypclone = flt_clone(yp)
+        ypT = flt_transpose(ypclone, 0, 1)
+        probs = flt_softmax(ypT)
+        yt = flt_transpose(y, 0, 1)
+        gT = flt_sub_tt(probs, yt)
+        g = flt_transpose(gT, 0, 1)
+        if step % 25 == 0 {
+            mut ce: f64 = 0.0
+            mut bb: i64 = 0
+            while bb < B {
+                mut p: f64 = flt_get(probs, bb * V + (flt_get(tgts, bb) as i64))
+                if p < 0.0000000001 {
+                    p = 0.0000000001
+                }
+                ce = ce - log(p)
+                bb = bb + 1
+            }
+            loss = ce / (B * 1.0)
+            step_s = i64_to_string(step)
+            loss_s = f64_to_string(loss)
+            row = "{step_s},{loss_s}\n"
+            csv = str_concat(csv, row)
+            msg = "step {step_s} loss {loss_s}\n"
+            print(msg)
+        }
+        ag_seed(g)
+        ag_backward(ag_grad_id(yp))
+        adam_step(opt)
+        flt_destroy(tr_e0); flt_destroy(tr_e1); flt_destroy(tr_e2); flt_destroy(tr_e3); flt_destroy(tr_e4); flt_destroy(tr_e5)
+        flt_destroy(tr_e6); flt_destroy(tr_e7); flt_destroy(tr_e8); flt_destroy(tr_e9); flt_destroy(tr_e10); flt_destroy(tr_e11)
+        flt_destroy(tr_e12); flt_destroy(tr_e13); flt_destroy(tr_e14); flt_destroy(tr_e15); flt_destroy(tr_e16); flt_destroy(tr_e17)
+        flt_destroy(tr_e18); flt_destroy(tr_e19); flt_destroy(tr_e20); flt_destroy(tr_e21); flt_destroy(tr_e22); flt_destroy(tr_e23)
+        flt_destroy(tr_e24); flt_destroy(tr_e25); flt_destroy(tr_e26); flt_destroy(tr_e27); flt_destroy(tr_e28); flt_destroy(tr_e29)
+        flt_destroy(tr_e30); flt_destroy(tr_e31); flt_destroy(tr_p0); flt_destroy(tr_p1); flt_destroy(tr_p2); flt_destroy(tr_p3)
+        flt_destroy(tr_p4); flt_destroy(tr_p5); flt_destroy(tr_p6); flt_destroy(tr_p7); flt_destroy(tr_p8); flt_destroy(tr_p9)
+        flt_destroy(tr_p10); flt_destroy(tr_p11); flt_destroy(tr_p12); flt_destroy(tr_p13); flt_destroy(tr_p14); flt_destroy(tr_p15)
+        flt_destroy(tr_p16); flt_destroy(tr_p17); flt_destroy(tr_p18); flt_destroy(tr_p19); flt_destroy(tr_p20); flt_destroy(tr_p21)
+        flt_destroy(tr_p22); flt_destroy(tr_p23); flt_destroy(tr_p24); flt_destroy(tr_p25); flt_destroy(tr_p26); flt_destroy(tr_p27)
+        flt_destroy(tr_p28); flt_destroy(tr_p29); flt_destroy(tr_p30); flt_destroy(tr_p31); flt_destroy(tr_acc0); flt_destroy(tr_acc1); flt_destroy(tr_acc2); flt_destroy(tr_acc3); flt_destroy(tr_acc4); flt_destroy(tr_acc5); flt_destroy(tr_acc6); flt_destroy(tr_acc7); flt_destroy(tr_acc8); flt_destroy(tr_acc9); flt_destroy(tr_acc10); flt_destroy(tr_acc11); flt_destroy(tr_acc12); flt_destroy(tr_acc13); flt_destroy(tr_acc14); flt_destroy(tr_acc15); flt_destroy(tr_acc16); flt_destroy(tr_acc17); flt_destroy(tr_acc18); flt_destroy(tr_acc19); flt_destroy(tr_acc20); flt_destroy(tr_acc21); flt_destroy(tr_acc22); flt_destroy(tr_acc23); flt_destroy(tr_acc24); flt_destroy(tr_acc25); flt_destroy(tr_acc26); flt_destroy(tr_acc27); flt_destroy(tr_acc28); flt_destroy(tr_acc29); flt_destroy(tr_acc30); flt_destroy(tr_h1pre)
+        flt_destroy(tr_h1); flt_destroy(tr_h2pre); flt_destroy(tr_h2)
+        # Free this step's graph snapshots, then re-track the parameters in
+        # the original order: cleanup resets the id counter, so the same
+        # ids are reassigned and the optimizer registry stays valid.
+        ag_cleanup()
+        idE = ag_track_tensor(gE)
+        idW1_0 = ag_track_tensor(gW1_0)
+        idW1_1 = ag_track_tensor(gW1_1)
+        idW1_2 = ag_track_tensor(gW1_2)
+        idW1_3 = ag_track_tensor(gW1_3)
+        idW1_4 = ag_track_tensor(gW1_4)
+        idW1_5 = ag_track_tensor(gW1_5)
+        idW1_6 = ag_track_tensor(gW1_6)
+        idW1_7 = ag_track_tensor(gW1_7)
+        idW1_8 = ag_track_tensor(gW1_8)
+        idW1_9 = ag_track_tensor(gW1_9)
+        idW1_10 = ag_track_tensor(gW1_10)
+        idW1_11 = ag_track_tensor(gW1_11)
+        idW1_12 = ag_track_tensor(gW1_12)
+        idW1_13 = ag_track_tensor(gW1_13)
+        idW1_14 = ag_track_tensor(gW1_14)
+        idW1_15 = ag_track_tensor(gW1_15)
+        idW1_16 = ag_track_tensor(gW1_16)
+        idW1_17 = ag_track_tensor(gW1_17)
+        idW1_18 = ag_track_tensor(gW1_18)
+        idW1_19 = ag_track_tensor(gW1_19)
+        idW1_20 = ag_track_tensor(gW1_20)
+        idW1_21 = ag_track_tensor(gW1_21)
+        idW1_22 = ag_track_tensor(gW1_22)
+        idW1_23 = ag_track_tensor(gW1_23)
+        idW1_24 = ag_track_tensor(gW1_24)
+        idW1_25 = ag_track_tensor(gW1_25)
+        idW1_26 = ag_track_tensor(gW1_26)
+        idW1_27 = ag_track_tensor(gW1_27)
+        idW1_28 = ag_track_tensor(gW1_28)
+        idW1_29 = ag_track_tensor(gW1_29)
+        idW1_30 = ag_track_tensor(gW1_30)
+        idW1_31 = ag_track_tensor(gW1_31)
+        idb1 = ag_track_tensor(gb1)
+        idW2 = ag_track_tensor(gW2)
+        idb2 = ag_track_tensor(gb2)
+        idW3 = ag_track_tensor(gW3)
+        idb3 = ag_track_tensor(gb3)
+        mut dk: i64 = 0
+        while dk < K {
+            flt_destroy(xs[dk])
+            dk = dk + 1
+        }
+        flt_destroy(y); flt_destroy(yp); flt_destroy(g)
+        flt_destroy(ypclone); flt_destroy(ypT); flt_destroy(probs); flt_destroy(yt); flt_destroy(gT); flt_destroy(tgts)
+        step = step + 1
+    }
+
+    # ---- validation CE on held-out tail (20 fixed batches)
+    mut vce: f64 = 0.0
+    mut vb: i64 = 0
+    while vb < 20 {
+        vxs = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+        mut k: i64 = 0
+        while k < K {
+            xk = flt_create_2d(V, 1)
+            flt_fill(xk, 0.0)
+            vxs[k] = xk
+            k = k + 1
+        }
+        vstart = val_start + vb * 997
+        mut k3: i64 = 0
+        while k3 < K {
+            code = flt_get(codes, vstart + k3) as i64
+            flt_set(vxs[k3], code, 1.0)
+            k3 = k3 + 1
+        }
+        va_e0 = ag_matmul(gE, vxs[0])
+        va_e1 = ag_matmul(gE, vxs[1])
+        va_e2 = ag_matmul(gE, vxs[2])
+        va_e3 = ag_matmul(gE, vxs[3])
+        va_e4 = ag_matmul(gE, vxs[4])
+        va_e5 = ag_matmul(gE, vxs[5])
+        va_e6 = ag_matmul(gE, vxs[6])
+        va_e7 = ag_matmul(gE, vxs[7])
+        va_e8 = ag_matmul(gE, vxs[8])
+        va_e9 = ag_matmul(gE, vxs[9])
+        va_e10 = ag_matmul(gE, vxs[10])
+        va_e11 = ag_matmul(gE, vxs[11])
+        va_e12 = ag_matmul(gE, vxs[12])
+        va_e13 = ag_matmul(gE, vxs[13])
+        va_e14 = ag_matmul(gE, vxs[14])
+        va_e15 = ag_matmul(gE, vxs[15])
+        va_e16 = ag_matmul(gE, vxs[16])
+        va_e17 = ag_matmul(gE, vxs[17])
+        va_e18 = ag_matmul(gE, vxs[18])
+        va_e19 = ag_matmul(gE, vxs[19])
+        va_e20 = ag_matmul(gE, vxs[20])
+        va_e21 = ag_matmul(gE, vxs[21])
+        va_e22 = ag_matmul(gE, vxs[22])
+        va_e23 = ag_matmul(gE, vxs[23])
+        va_e24 = ag_matmul(gE, vxs[24])
+        va_e25 = ag_matmul(gE, vxs[25])
+        va_e26 = ag_matmul(gE, vxs[26])
+        va_e27 = ag_matmul(gE, vxs[27])
+        va_e28 = ag_matmul(gE, vxs[28])
+        va_e29 = ag_matmul(gE, vxs[29])
+        va_e30 = ag_matmul(gE, vxs[30])
+        va_e31 = ag_matmul(gE, vxs[31])
+        va_p0 = ag_matmul(gW1_0, va_e0)
+        va_p1 = ag_matmul(gW1_1, va_e1)
+        va_p2 = ag_matmul(gW1_2, va_e2)
+        va_p3 = ag_matmul(gW1_3, va_e3)
+        va_p4 = ag_matmul(gW1_4, va_e4)
+        va_p5 = ag_matmul(gW1_5, va_e5)
+        va_p6 = ag_matmul(gW1_6, va_e6)
+        va_p7 = ag_matmul(gW1_7, va_e7)
+        va_p8 = ag_matmul(gW1_8, va_e8)
+        va_p9 = ag_matmul(gW1_9, va_e9)
+        va_p10 = ag_matmul(gW1_10, va_e10)
+        va_p11 = ag_matmul(gW1_11, va_e11)
+        va_p12 = ag_matmul(gW1_12, va_e12)
+        va_p13 = ag_matmul(gW1_13, va_e13)
+        va_p14 = ag_matmul(gW1_14, va_e14)
+        va_p15 = ag_matmul(gW1_15, va_e15)
+        va_p16 = ag_matmul(gW1_16, va_e16)
+        va_p17 = ag_matmul(gW1_17, va_e17)
+        va_p18 = ag_matmul(gW1_18, va_e18)
+        va_p19 = ag_matmul(gW1_19, va_e19)
+        va_p20 = ag_matmul(gW1_20, va_e20)
+        va_p21 = ag_matmul(gW1_21, va_e21)
+        va_p22 = ag_matmul(gW1_22, va_e22)
+        va_p23 = ag_matmul(gW1_23, va_e23)
+        va_p24 = ag_matmul(gW1_24, va_e24)
+        va_p25 = ag_matmul(gW1_25, va_e25)
+        va_p26 = ag_matmul(gW1_26, va_e26)
+        va_p27 = ag_matmul(gW1_27, va_e27)
+        va_p28 = ag_matmul(gW1_28, va_e28)
+        va_p29 = ag_matmul(gW1_29, va_e29)
+        va_p30 = ag_matmul(gW1_30, va_e30)
+        va_p31 = ag_matmul(gW1_31, va_e31)
+        mut va_acc0: ptr = ag_add(va_p0, va_p1)
+        va_acc1 = ag_add(va_acc0, va_p2)
+        va_acc2 = ag_add(va_acc1, va_p3)
+        va_acc3 = ag_add(va_acc2, va_p4)
+        va_acc4 = ag_add(va_acc3, va_p5)
+        va_acc5 = ag_add(va_acc4, va_p6)
+        va_acc6 = ag_add(va_acc5, va_p7)
+        va_acc7 = ag_add(va_acc6, va_p8)
+        va_acc8 = ag_add(va_acc7, va_p9)
+        va_acc9 = ag_add(va_acc8, va_p10)
+        va_acc10 = ag_add(va_acc9, va_p11)
+        va_acc11 = ag_add(va_acc10, va_p12)
+        va_acc12 = ag_add(va_acc11, va_p13)
+        va_acc13 = ag_add(va_acc12, va_p14)
+        va_acc14 = ag_add(va_acc13, va_p15)
+        va_acc15 = ag_add(va_acc14, va_p16)
+        va_acc16 = ag_add(va_acc15, va_p17)
+        va_acc17 = ag_add(va_acc16, va_p18)
+        va_acc18 = ag_add(va_acc17, va_p19)
+        va_acc19 = ag_add(va_acc18, va_p20)
+        va_acc20 = ag_add(va_acc19, va_p21)
+        va_acc21 = ag_add(va_acc20, va_p22)
+        va_acc22 = ag_add(va_acc21, va_p23)
+        va_acc23 = ag_add(va_acc22, va_p24)
+        va_acc24 = ag_add(va_acc23, va_p25)
+        va_acc25 = ag_add(va_acc24, va_p26)
+        va_acc26 = ag_add(va_acc25, va_p27)
+        va_acc27 = ag_add(va_acc26, va_p28)
+        va_acc28 = ag_add(va_acc27, va_p29)
+        va_acc29 = ag_add(va_acc28, va_p30)
+        va_acc30 = ag_add(va_acc29, va_p31)
+        va_h1pre = ag_add(va_acc30, gb1)
+        va_h1 = ag_tanh(va_h1pre)
+        va_h2pre = ag_add(ag_matmul(gW2, va_h1), gb2)
+        va_h2 = ag_tanh(va_h2pre)
+        vout = ag_add(ag_matmul(gW3, va_h2), gb3)
+        voc = flt_clone(vout)
+        voT = flt_transpose(voc, 0, 1)
+        vprobs = flt_softmax(voT)
+        flt_destroy(va_e0); flt_destroy(va_e1); flt_destroy(va_e2); flt_destroy(va_e3); flt_destroy(va_e4); flt_destroy(va_e5)
+        flt_destroy(va_e6); flt_destroy(va_e7); flt_destroy(va_e8); flt_destroy(va_e9); flt_destroy(va_e10); flt_destroy(va_e11)
+        flt_destroy(va_e12); flt_destroy(va_e13); flt_destroy(va_e14); flt_destroy(va_e15); flt_destroy(va_e16); flt_destroy(va_e17)
+        flt_destroy(va_e18); flt_destroy(va_e19); flt_destroy(va_e20); flt_destroy(va_e21); flt_destroy(va_e22); flt_destroy(va_e23)
+        flt_destroy(va_e24); flt_destroy(va_e25); flt_destroy(va_e26); flt_destroy(va_e27); flt_destroy(va_e28); flt_destroy(va_e29)
+        flt_destroy(va_e30); flt_destroy(va_e31); flt_destroy(va_p0); flt_destroy(va_p1); flt_destroy(va_p2); flt_destroy(va_p3)
+        flt_destroy(va_p4); flt_destroy(va_p5); flt_destroy(va_p6); flt_destroy(va_p7); flt_destroy(va_p8); flt_destroy(va_p9)
+        flt_destroy(va_p10); flt_destroy(va_p11); flt_destroy(va_p12); flt_destroy(va_p13); flt_destroy(va_p14); flt_destroy(va_p15)
+        flt_destroy(va_p16); flt_destroy(va_p17); flt_destroy(va_p18); flt_destroy(va_p19); flt_destroy(va_p20); flt_destroy(va_p21)
+        flt_destroy(va_p22); flt_destroy(va_p23); flt_destroy(va_p24); flt_destroy(va_p25); flt_destroy(va_p26); flt_destroy(va_p27)
+        flt_destroy(va_p28); flt_destroy(va_p29); flt_destroy(va_p30); flt_destroy(va_p31); flt_destroy(va_acc0); flt_destroy(va_acc1); flt_destroy(va_acc2); flt_destroy(va_acc3); flt_destroy(va_acc4); flt_destroy(va_acc5); flt_destroy(va_acc6); flt_destroy(va_acc7); flt_destroy(va_acc8); flt_destroy(va_acc9); flt_destroy(va_acc10); flt_destroy(va_acc11); flt_destroy(va_acc12); flt_destroy(va_acc13); flt_destroy(va_acc14); flt_destroy(va_acc15); flt_destroy(va_acc16); flt_destroy(va_acc17); flt_destroy(va_acc18); flt_destroy(va_acc19); flt_destroy(va_acc20); flt_destroy(va_acc21); flt_destroy(va_acc22); flt_destroy(va_acc23); flt_destroy(va_acc24); flt_destroy(va_acc25); flt_destroy(va_acc26); flt_destroy(va_acc27); flt_destroy(va_acc28); flt_destroy(va_acc29); flt_destroy(va_acc30); flt_destroy(va_h1pre)
+        flt_destroy(va_h1); flt_destroy(va_h2pre); flt_destroy(va_h2)
+        vtgt = flt_get(codes, vstart + K) as i64
+        mut vp: f64 = flt_get(vprobs, vtgt)
+        if vp < 0.0000000001 {
+            vp = 0.0000000001
+        }
+        vce = vce - log(vp)
+        mut dk: i64 = 0
+        while dk < K {
+            flt_destroy(vxs[dk])
+            dk = dk + 1
+        }
+        flt_destroy(vout); flt_destroy(voc); flt_destroy(voT); flt_destroy(vprobs)
+        vb = vb + 1
+    }
+    vce_s = f64_to_string(vce / 20.0)
+    vce_msg = "val CE: {vce_s}\n"
+    print(vce_msg)
+
+    # ---- loss history through the DataFrame API
+    hist = df_from_csv_text(csv)
+    hist2 = df_with_column_expr(hist, "epoch", "step / 25")
+    print("== loss history ==\n")
+    df_show(hist2)
+    df_free(hist2)
+    df_free(hist)
+
+    # ---- sampled generation (byte tokens: 0..94 printable, 95 newline)
+    vocab = [" ", "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ";", "<", "=", ">", "?", "@", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "[", "\\", "]", "^", "_", "`", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "{", "|", "}", "~", "\\n"]
+    mut ctx: str = "the quick brown fox jumps over the lazy dog. "
+    print("== generated ==\n")
+    print(ctx)
+    mut gen: i64 = 0
+    while gen < 500 {
+        gxs = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+        mut k: i64 = 0
+        while k < K {
+            gx = flt_create_2d(V, 1)
+            flt_fill(gx, 0.0)
+            gxs[k] = gx
+            k = k + 1
+        }
+        clen = str_length(ctx)
+        mut k4: i64 = 0
+        while k4 < K {
+            code = token_of_cp(str_char_at(ctx, clen - K + k4))
+            flt_set(gxs[k4], code, 1.0)
+            k4 = k4 + 1
+        }
+        ge_e0 = ag_matmul(gE, gxs[0])
+        ge_e1 = ag_matmul(gE, gxs[1])
+        ge_e2 = ag_matmul(gE, gxs[2])
+        ge_e3 = ag_matmul(gE, gxs[3])
+        ge_e4 = ag_matmul(gE, gxs[4])
+        ge_e5 = ag_matmul(gE, gxs[5])
+        ge_e6 = ag_matmul(gE, gxs[6])
+        ge_e7 = ag_matmul(gE, gxs[7])
+        ge_e8 = ag_matmul(gE, gxs[8])
+        ge_e9 = ag_matmul(gE, gxs[9])
+        ge_e10 = ag_matmul(gE, gxs[10])
+        ge_e11 = ag_matmul(gE, gxs[11])
+        ge_e12 = ag_matmul(gE, gxs[12])
+        ge_e13 = ag_matmul(gE, gxs[13])
+        ge_e14 = ag_matmul(gE, gxs[14])
+        ge_e15 = ag_matmul(gE, gxs[15])
+        ge_e16 = ag_matmul(gE, gxs[16])
+        ge_e17 = ag_matmul(gE, gxs[17])
+        ge_e18 = ag_matmul(gE, gxs[18])
+        ge_e19 = ag_matmul(gE, gxs[19])
+        ge_e20 = ag_matmul(gE, gxs[20])
+        ge_e21 = ag_matmul(gE, gxs[21])
+        ge_e22 = ag_matmul(gE, gxs[22])
+        ge_e23 = ag_matmul(gE, gxs[23])
+        ge_e24 = ag_matmul(gE, gxs[24])
+        ge_e25 = ag_matmul(gE, gxs[25])
+        ge_e26 = ag_matmul(gE, gxs[26])
+        ge_e27 = ag_matmul(gE, gxs[27])
+        ge_e28 = ag_matmul(gE, gxs[28])
+        ge_e29 = ag_matmul(gE, gxs[29])
+        ge_e30 = ag_matmul(gE, gxs[30])
+        ge_e31 = ag_matmul(gE, gxs[31])
+        ge_p0 = ag_matmul(gW1_0, ge_e0)
+        ge_p1 = ag_matmul(gW1_1, ge_e1)
+        ge_p2 = ag_matmul(gW1_2, ge_e2)
+        ge_p3 = ag_matmul(gW1_3, ge_e3)
+        ge_p4 = ag_matmul(gW1_4, ge_e4)
+        ge_p5 = ag_matmul(gW1_5, ge_e5)
+        ge_p6 = ag_matmul(gW1_6, ge_e6)
+        ge_p7 = ag_matmul(gW1_7, ge_e7)
+        ge_p8 = ag_matmul(gW1_8, ge_e8)
+        ge_p9 = ag_matmul(gW1_9, ge_e9)
+        ge_p10 = ag_matmul(gW1_10, ge_e10)
+        ge_p11 = ag_matmul(gW1_11, ge_e11)
+        ge_p12 = ag_matmul(gW1_12, ge_e12)
+        ge_p13 = ag_matmul(gW1_13, ge_e13)
+        ge_p14 = ag_matmul(gW1_14, ge_e14)
+        ge_p15 = ag_matmul(gW1_15, ge_e15)
+        ge_p16 = ag_matmul(gW1_16, ge_e16)
+        ge_p17 = ag_matmul(gW1_17, ge_e17)
+        ge_p18 = ag_matmul(gW1_18, ge_e18)
+        ge_p19 = ag_matmul(gW1_19, ge_e19)
+        ge_p20 = ag_matmul(gW1_20, ge_e20)
+        ge_p21 = ag_matmul(gW1_21, ge_e21)
+        ge_p22 = ag_matmul(gW1_22, ge_e22)
+        ge_p23 = ag_matmul(gW1_23, ge_e23)
+        ge_p24 = ag_matmul(gW1_24, ge_e24)
+        ge_p25 = ag_matmul(gW1_25, ge_e25)
+        ge_p26 = ag_matmul(gW1_26, ge_e26)
+        ge_p27 = ag_matmul(gW1_27, ge_e27)
+        ge_p28 = ag_matmul(gW1_28, ge_e28)
+        ge_p29 = ag_matmul(gW1_29, ge_e29)
+        ge_p30 = ag_matmul(gW1_30, ge_e30)
+        ge_p31 = ag_matmul(gW1_31, ge_e31)
+        mut ge_acc0: ptr = ag_add(ge_p0, ge_p1)
+        ge_acc1 = ag_add(ge_acc0, ge_p2)
+        ge_acc2 = ag_add(ge_acc1, ge_p3)
+        ge_acc3 = ag_add(ge_acc2, ge_p4)
+        ge_acc4 = ag_add(ge_acc3, ge_p5)
+        ge_acc5 = ag_add(ge_acc4, ge_p6)
+        ge_acc6 = ag_add(ge_acc5, ge_p7)
+        ge_acc7 = ag_add(ge_acc6, ge_p8)
+        ge_acc8 = ag_add(ge_acc7, ge_p9)
+        ge_acc9 = ag_add(ge_acc8, ge_p10)
+        ge_acc10 = ag_add(ge_acc9, ge_p11)
+        ge_acc11 = ag_add(ge_acc10, ge_p12)
+        ge_acc12 = ag_add(ge_acc11, ge_p13)
+        ge_acc13 = ag_add(ge_acc12, ge_p14)
+        ge_acc14 = ag_add(ge_acc13, ge_p15)
+        ge_acc15 = ag_add(ge_acc14, ge_p16)
+        ge_acc16 = ag_add(ge_acc15, ge_p17)
+        ge_acc17 = ag_add(ge_acc16, ge_p18)
+        ge_acc18 = ag_add(ge_acc17, ge_p19)
+        ge_acc19 = ag_add(ge_acc18, ge_p20)
+        ge_acc20 = ag_add(ge_acc19, ge_p21)
+        ge_acc21 = ag_add(ge_acc20, ge_p22)
+        ge_acc22 = ag_add(ge_acc21, ge_p23)
+        ge_acc23 = ag_add(ge_acc22, ge_p24)
+        ge_acc24 = ag_add(ge_acc23, ge_p25)
+        ge_acc25 = ag_add(ge_acc24, ge_p26)
+        ge_acc26 = ag_add(ge_acc25, ge_p27)
+        ge_acc27 = ag_add(ge_acc26, ge_p28)
+        ge_acc28 = ag_add(ge_acc27, ge_p29)
+        ge_acc29 = ag_add(ge_acc28, ge_p30)
+        ge_acc30 = ag_add(ge_acc29, ge_p31)
+        ge_h1pre = ag_add(ge_acc30, gb1)
+        ge_h1 = ag_tanh(ge_h1pre)
+        ge_h2pre = ag_add(ag_matmul(gW2, ge_h1), gb2)
+        ge_h2 = ag_tanh(ge_h2pre)
+        gout = ag_add(ag_matmul(gW3, ge_h2), gb3)
+        goc = flt_clone(gout)
+        goT = flt_transpose(goc, 0, 1)
+        gprobs = flt_softmax(goT)
+        flt_destroy(ge_e0); flt_destroy(ge_e1); flt_destroy(ge_e2); flt_destroy(ge_e3); flt_destroy(ge_e4); flt_destroy(ge_e5)
+        flt_destroy(ge_e6); flt_destroy(ge_e7); flt_destroy(ge_e8); flt_destroy(ge_e9); flt_destroy(ge_e10); flt_destroy(ge_e11)
+        flt_destroy(ge_e12); flt_destroy(ge_e13); flt_destroy(ge_e14); flt_destroy(ge_e15); flt_destroy(ge_e16); flt_destroy(ge_e17)
+        flt_destroy(ge_e18); flt_destroy(ge_e19); flt_destroy(ge_e20); flt_destroy(ge_e21); flt_destroy(ge_e22); flt_destroy(ge_e23)
+        flt_destroy(ge_e24); flt_destroy(ge_e25); flt_destroy(ge_e26); flt_destroy(ge_e27); flt_destroy(ge_e28); flt_destroy(ge_e29)
+        flt_destroy(ge_e30); flt_destroy(ge_e31); flt_destroy(ge_p0); flt_destroy(ge_p1); flt_destroy(ge_p2); flt_destroy(ge_p3)
+        flt_destroy(ge_p4); flt_destroy(ge_p5); flt_destroy(ge_p6); flt_destroy(ge_p7); flt_destroy(ge_p8); flt_destroy(ge_p9)
+        flt_destroy(ge_p10); flt_destroy(ge_p11); flt_destroy(ge_p12); flt_destroy(ge_p13); flt_destroy(ge_p14); flt_destroy(ge_p15)
+        flt_destroy(ge_p16); flt_destroy(ge_p17); flt_destroy(ge_p18); flt_destroy(ge_p19); flt_destroy(ge_p20); flt_destroy(ge_p21)
+        flt_destroy(ge_p22); flt_destroy(ge_p23); flt_destroy(ge_p24); flt_destroy(ge_p25); flt_destroy(ge_p26); flt_destroy(ge_p27)
+        flt_destroy(ge_p28); flt_destroy(ge_p29); flt_destroy(ge_p30); flt_destroy(ge_p31); flt_destroy(ge_acc0); flt_destroy(ge_acc1); flt_destroy(ge_acc2); flt_destroy(ge_acc3); flt_destroy(ge_acc4); flt_destroy(ge_acc5); flt_destroy(ge_acc6); flt_destroy(ge_acc7); flt_destroy(ge_acc8); flt_destroy(ge_acc9); flt_destroy(ge_acc10); flt_destroy(ge_acc11); flt_destroy(ge_acc12); flt_destroy(ge_acc13); flt_destroy(ge_acc14); flt_destroy(ge_acc15); flt_destroy(ge_acc16); flt_destroy(ge_acc17); flt_destroy(ge_acc18); flt_destroy(ge_acc19); flt_destroy(ge_acc20); flt_destroy(ge_acc21); flt_destroy(ge_acc22); flt_destroy(ge_acc23); flt_destroy(ge_acc24); flt_destroy(ge_acc25); flt_destroy(ge_acc26); flt_destroy(ge_acc27); flt_destroy(ge_acc28); flt_destroy(ge_acc29); flt_destroy(ge_acc30); flt_destroy(ge_h1pre)
+        flt_destroy(ge_h1); flt_destroy(ge_h2pre); flt_destroy(ge_h2)
+        draw = rand_f64()
+        mut cum: f64 = 0.0
+        mut best: i64 = 0
+        mut picked: i64 = -1
+        mut v: i64 = 0
+        while v < V {
+            cum = cum + flt_get(gprobs, v)
+            if picked < 0 && draw <= cum {
+                picked = v
+                best = v
+            }
+            v = v + 1
+        }
+        ctx = str_concat(ctx, vocab[best])
+        mut dk: i64 = 0
+        while dk < K {
+            flt_destroy(gxs[dk])
+            dk = dk + 1
+        }
+        flt_destroy(gout); flt_destroy(goc); flt_destroy(goT); flt_destroy(gprobs)
+        gen = gen + 1
+    }
+    print(ctx)
+    ag_cleanup()
+    return 0
+}

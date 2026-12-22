@@ -218,6 +218,7 @@ typedef struct {
     int64_t* ids;    // parameter grad_ids
     int n_params;
     int capacity;
+    int64_t total_elems; // sum of param sizes, for correct m/v sizing
 } AdamState;
 
 AdamState* adam_create(double lr);
@@ -233,6 +234,7 @@ typedef struct {
     double* velocities;
     int n_params;
     int capacity;
+    int64_t total_elems; // sum of param sizes, for correct velocity sizing
 } SGDState;
 
 SGDState* sgd_create(double lr, double momentum);
