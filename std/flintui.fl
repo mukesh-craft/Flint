@@ -108,6 +108,11 @@ extern "C" {
     fn fui_popover_content(pop: ptr) -> ptr
     fn fui_popover_show(pop: ptr, anchor: ptr)
     fn fui_popover_close(pop: ptr)
+    fn fui_set_stack_distribution(stack: ptr, mode: i64)
+    fn fui_set_stack_alignment(stack: ptr, align: i64)
+    fn fui_set_stretch(view: ptr)
+    fn fui_set_hug(view: ptr)
+    fn fui_set_window_size(win: ptr, w: f64, h: f64)
     fn fui_run()
 }
 
@@ -712,6 +717,36 @@ fn ui_popover_show(pop: ptr, anchor: ptr) {
 
 fn ui_popover_close(pop: ptr) {
     fui_popover_close(pop)
+}
+
+# ---- Stack fill/stretch layout ------------------------------------------
+
+# How a stack divides extra space: 0 Fill (stretch lowest-priority
+# child), 1 FillEqually, 2 FillProportionally, 3 EqualSpacing,
+# 4 EqualCentering.
+fn ui_set_stack_distribution(stack: ptr, mode: i64) {
+    fui_set_stack_distribution(stack, mode)
+}
+
+# Cross-axis alignment: 0 leading/top, 1 center (default),
+# 2 trailing/bottom, 3 fill (children span the stack thickness).
+fn ui_set_stack_alignment(stack: ptr, align: i64) {
+    fui_set_stack_alignment(stack, align)
+}
+
+# Make a view absorb extra space in a Fill stack (stretches on resize).
+fn ui_set_stretch(view: ptr) {
+    fui_set_stretch(view)
+}
+
+# Pin a view to its intrinsic size (never stretches).
+fn ui_set_hug(view: ptr) {
+    fui_set_hug(view)
+}
+
+# Resize a window programmatically (points).
+fn ui_set_window_size(win: ptr, w: f64, h: f64) {
+    fui_set_window_size(win, w, h)
 }
 fn ui_run() {
     fui_run()

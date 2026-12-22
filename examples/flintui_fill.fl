@@ -1,0 +1,70 @@
+# Flint UI Fill Layout -- stacks that stretch correctly on resize.
+# Root: Fill distribution + fill alignment. Hero absorbs extra height
+# (ui_set_stretch); card row splits width equally (FillEqually).
+# File > Resize Window (Cmd+R) toggles 760x520 <-> 1140x780.
+#
+# Build and run (repo root): ./flint-ui run examples/flintui_fill.fl
+
+import "std.flintui"
+
+mut g_win: ptr = ""
+mut g_big: i64 = 0
+
+fn on_resize(_x: i64) -> i64 {
+    if g_big == 0 {
+        ui_set_window_size(g_win, 1140.0, 780.0)
+        g_big = 1
+    } else {
+        ui_set_window_size(g_win, 760.0, 520.0)
+        g_big = 0
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    g_win = ui_app_sized("Flint Fill Layout", 760.0, 520.0)
+    ui_set_window_min_size(g_win, 560.0, 400.0)
+    filemenu = ui_new_menu("File")
+    ui_add_menu(filemenu)
+    ui_menu_item(filemenu, "Resize Window", "r", 1048576, on_resize)
+    root = ui_vstack(ui_content(g_win), 14.0)
+    ui_set_padding(root, 24.0)
+    ui_set_stack_alignment(root, 3)
+    ui_set_stack_distribution(root, 0)
+    ui_theme_dark(g_win, root)
+    title = ui_text(root, "Fill Layout")
+    ui_set_font(title, 26.0, 3)
+    ui_set_text_color(title, 0.95, 0.95, 0.98)
+    ui_set_alignment(title, 1)
+    hero = ui_vstack(root, 10.0)
+    ui_set_gradient(hero, 0.16, 0.35, 0.95, 0.58, 0.24, 0.93, 1)
+    ui_set_corner(hero, 16.0)
+    ui_set_padding(hero, 22.0)
+    ui_set_stretch(hero)
+    hero_title = ui_text(hero, "This card stretches with the window")
+    ui_set_font_name(hero_title, "Helvetica-Bold", 24.0)
+    ui_set_text_color(hero_title, 1.0, 1.0, 1.0)
+    ui_set_alignment(hero_title, 1)
+    hero_sub = ui_text(hero, "Resize via File menu (Cmd+R) or drag the corner.")
+    ui_set_text_color(hero_sub, 0.92, 0.92, 0.98)
+    ui_set_alignment(hero_sub, 1)
+    row = ui_hstack(root, 12.0)
+    ui_set_stack_alignment(row, 3)
+    ui_set_stack_distribution(row, 1)
+    c1 = ui_card(row, 6.0, 12.0)
+    ui_image_symbol(c1, "star.fill")
+    ui_text(c1, "Equal widths")
+    c2 = ui_card(row, 6.0, 12.0)
+    ui_image_symbol(c2, "photo")
+    ui_text(c2, "Fill alignment")
+    c3 = ui_card(row, 6.0, 12.0)
+    ui_image_symbol(c3, "paintpalette")
+    ui_text(c3, "Stretch hero")
+    footer = ui_hstack(root, 10.0)
+    ui_text(footer, "Left-aligned footer")
+    ui_spacer(footer)
+    btn = ui_button(footer, "Resize (Cmd+R)", on_resize)
+    ui_set_accent(btn)
+    ui_run()
+    return 0
+}

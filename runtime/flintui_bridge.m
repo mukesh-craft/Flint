@@ -62,16 +62,22 @@ static NSWindow* gWindow = nil;
 static NSMenu* gMainMenu = nil;
 static NSMutableArray* gCards = nil;
 static void fui_refresh_card(NSView* v);
+static void fui_apply_cross_fill(NSStackView* s, NSView* child);
 
 static void fui_add_to_parent(NSView* parent, NSView* child) {
-    if ([parent isKindOfClass:[NSSplitView class]]) {
+    if ([parent isKindOfClass:[NSStackView class]]) {
+        [(NSStackView*)parent addArrangedSubview:child];
+        NSNumber* want = objc_getAssociatedObject(parent, "fui.stackalign");
+        if (want && [want integerValue] == 3) {
+            [(NSStackView*)parent setAlignment:[(NSStackView*)parent orientation] == NSUserInterfaceLayoutOrientationVertical ? NSLayoutAttributeWidth : NSLayoutAttributeHeight];
+            fui_apply_cross_fill((NSStackView*)parent, child);
+        }
+    } else if ([parent isKindOfClass:[NSSplitView class]]) {
         // Split panes keep the size they are given; the split view
         // divides the rest proportionally on resize (adjustSubviews).
         [child setFrame:NSMakeRect(0, 0, 220, 320)];
         [(NSSplitView*)parent addSubview:child];
         [(NSSplitView*)parent adjustSubviews];
-    } else if ([parent isKindOfClass:[NSStackView class]]) {
-        [(NSStackView*)parent addArrangedSubview:child];
     } else if (parent == [[parent window] contentView]) {
         // Root stack: pin to the window edges so resizing just works.
         // Constraints are kept so fui_set_padding can inset them later
@@ -832,7 +838,12 @@ void fui_set_text_color(void* view, double r, double g, double b) {
 
 // align: 0 left, 1 center, 2 right, 3 justified.
 void fui_set_alignment(void* view, int64_t align) {
-    NSTextAlignment a = (NSTextAlignment)align;
+    // Documented: 0 left, 1 center, 2 right, 3 justified.
+    // NSTextAlignment raw values differ (center is 2), so map.
+    NSTextAlignment a = NSTextAlignmentLeft;
+    if (align == 1) a = NSTextAlignmentCenter;
+    else if (align == 2) a = NSTextAlignmentRight;
+    else if (align == 3) a = NSTextAlignmentJustified;
     if ([(id)view isKindOfClass:[NSTextField class]])
         [(NSTextField*)view setAlignment:a];
     else if ([(id)view isKindOfClass:[NSTextView class]])
@@ -973,6 +984,79 @@ int64_t fui_perform_key(const char* key, int64_t modifiers) {
     BOOL handled = [[NSApp mainMenu] performKeyEquivalent:ev];
     return handled ? 1 : 0;
 }
+
+// ---- Stack fill/stretch layout ------------------------------------------
+
+void fui_set_stack_distribution(void* stack, int64_t mode) {
+    if ([(id)stack isKindOfClass:[NSStackView class]])
+        [(NSStackView*)stack setDistribution:(NSStackViewDistribution)mode];
+}
+
+// align: 0 leading/top, 1 center (default), 2 trailing/bottom, 3 fill.
+// Cross-axis fill via an explicit size constraint (AppKit rejects
+// Width/Height stack alignment, so pin it ourselves).
+static void fui_apply_cross_fill(NSStackView* s, NSView* child) {
+    BOOL vert = [s orientation] == NSUserInterfaceLayoutOrientationVertical;
+    [child setContentHuggingPriority:250
+        forOrientation:vert ? NSLayoutConstraintOrientationHorizontal
+                            : NSLayoutConstraintOrientationVertical];
+    [child setTranslatesAutoresizingMaskIntoConstraints:NO];
+    NSLayoutConstraint* c = vert
+        ? [child.widthAnchor constraintEqualToAnchor:[s widthAnchor]]
+        : [child.heightAnchor constraintEqualToAnchor:[s heightAnchor]];
+    [c setActive:YES];
+}
+
+void fui_set_stack_alignment(void* stack, int64_t align) {
+    if (![(id)stack isKindOfClass:[NSStackView class]]) return;
+    NSStackView* s = (NSStackView*)stack;
+    BOOL vert = [s orientation] == NSUserInterfaceLayoutOrientationVertical;
+    NSLayoutAttribute a;
+    if (align == 0) a = vert ? NSLayoutAttributeLeft : NSLayoutAttributeTop;
+    else if (align == 2) a = vert ? NSLayoutAttributeRight : NSLayoutAttributeBottom;
+    else if (align == 3) a = vert ? NSLayoutAttributeWidth : NSLayoutAttributeHeight;
+    else a = vert ? NSLayoutAttributeCenterX : NSLayoutAttributeCenterY;
+    [s setAlignment:a];
+    // AppKit silently rejects Width/Height (fill) alignment on an
+    // empty stack; fui_add_to_parent re-applies it once views arrive.
+    // Fill also needs arranged views to surrender their required
+    // cross-axis hugging, or intrinsic sizes win over the fill size.
+    objc_setAssociatedObject(s, "fui.stackalign", @(align), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (align == 3) {
+        for (NSView* child in [s arrangedSubviews])
+            fui_apply_cross_fill(s, child);
+    }
+}
+
+// Low hugging/compression priority: in a Fill-distribution stack this
+// view absorbs extra space and stretches when the window resizes.
+void fui_set_stretch(void* view) {
+    NSView* v = (NSView*)view;
+    [v setContentHuggingPriority:250
+        forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [v setContentHuggingPriority:250
+        forOrientation:NSLayoutConstraintOrientationVertical];
+    [v setContentCompressionResistancePriority:250
+        forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [v setContentCompressionResistancePriority:250
+        forOrientation:NSLayoutConstraintOrientationVertical];
+}
+
+void fui_set_hug(void* view) {
+    NSView* v = (NSView*)view;
+    [v setContentHuggingPriority:NSLayoutPriorityRequired
+        forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [v setContentHuggingPriority:NSLayoutPriorityRequired
+        forOrientation:NSLayoutConstraintOrientationVertical];
+}
+
+void fui_set_window_size(void* win, double w, double h) {
+    NSWindow* wn = (NSWindow*)win;
+    NSRect f = [wn frame];
+    f.size = NSMakeSize(w, h);
+    [wn setFrame:f display:YES];
+}
+
 
 // ---- Multi-column table -------------------------------------------------
 
