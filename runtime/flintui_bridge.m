@@ -608,9 +608,15 @@ void fui_menu_separator(void* menu) {
 void* fui_web_view(void* parent) {
     WKWebView* wv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
     fui_add_to_parent((NSView*)parent, wv);
+    // Fill the pane: pin to the parent edges instead of a fixed size,
+    // and let the stack stretch it by removing hug resistance.
     [wv setTranslatesAutoresizingMaskIntoConstraints:NO];
-    [[wv.widthAnchor constraintEqualToConstant:400.0] setActive:YES];
-    [[wv.heightAnchor constraintEqualToConstant:360.0] setActive:YES];
+    [wv setContentHuggingPriority:NSLayoutPriorityDefaultLow - 1
+        forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [wv setContentHuggingPriority:NSLayoutPriorityDefaultLow - 1
+        forOrientation:NSLayoutConstraintOrientationVertical];
+    [[wv.widthAnchor constraintEqualToAnchor:[(NSView*)parent widthAnchor]] setActive:YES];
+    [[wv.heightAnchor constraintEqualToAnchor:[(NSView*)parent heightAnchor]] setActive:YES];
     return (void*)wv;
 }
 
@@ -628,6 +634,27 @@ void fui_web_load_url(void* view, const char* url) {
 void fui_web_reload(void* view) {
     [(WKWebView*)view reload];
 }
+
+// Dispatch a key equivalent through the main menu exactly as
+// NSApplication sendEvent does for a real key press: AppKit matches
+// the item, fires its action, and reports whether it handled the key.
+// Returns 1 when a menu item consumed the shortcut, else 0.
+int64_t fui_perform_key(const char* key, int64_t modifiers) {
+    NSString* k = key ? [NSString stringWithUTF8String:key] : @"";
+    NSEvent* ev = [NSEvent keyEventWithType:NSEventTypeKeyDown
+        location:NSZeroPoint
+        modifierFlags:(NSEventModifierFlags)modifiers
+        timestamp:0
+        windowNumber:0
+        context:nil
+        characters:k
+        charactersIgnoringModifiers:k
+        isARepeat:NO
+        keyCode:0];
+    BOOL handled = [[NSApp mainMenu] performKeyEquivalent:ev];
+    return handled ? 1 : 0;
+}
+
 
 
 

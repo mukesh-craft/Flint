@@ -67,6 +67,7 @@ extern "C" {
     fn fui_web_load_html(view: ptr, html: str)
     fn fui_web_load_url(view: ptr, url: str)
     fn fui_web_reload(view: ptr)
+    fn fui_perform_key(key: str, modifiers: i64) -> i64
     fn fui_run()
 }
 
@@ -390,6 +391,13 @@ fn ui_web_load_url(view: ptr, url: str) {
 
 fn ui_web_reload(view: ptr) {
     fui_web_reload(view)
+}
+
+# Dispatch a shortcut through the menu bar (same AppKit route as a
+# real key press). Returns 1 when a menu item handled it, else 0.
+# Useful for automation/tests and for buttons that trigger shortcuts.
+fn ui_perform_key(key: str, modifiers: i64) -> i64 {
+    return fui_perform_key(key, modifiers)
 }
 fn ui_run() {
     fui_run()
