@@ -308,7 +308,11 @@ void* fui_text_view_editable(void* parent, int64_t cbId) {
     return (void*)sv;
 }
 
+static int64_t gSetTextCount = 0;
+int64_t fui_debug_set_text_count(void) { return gSetTextCount; }
+
 void fui_set_text(void* view, const char* text) {
+    gSetTextCount++;
     NSString* s = text ? [NSString stringWithUTF8String:text] : @"";
     NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
     if (tv) {
@@ -1643,6 +1647,10 @@ void fui_set_accessibility(void* view, const char* label, const char* hint) {
     NSView* v = (NSView*)view;
     if (label) [v setAccessibilityLabel:[NSString stringWithUTF8String:label]];
     if (hint && hint[0]) [v setAccessibilityHelp:[NSString stringWithUTF8String:hint]];
+}
+
+int64_t fui_get_hidden(void* view) {
+    return [(NSView*)view isHidden] ? 1 : 0;
 }
 
 void fui_set_window_title(void* win, const char* title) {

@@ -57,8 +57,12 @@ expose semantic containers yet.
 ## Testing
 
 `bash tests/test_flintui.sh` builds the bridge and runs a headless
-Obj-C harness (42+ checks: dispatch, filtering, layout state, drag/drop,
+Obj-C harness (43 checks: dispatch, filtering, layout state, drag/drop,
 animation targets, accessibility) with a recording dispatch stub.
+`bash tests/test_reactive.sh` runs the Flint-side reactive suite (22
+checks: multi-view binding, dirty-only refresh counts via the bridge
+set-text counter, conditional visibility, invalid-id rejection,
+same-value dedupe, string ownership, reentrant dispatch, capacity).
 Examples double as visual tests: `examples/flintui_*.fl`.
 
 ## Known limitations / roadmap

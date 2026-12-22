@@ -1,0 +1,158 @@
+# Reactive state regression tests (headless).
+# Drives the Flint state engine through the real dispatch path and
+# asserts binding behaviour. Exit code = failure count.
+# Run: bash tests/test_reactive.sh
+
+import "std.flintui"
+
+mut g_pass: i64 = 0
+mut g_fail: i64 = 0
+mut g_first: ptr = ""
+
+fn check(cond: i64, name: str) -> i64 {
+    if cond == 1 {
+        g_pass = g_pass + 1
+        print("ok: {name}")
+    } else {
+        g_fail = g_fail + 1
+        print("FAIL: {name}")
+    }
+    return 0
+}
+
+fn seq(a: str, b: str) -> i64 {
+    if a == b {
+        return 1
+    }
+    return 0
+}
+
+fn gen_text(_x: i64) -> str {
+    return str_concat("G", i64_to_string(st_get_i(0)))
+}
+
+fn on_b(_x: i64) -> i64 {
+    st_set_i(3, st_get_i(3) + 10)
+    return 0
+}
+
+fn on_a(_x: i64) -> i64 {
+    st_set_i(3, st_get_i(3) + 1)
+    ui_perform_key("b", 1048576)
+    return 0
+}
+
+fn on_inc4(_x: i64) -> i64 {
+    st_set_i(4, st_get_i(4) + 1)
+    return 0
+}
+
+fn on_dec4(_x: i64) -> i64 {
+    st_set_i(4, st_get_i(4) - 1)
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Reactive Tests", 900.0, 600.0)
+    root = ui_vstack(ui_content(win), 12.0)
+    ui_set_padding(root, 20.0)
+    la = ui_text_state_i(root, 0, "N=")
+    lb = ui_text_state_i(root, 0, "N=")
+    lc = ui_text_state_i(root, 1, "M=")
+    sl = ui_text_state_s(root, 7)
+    vis_lbl = ui_text(root, "Cond")
+    ui_vis_if(vis_lbl, 2)
+    # T1 multiple views bound to one cell
+    st_set_i(0, 5)
+    ui_refresh()
+    check(seq(ui_get_text(la), "N=5"), "T1 first view updates")
+    check(seq(ui_get_text(lb), "N=5"), "T1 second view updates")
+    # T2 unrelated state leaves other views untouched (counted)
+    st_set_i(1, 7)
+    ui_refresh()
+    check(seq(ui_get_text(lc), "M=7"), "T2 own cell updates")
+    c0 = ui_debug_set_text_count()
+    st_set_i(0, 6)
+    ui_refresh()
+    check(seq(ui_get_text(lc), "M=7"), "T2 unrelated label unchanged")
+    check(ui_debug_set_text_count() - c0 == 2, "T2 only dirty labels refreshed")
+    # T5 repeated same-value updates do not re-refresh
+    c1 = ui_debug_set_text_count()
+    mut rpt: i64 = 0
+    while rpt < 50 {
+        st_set_i(0, 6)
+        ui_refresh()
+        rpt = rpt + 1
+    }
+    check(ui_debug_set_text_count() - c1 == 0, "T5 same-value sets deduped")
+    # T3 conditional view toggles with state
+    check(ui_get_hidden(vis_lbl) == 1, "T3 hidden initially")
+    st_set_i(2, 1)
+    ui_refresh()
+    check(ui_get_hidden(vis_lbl) == 0, "T3 shown when state set")
+    st_set_i(2, 0)
+    ui_refresh()
+    check(ui_get_hidden(vis_lbl) == 1, "T3 hidden again when cleared")
+    # T4 invalid identifiers are safely rejected
+    st_set_i(999, 5)
+    st_set_i(-1, 5)
+    check(st_get_i(999) == 0, "T4 invalid get returns 0")
+    check(st_get_i(0) == 6, "T4 valid cell untouched by invalid set")
+    bad_lbl = ui_text_state_i(root, 999, "X=")
+    check(seq(ui_get_text(bad_lbl), "X="), "T4 invalid bind is static label")
+    # T6 string ownership and mutation
+    st_set_s(7, str_concat("hel", "lo"))
+    ui_refresh()
+    check(seq(ui_get_text(sl), "hello"), "T6 string state bound")
+    st_set_s(7, str_concat(st_get_s(7), "!"))
+    ui_refresh()
+    check(seq(ui_get_text(sl), "hello!"), "T6 string mutation propagates")
+    # T7 reentrant dispatch: A handler triggers B via menu shortcut
+    m = ui_new_menu("Test")
+    ui_add_menu(m)
+    ui_menu_item(m, "A", "a", 1048576, on_a)
+    ui_menu_item(m, "B", "b", 1048576, on_b)
+    ui_menu_item(m, "Inc4", "1", 1048576, on_inc4)
+    ui_menu_item(m, "Dec4", "2", 1048576, on_dec4)
+    handled = ui_perform_key("a", 1048576)
+    check(handled == 1, "T7 shortcut handled")
+    check(st_get_i(3) == 11, "T7 nested dispatch ran B exactly once")
+    # T8 multiple callbacks modifying the same state
+    ui_perform_key("1", 1048576)
+    ui_perform_key("1", 1048576)
+    ui_perform_key("2", 1048576)
+    check(st_get_i(4) == 1, "T8 two callbacks net to 1")
+    # T11 high-frequency slider updates stay 1:1 with the label
+    fl = ui_text_state_f(root, 6, "F=")
+    c2 = ui_debug_set_text_count()
+    mut hi: i64 = 0
+    while hi < 1000 {
+        st_set_f(6, (hi as f64) / 1000.0)
+        ui_refresh()
+        hi = hi + 1
+    }
+    exp = str_concat("F=", f64_to_string(999.0 / 1000.0))
+    check(seq(ui_get_text(fl), exp), "T11 final fraction correct")
+    check(ui_debug_set_text_count() - c2 == 999, "T11 one refresh per distinct value (0.0 deduped)")
+    # T10 bound view keeps updating after being hidden
+    hid = ui_text_state_i(root, 5, "H=")
+    ui_set_hidden(hid, 1)
+    st_set_i(5, 9)
+    ui_refresh()
+    check(seq(ui_get_text(hid), "H=9"), "T10 hidden view still updates")
+    check(ui_get_hidden(hid) == 1, "T10 view remains hidden")
+    # T9 binding registration beyond capacity stays safe
+    mut cap_i: i64 = 0
+    while cap_i < 70 {
+        one = ui_text_bind(root, gen_text)
+        if cap_i == 0 {
+            g_first = one
+        }
+        cap_i = cap_i + 1
+    }
+    st_set_i(0, 42)
+    ui_refresh()
+    check(seq(ui_get_text(g_first), "G42"), "T9 first binding survives overflow")
+    print("reactive-test: {g_pass} passed, {g_fail} failed")
+    return g_fail
+}
