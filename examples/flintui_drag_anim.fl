@@ -1,0 +1,70 @@
+# Flint UI Drag + Curves -- drag source/drop target and eased animation.
+# Drag the hello.txt card onto the drop zone; animate the box with
+# ease-in / ease-out / ease-in-out curves (buttons pass the curve id).
+#
+# Build and run (repo root): ./flint-ui run examples/flintui_drag_anim.fl
+
+import "std.flintui"
+
+mut g_zone: ptr = ""
+mut g_box: ptr = ""
+mut g_far: i64 = 0
+mut g_status: str = "Drag hello.txt onto the zone."
+
+fn status_text(_x: i64) -> str {
+    return g_status
+}
+
+fn on_drop(_x: i64) -> i64 {
+    g_status = str_concat("Dropped: ", ui_drop_get(g_zone))
+    return 0
+}
+
+fn on_drag_end(_x: i64) -> i64 {
+    g_status = "Drag ended"
+    return 0
+}
+
+fn on_anim(curve: i64) -> i64 {
+    if g_far == 0 {
+        ui_animate_frame_curve(g_box, 260.0, 40.0, 120.0, 40.0, 0.9, curve)
+        g_far = 1
+        g_status = str_concat("Animating curve ", i64_to_string(curve))
+    } else {
+        ui_animate_frame_curve(g_box, 0.0, 40.0, 120.0, 40.0, 0.9, curve)
+        g_far = 0
+        g_status = str_concat("Animating curve ", i64_to_string(curve))
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint Drag + Curves", 720.0, 560.0)
+    ui_set_window_min_size(win, 560.0, 420.0)
+    root = ui_vstack(ui_content(win), 16.0)
+    ui_set_padding(root, 28.0)
+    ui_theme_dark(win, root)
+    title = ui_text(root, "Drag + Curves")
+    ui_set_font(title, 24.0, 3)
+    ui_set_text_color(title, 0.95, 0.95, 0.98)
+    drow = ui_hstack(root, 16.0)
+    src_card = ui_draggable(drow, "hello.txt", on_drop, on_drag_end)
+    ui_set_card(src_card, 10.0)
+    ui_set_size(src_card, 170.0, 52.0)
+    g_zone = ui_draggable(drow, "Drop here", on_drop, on_drag_end)
+    ui_set_background(g_zone, 0.10, 0.14, 0.22, 1.0)
+    ui_set_border(g_zone, 1.5, 0.35, 0.65, 1.0)
+    ui_set_corner(g_zone, 10.0)
+    ui_set_size(g_zone, 220.0, 52.0)
+    stage = ui_plain_view(root)
+    g_box = ui_color_box(stage, 0.95, 0.55, 0.15)
+    ui_set_frame(g_box, 0.0, 40.0, 120.0, 40.0)
+    arow = ui_hstack(root, 10.0)
+    ui_button_a(arow, "Ease In", on_anim, 1)
+    ui_button_a(arow, "Ease Out", on_anim, 2)
+    mid = ui_button_a(arow, "Ease In-Out", on_anim, 3)
+    ui_set_accent(mid)
+    ui_text_bind(root, status_text)
+    ui_run()
+    return 0
+}

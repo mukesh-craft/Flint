@@ -38,6 +38,53 @@ extern void fui_dispatch_arg(int64_t id, int64_t arg);
 }
 @end
 
+// Draggable + drop-target view: drags its payload string out, and
+// accepts dropped strings (read back with fui_drop_get).
+@interface FuiDragView : NSView <NSDraggingSource>
+@end
+
+@implementation FuiDragView
+- (void)mouseDown:(NSEvent*)event {
+    NSString* payload = objc_getAssociatedObject(self, "fui.dragtext");
+    if (![payload length]) {
+        [super mouseDown:event];
+        return;
+    }
+    NSPasteboardItem* item = [[NSPasteboardItem alloc] init];
+    [item setString:payload forType:NSPasteboardTypeString];
+    NSDraggingItem* di = [[NSDraggingItem alloc] initWithPasteboardWriter:item];
+    [di setDraggingFrame:[self bounds] contents:nil];
+    [self beginDraggingSessionWithItems:@[di] event:event source:self];
+}
+- (NSDragOperation)draggingSession:(NSDraggingSession*)session
+    sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    (void)session; (void)context;
+    return NSDragOperationCopy;
+}
+- (void)draggingSession:(NSDraggingSession*)session
+    endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)op {
+    (void)session; (void)screenPoint; (void)op;
+    int64_t cb = (int64_t)objc_getAssociatedObject(self, "fui.dragendcb");
+    if (cb) fui_dispatch_arg(cb, 0);
+}
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    return NSDragOperationCopy;
+}
+- (BOOL)prepareForDragOperation:(id<NSDraggingInfo>)sender {
+    (void)sender;
+    return YES;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSString* s = [[sender draggingPasteboard] stringForType:NSPasteboardTypeString];
+    objc_setAssociatedObject(self, "fui.dropped",
+        s ? s : @"", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    int64_t cb = (int64_t)objc_getAssociatedObject(self, "fui.cb");
+    if (cb) fui_dispatch_arg(cb, 0);
+    return YES;
+}
+@end
+
 @interface FuiTarget : NSObject
 - (void)onClick:(id)sender;
 @end
@@ -1015,6 +1062,56 @@ int64_t fui_perform_key(const char* key, int64_t modifiers) {
     BOOL handled = [[NSApp mainMenu] performKeyEquivalent:ev];
     return handled ? 1 : 0;
 }
+
+void* fui_draggable(void* parent, const char* text, int64_t dropCbId, int64_t dragEndCbId) {
+    FuiDragView* v = [[FuiDragView alloc] initWithFrame:NSMakeRect(0, 0, 170, 44)];
+    [v registerForDraggedTypes:@[NSPasteboardTypeString]];
+    objc_setAssociatedObject(v, "fui.dragtext",
+        text ? [NSString stringWithUTF8String:text] : @"",
+        OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v, "fui.cb", (id)(uintptr_t)dropCbId, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(v, "fui.dragendcb", (id)(uintptr_t)dragEndCbId, OBJC_ASSOCIATION_ASSIGN);
+    NSString* label = text ? [NSString stringWithUTF8String:text] : @"";
+    NSTextField* t = [NSTextField labelWithString:label];
+    [t setAlignment:NSTextAlignmentCenter];
+    [t setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [v addSubview:t];
+    [NSLayoutConstraint activateConstraints:@[
+        [[t centerXAnchor] constraintEqualToAnchor:[v centerXAnchor]],
+        [[t centerYAnchor] constraintEqualToAnchor:[v centerYAnchor]],
+    ]];
+    fui_add_to_parent((NSView*)parent, v);
+    return (void*)v;
+}
+
+const char* fui_drop_get(void* view) {
+    NSString* s = objc_getAssociatedObject(view, "fui.dropped");
+    return s ? [s UTF8String] : "";
+}
+
+static CAMediaTimingFunction* fui_timing(int64_t curve) {
+    if (curve == 1) return [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+    if (curve == 2) return [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    if (curve == 3) return [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    return [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+}
+
+void fui_animate_frame_curve(void* view, double x, double y, double w, double h, double dur, int64_t curve) {
+    [NSAnimationContext beginGrouping];
+    [[NSAnimationContext currentContext] setDuration:dur];
+    [[NSAnimationContext currentContext] setTimingFunction:fui_timing(curve)];
+    [[(NSView*)view animator] setFrame:NSMakeRect(x, y, w, h)];
+    [NSAnimationContext endGrouping];
+}
+
+void fui_animate_alpha_curve(void* view, double alpha, double dur, int64_t curve) {
+    [NSAnimationContext beginGrouping];
+    [[NSAnimationContext currentContext] setDuration:dur];
+    [[NSAnimationContext currentContext] setTimingFunction:fui_timing(curve)];
+    [[(NSView*)view animator] setAlphaValue:alpha];
+    [NSAnimationContext endGrouping];
+}
+
 
 // ---- Date picker + combo box --------------------------------------------
 

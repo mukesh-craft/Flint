@@ -77,6 +77,9 @@ extern void* fui_combo_new(void* parent, int64_t cbId);
 extern void fui_combo_add(void* combo, const char* label);
 extern const char* fui_combo_get(void* combo);
 extern void fui_combo_set(void* combo, const char* text);
+extern void* fui_draggable(void* parent, const char* text, int64_t dropCbId, int64_t dragEndCbId);
+extern const char* fui_drop_get(void* view);
+extern void fui_animate_frame_curve(void* view, double x, double y, double w, double h, double dur, int64_t curve);
 extern void* fui_menu_new(const char* title);
 extern void fui_add_menu(void* menu);
 extern void fui_menu_item(void* menu, const char* title, const char* key, int64_t modifiers, int64_t cbId, int64_t arg);
@@ -93,6 +96,31 @@ static int gPass = 0, gFail = 0;
     if (cond) { gPass++; printf("ok: %s\n", name); } \
     else { gFail++; printf("FAIL: %s\n", name); } \
 } while (0)
+
+
+// Minimal NSDraggingInfo stub carrying a string pasteboard.
+@interface FakeDragInfo : NSObject <NSDraggingInfo> { NSPasteboard* _pb; }
+- (instancetype)initWithPasteboard:(NSPasteboard*)pb;
+@end
+@implementation FakeDragInfo
+- (instancetype)initWithPasteboard:(NSPasteboard*)pb { self = [super init]; _pb = pb; return self; }
+- (NSPasteboard*)draggingPasteboard { return _pb; }
+- (NSDragOperation)draggingOperation { return NSDragOperationCopy; }
+- (id<NSDraggingSource>)draggingSource { return nil; }
+- (NSPoint)draggingLocation { return NSZeroPoint; }
+- (NSRect)draggingFrame { return NSZeroRect; }
+- (NSInteger)draggingSequenceNumber { return 0; }
+- (NSImage*)draggedImage { return nil; }
+- (NSPoint)draggedImageLocation { return NSZeroPoint; }
+- (NSImage*)draggedImageForKey:(NSDraggingImageComponentKey)key { (void)key; return nil; }
+- (NSArray*)draggedImageComponents { return @[]; }
+- (NSPasteboard*)dragSourcePasteboard { return _pb; }
+- (id)dragSourceObject { return nil; }
+- (void)enumerateDraggingItemsWithOptions:(NSDraggingItemEnumerationOptions)opts
+    forEachHandler:(void (^)(NSDraggingItem*, NSInteger, BOOL*))handler { (void)opts; (void)handler; }
+- (NSInteger)numberOfValidItemsForDropAbove:(BOOL)above { (void)above; return 1; }
+- (NSRect)rectForItemAtIndex:(NSInteger)i { (void)i; return NSZeroRect; }
+@end
 
 int main(void) {
     @autoreleasepool {
@@ -281,6 +309,27 @@ int main(void) {
     before = gDispatchCount;
     [(NSComboBox*)cmb sendAction:[(NSComboBox*)cmb action] to:[(NSComboBox*)cmb target]];
     CHECK(gDispatchCount == before + 1 && gLastId == 72, "combo action dispatched");
+
+    // --- drag and drop destination ---
+    void* zone = fui_draggable(content, "hello.txt", 81, 82);
+    NSPasteboard* pb = [NSPasteboard pasteboardWithUniqueName];
+    [pb clearContents];
+    [pb setString:@"dropped-payload" forType:NSPasteboardTypeString];
+    FakeDragInfo* info = [[FakeDragInfo alloc] initWithPasteboard:pb];
+    before = gDispatchCount;
+    BOOL performed = [(NSView*)zone performDragOperation:(id<NSDraggingInfo>)info];
+    CHECK(performed && gDispatchCount == before + 1 && gLastId == 81,
+          "drop operation dispatched to Flint");
+    CHECK(strcmp(fui_drop_get(zone), "dropped-payload") == 0,
+          "dropped text readable via fui_drop_get");
+
+    // --- animation curve completes to target frame ---
+    NSView* av = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 50, 50)];
+    [content addSubview:av];
+    fui_animate_frame_curve(av, 120, 30, 60, 60, 0.25, 2);
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.2]];
+    CHECK(fabs([av frame].origin.x - 120) < 2.0 && fabs([av frame].size.width - 60) < 2.0,
+          "ease-out frame animation lands on target");
 
     printf("harness: %d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;
