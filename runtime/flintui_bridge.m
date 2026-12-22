@@ -624,6 +624,11 @@ extern void fui_dispatch_arg(int64_t id, int64_t arg);
     NSTableView* tv = (NSTableView*)[n object];
     fui_dispatch_arg(_cbId, (int64_t)[tv selectedRow]);
 }
+- (BOOL)tableView:(NSTableView*)tv shouldEditTableColumn:(NSTableColumn*)col row:(NSInteger)row {
+    (void)tv; (void)col; (void)row;
+    // Cells are read-only unless the app opted in (ui_set_list_editable).
+    return objc_getAssociatedObject(self, "fui.editable") ? YES : NO;
+}
 @end
 
 // Returns the scroll view wrapping the table; the data source rides along
@@ -634,6 +639,7 @@ void* fui_list_new(void* parent, int64_t cbId) {
     [col setWidth:200.0];
     [tv addTableColumn:col];
     [tv setHeaderView:nil];
+    [tv setFocusRingType:NSFocusRingTypeNone];
     FuiListDS* ds = [[FuiListDS alloc] init];
     [ds setItems:[NSArray array]];
     [ds setCbId:cbId];
@@ -971,7 +977,7 @@ void fui_set_tracking(void* view, double pts) {
 void* fui_split_view(void* parent, int64_t vertical) {
     NSSplitView* s = [[NSSplitView alloc] init];
     [s setVertical:vertical != 0];
-    [s setDividerStyle:NSSplitViewDividerStyleThin];
+    [s setDividerStyle:NSSplitViewDividerStylePaneSplitter];
     fui_add_to_parent((NSView*)parent, s);
     return (void*)s;
 }
@@ -1305,6 +1311,7 @@ void* fui_search_list_new(void* parent, const char* placeholder, int64_t cbId) {
     [col setWidth:300.0];
     [tv addTableColumn:col];
     [tv setHeaderView:nil];
+    [tv setFocusRingType:NSFocusRingTypeNone];
     FuiListDS* ds = [[FuiListDS alloc] init];
     [ds setItems:[NSArray array]];
     [ds setCbId:cbId];
@@ -1593,6 +1600,30 @@ void fui_set_field_action(void* view, int64_t cbId) {
     objc_setAssociatedObject(view, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
 }
 
+void fui_set_list_editable(void* scroll, int64_t editable) {
+    id ds = objc_getAssociatedObject(scroll, "fui.ds");
+    if (!ds) ds = objc_getAssociatedObject(scroll, "fui.tds");
+    if (ds)
+        objc_setAssociatedObject(ds, "fui.editable",
+            editable ? (id)YES : nil, OBJC_ASSOCIATION_ASSIGN);
+}
+
+void fui_list_select(void* scroll, int64_t idx) {
+    NSTableView* tv = (NSTableView*)[(NSScrollView*)scroll documentView];
+    if (idx < 0 || idx >= [tv numberOfRows]) return;
+    [tv selectRowIndexes:[NSIndexSet indexSetWithIndex:(NSUInteger)idx]
+        byExtendingSelection:NO];
+    [tv scrollRowToVisible:(NSInteger)idx];
+    // Selection highlight only paints while the table is key view;
+    // claim first responder so the active row reads as active.
+    NSWindow* w = [tv window];
+    if (w) [w makeFirstResponder:tv];
+}
+
+void fui_set_focus_ring(void* view, int64_t none) {
+    [(NSView*)view setFocusRingType:none ? NSFocusRingTypeNone : NSFocusRingTypeDefault];
+}
+
 void fui_set_window_title(void* win, const char* title) {
     [(NSWindow*)win setTitle:title ? [NSString stringWithUTF8String:title] : @""];
 }
@@ -1634,11 +1665,17 @@ void fui_set_window_size(void* win, double w, double h) {
     NSTableView* tv = (NSTableView*)[n object];
     fui_dispatch_arg(_cbId, (int64_t)[tv selectedRow]);
 }
+- (BOOL)tableView:(NSTableView*)tv shouldEditTableColumn:(NSTableColumn*)col row:(NSInteger)row {
+    (void)tv; (void)col; (void)row;
+    // Cells are read-only unless the app opted in (ui_set_list_editable).
+    return objc_getAssociatedObject(self, "fui.editable") ? YES : NO;
+}
 @end
 
 void* fui_table_new(void* parent, int64_t cbId) {
     NSTableView* tv = [[NSTableView alloc] init];
     [tv setRowHeight:26.0];
+    [tv setFocusRingType:NSFocusRingTypeNone];
     FuiTableDS* ds = [[FuiTableDS alloc] init];
     [ds setRows:[NSMutableArray array]];
     [ds setCbId:cbId];

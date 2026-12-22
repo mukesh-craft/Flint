@@ -149,6 +149,9 @@ extern "C" {
     fn fui_set_window_title(win: ptr, title: str)
     fn fui_set_list_bg(scroll: ptr)
     fn fui_set_field_action(view: ptr, cb_id: i64)
+    fn fui_set_list_editable(scroll: ptr, editable: i64)
+    fn fui_list_select(scroll: ptr, idx: i64)
+    fn fui_set_focus_ring(view: ptr, none: i64)
     fn fui_run()
 }
 
@@ -1015,6 +1018,23 @@ fn ui_set_field_action(field: ptr, cb: fn(i64) -> i64) {
     fui_set_field_action(field, id)
 }
 
+
+# Cell editing is OFF by default (tabs/rows are labels, not editors);
+# pass 1 to opt in per list/table.
+fn ui_set_list_editable(list: ptr, editable: i64) {
+    fui_set_list_editable(list, editable)
+}
+
+# Programmatically select a row (shows the active-row highlight).
+fn ui_list_select(list: ptr, idx: i64) {
+    fui_list_select(list, idx)
+}
+
+# Hide the keyboard focus ring (none=1) for chrome fields that have
+# their own border/highlight treatment.
+fn ui_set_focus_ring(view: ptr, none: i64) {
+    fui_set_focus_ring(view, none)
+}
 fn ui_run() {
     fui_run()
 }

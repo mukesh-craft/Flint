@@ -83,6 +83,7 @@ extern void fui_animate_frame_curve(void* view, double x, double y, double w, do
 extern void fui_set_window_title(void* win, const char* title);
 extern void* fui_textfield(void* parent, const char* placeholder);
 extern void fui_set_field_action(void* view, int64_t cbId);
+extern void* fui_search_list_new(void* parent, const char* placeholder, int64_t cbId);
 extern void* fui_menu_new(const char* title);
 extern void fui_add_menu(void* menu);
 extern void fui_menu_item(void* menu, const char* title, const char* key, int64_t modifiers, int64_t cbId, int64_t arg);
@@ -92,6 +93,7 @@ extern int64_t fui_perform_key(const char* key, int64_t modifiers);
 // (same class the bridge uses; selectors are what matter at runtime).
 @interface FuiListDS : NSObject
 @property (nonatomic, retain) NSArray* items;
+- (BOOL)tableView:(NSTableView*)tv shouldEditTableColumn:(NSTableColumn*)col row:(NSInteger)row;
 @end
 
 static int gPass = 0, gFail = 0;
@@ -343,6 +345,14 @@ int main(void) {
     before = gDispatchCount;
     [(NSTextField*)tf sendAction:[(NSTextField*)tf action] to:[(NSTextField*)tf target]];
     CHECK(gDispatchCount == before + 1 && gLastId == 91, "field action dispatched (Enter path)");
+
+    // --- list cells are read-only by default ---
+    void* anyList = fui_search_list_new(content, "S", 93);
+    NSScrollView* lsv = objc_getAssociatedObject(anyList, "fui.sv");
+    FuiListDS* lds = objc_getAssociatedObject(lsv, "fui.ds");
+    NSTableView* ltv = (NSTableView*)[lsv documentView];
+    CHECK([lds tableView:ltv shouldEditTableColumn:nil row:0] == NO,
+          "list cells non-editable by default");
 
     printf("harness: %d passed, %d failed\n", gPass, gFail);
     return gFail ? 1 : 0;

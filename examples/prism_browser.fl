@@ -143,6 +143,38 @@ fn show_error(msg: str) -> i64 {
     return 0
 }
 
+fn inject_ua(html: str) -> str {
+    sb = sb_new()
+    sb_append(sb, "<style>:root")
+    sb_append_char(sb, 123)
+    sb_append(sb, "color-scheme:dark")
+    sb_append_char(sb, 125)
+    sb_append(sb, "body")
+    sb_append_char(sb, 123)
+    sb_append(sb, "background:#18181b !important;color:#e4e4e7 !important;font-family:-apple-system,system-ui,sans-serif !important;font-size:16px;line-height:1.6")
+    sb_append_char(sb, 125)
+    sb_append(sb, "a")
+    sb_append_char(sb, 123)
+    sb_append(sb, "color:#60a5fa !important;text-decoration-color:#60a5fa")
+    sb_append_char(sb, 125)
+    sb_append(sb, "input,textarea,select")
+    sb_append_char(sb, 123)
+    sb_append(sb, "background:#27272a !important;color:#e4e4e7 !important;border:1px solid #3f3f46 !important;border-radius:8px !important;padding:6px 10px !important")
+    sb_append_char(sb, 125)
+    sb_append(sb, "img")
+    sb_append_char(sb, 123)
+    sb_append(sb, "border-radius:8px")
+    sb_append_char(sb, 125)
+    sb_append(sb, "pre")
+    sb_append_char(sb, 123)
+    sb_append(sb, "color:#7dd3fc")
+    sb_append_char(sb, 125)
+    sb_append(sb, "</style>")
+    style = sb_build(sb)
+    sb_free(sb)
+    str_concat(style, html)
+}
+
 fn load_current(raw_url: str) -> i64 {
     url = normalize_url(raw_url)
     if url_ok(url) == 0 {
@@ -161,7 +193,7 @@ fn load_current(raw_url: str) -> i64 {
     if is_error(html) == 1 || str_length(html) == 0 {
         return show_error(title)
     }
-    ui_web_load_html(g_web, html)
+    ui_web_load_html(g_web, inject_ua(html))
     ui_set_text(g_addr, url)
     mut list_label: str = ""
     if str_length(title) > 0 {
@@ -176,6 +208,7 @@ fn load_current(raw_url: str) -> i64 {
             g_hist_titles[g_hist_n] = list_label
             g_hist_n = g_hist_n + 1
             ui_list_append(g_hist_list, list_label)
+            ui_list_select(g_hist_list, g_hist_n - 1)
         }
     }
     return 0
@@ -222,6 +255,7 @@ fn tile(parent: ptr, symbol: str) -> ptr {
     t = ui_vstack(parent, 0.0)
     ui_set_background(t, 1.0, 1.0, 1.0, 0.07)
     ui_set_corner(t, 12.0)
+    ui_set_border(t, 1.0, 0.42, 0.42, 0.46)
     ui_set_size(t, 0.0, 44.0)
     ui_image_symbol(t, symbol)
     return t
@@ -256,6 +290,7 @@ fn main() -> i64 {
     g_addr = ui_text_field(pill, "Search or enter address")
     ui_set_background(g_addr, 0.0, 0.0, 0.0, 0.0)
     ui_set_field_action(g_addr, on_go)
+    ui_set_focus_ring(g_addr, 1)
     ui_set_stretch(g_addr)
     go_btn = ui_button(pill, "", on_go)
     ui_set_image_symbol(go_btn, "arrow.right.circle.fill")
@@ -266,6 +301,11 @@ fn main() -> i64 {
     ui_set_button_style(reload_btn, 1)
     ui_set_tooltip(reload_btn, "Reload (Cmd+R)")
     ui_spacer(header)
+    gear = ui_button(header, "", on_workspace)
+    ui_set_image_symbol(gear, "gearshape")
+    ui_set_button_style(gear, 1)
+    ui_set_tooltip(gear, "Settings")
+    ui_set_stack_distribution(header, 4)
     split = ui_split_view(root, 1)
     ui_set_stretch(split)
     g_side_pane = ui_vstack(split, 0.0)
@@ -286,12 +326,17 @@ fn main() -> i64 {
     tile(ess_row2, "photo")
     tile(ess_row2, "cart.fill")
     ws_row = ui_hstack(sidebar, 8.0)
+    ui_set_background(ws_row, 1.0, 1.0, 1.0, 0.06)
+    ui_set_corner(ws_row, 10.0)
+    ui_set_padding(ws_row, 9.0)
     dot = ui_color_box(ws_row, 0.98, 0.80, 0.25)
     ui_set_size(dot, 8.0, 8.0)
     ui_set_corner(dot, 4.0)
     ws_lbl = ui_text(ws_row, "Personal")
     ui_set_font(ws_lbl, 13.0, 2)
     ui_set_text_color(ws_lbl, 0.92, 0.92, 0.95)
+    ui_spacer(ws_row)
+    ui_image_symbol(ws_row, "chevron.down")
     lib = ui_text(sidebar, "OPEN TABS")
     ui_set_font(lib, 10.0, 2)
     ui_set_tracking(lib, 2.0)
@@ -313,14 +358,17 @@ fn main() -> i64 {
     ws1 = ui_button_a(wsbar, "", on_workspace, 1)
     ui_set_image_symbol(ws1, "house.fill")
     ui_set_button_style(ws1, 1)
+    ui_set_size(ws1, 36.0, 32.0)
     ui_set_background(ws1, 1.0, 1.0, 1.0, 0.14)
     ui_set_corner(ws1, 8.0)
     ws2 = ui_button_a(wsbar, "", on_workspace, 2)
     ui_set_image_symbol(ws2, "briefcase.fill")
     ui_set_button_style(ws2, 1)
+    ui_set_size(ws2, 36.0, 32.0)
     ws3 = ui_button_a(wsbar, "", on_workspace, 3)
     ui_set_image_symbol(ws3, "gamecontroller.fill")
     ui_set_button_style(ws3, 1)
+    ui_set_size(ws3, 36.0, 32.0)
     ui_spacer(sidebar)
     content_pane = ui_vstack(split, 0.0)
     ui_set_stack_alignment(content_pane, 3)
