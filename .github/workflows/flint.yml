@@ -147,7 +147,7 @@ jobs:
         with:
           msystem: MINGW64
           update: true
-          install: mingw-w64-x86_64-clang mingw-w64-x86_64-llvm mingw-w64-x86_64-python mingw-w64-x86_64-make mingw-w64-x86_64-rust mingw-w64-x86_64-curl git
+          install: mingw-w64-x86_64-clang mingw-w64-x86_64-llvm mingw-w64-x86_64-python mingw-w64-x86_64-make mingw-w64-x86_64-rust mingw-w64-x86_64-curl mingw-w64-x86_64-diffutils git
       - name: Build
         run: bash build.sh
       - name: "Windows array smoke (AOT + probes; diagnostic)"
@@ -179,7 +179,7 @@ jobs:
           printf 'fn main() -> i64 { a = array_alloc(3); a[0] = 1; a[1] = 2; a[2] = 3; return a[1] }\n' > ./p_allocidx.fl; rc=0; ./flintc.exe ./p_allocidx.fl || rc=$?; echo "ALLOCIDX_RC=$rc"
           ./flintc.exe --dump-tokens tests/t_hello.fl > ./cpp.txt 2>&1; echo "CPPDUMP_RC=$?"
           ./flintc.exe stage1/lexer.fl -- tests/t_hello.fl > ./fl.txt 2>&1; echo "FLLEX_RC=$?"
-          wc -c ./cpp.txt ./fl.txt; diff ./cpp.txt ./fl.txt | head -n 20; echo "LEXDIFF_RC=$?"
+          wc -c ./cpp.txt ./fl.txt; diff ./cpp.txt ./fl.txt | head -n 20 || true; echo "LEXDIFF_RC=$?"
           rc=0; stdbuf -o0 ./flintc.exe tests/t_flow.fl || rc=$?; echo "JIT_RC=$rc"
       - name: Smoke tests
         run: bash tests/run.sh ./flintc.exe
