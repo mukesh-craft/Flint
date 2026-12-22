@@ -49,6 +49,8 @@ extern "C" {
     fn fui_open_panel() -> str
     fn fui_save_panel(suggested: str) -> str
     fn fui_dump_hierarchy(win: ptr)
+    fn fui_hierarchy_text(win: ptr) -> str
+    fn fui_text_view(parent: ptr) -> ptr
     fn fui_set_enabled(view: ptr, enabled: i64)
     fn fui_set_tooltip(view: ptr, text: str)
     fn fui_set_border(view: ptr, width: f64, r: f64, g: f64, b: f64)
@@ -228,7 +230,7 @@ fn ui_set_padding(view: ptr, inset: f64) {
 }
 
 # Typography: system font at a point size and weight
-# (weight: 0 regular, 1 medium, 2 semibold, 3 bold).
+# (weight: 0 regular, 1 medium, 2 semibold, 3 bold, 4 monospace).
 fn ui_set_font(view: ptr, size: f64, weight: i64) {
     fui_set_font(view, size, weight)
 }
@@ -310,6 +312,16 @@ fn ui_set_window_min_size(win: ptr, w: f64, h: f64) {
     fui_set_window_min_size(win, w, h)
 }
 
+# Read-only multi-line text pane (scrolled); pair with ui_set_text.
+fn ui_text_view(parent: ptr) -> ptr {
+    return fui_text_view(parent)
+}
+
+# The window view tree as text (class, frame, hidden, label), for
+# building in-app inspector panes like examples/flintui_inspector.fl.
+fn ui_hierarchy_text(win: ptr) -> str {
+    return fui_hierarchy_text(win)
+}
 fn ui_run() {
     fui_run()
 }

@@ -141,10 +141,33 @@ void* fui_textfield(void* parent, const char* placeholder) {
     return (void*)t;
 }
 
+// Read-only multi-line text pane (scrolled). Returns the scroll view;
+// fui_set_text/fui_set_font unwrap it via the associated text view.
+void* fui_text_view(void* parent) {
+    NSTextView* tv = [[NSTextView alloc] init];
+    [tv setEditable:NO];
+    [tv setSelectable:YES];
+    [tv setRichText:NO];
+    NSScrollView* sv = [[NSScrollView alloc] init];
+    [sv setDocumentView:tv];
+    [sv setHasVerticalScroller:YES];
+    [sv setBorderType:NSLineBorder];
+    objc_setAssociatedObject(sv, "fui.tv", tv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    fui_add_to_parent((NSView*)parent, sv);
+    [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[sv.widthAnchor constraintEqualToConstant:480.0] setActive:YES];
+    [[sv.heightAnchor constraintEqualToConstant:280.0] setActive:YES];
+    return (void*)sv;
+}
+
 void fui_set_text(void* view, const char* text) {
     NSString* s = text ? [NSString stringWithUTF8String:text] : @"";
-    if ([(id)view isKindOfClass:[NSTextField class]])
+    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    if (tv) [tv setString:s];
+    else if ([(id)view isKindOfClass:[NSTextField class]])
         [(NSTextField*)view setStringValue:s];
+    else if ([(id)view isKindOfClass:[NSTextView class]])
+        [(NSTextView*)view setString:s];
     else if ([(id)view isKindOfClass:[NSButton class]])
         [(NSButton*)view setTitle:s];
 }
@@ -291,7 +314,7 @@ const char* fui_save_panel(const char* suggested) {
     return "";
 }
 
-static void fui_dump_rec(NSView* v, int depth) {
+static NSString* fui_node_line(NSView* v, int depth) {
     NSMutableString* pad = [NSMutableString string];
     for (int i = 0; i < depth; i++) [pad appendString:@"  "];
     NSString* extra = @"";
@@ -299,12 +322,18 @@ static void fui_dump_rec(NSView* v, int depth) {
         extra = [(NSTextField*)v stringValue];
     else if ([v isKindOfClass:[NSButton class]])
         extra = [(NSButton*)v title];
-    fprintf(stderr, "%s%s frame=(%.0f,%.0f %.0fx%.0f) hidden=%d %s\n",
-            [pad UTF8String], [NSStringFromClass([v class]) UTF8String],
+    return [NSString stringWithFormat:@"%@%@ frame=(%.0f,%.0f %.0fx%.0f) hidden=%d %@",
+            pad, NSStringFromClass([v class]),
             [v frame].origin.x, [v frame].origin.y,
             [v frame].size.width, [v frame].size.height,
-            [v isHidden] ? 1 : 0, [extra UTF8String]);
-    for (NSView* sub in [v subviews]) fui_dump_rec(sub, depth + 1);
+            [v isHidden] ? 1 : 0, extra];
+}
+
+static void fui_dump_rec(NSView* v, int depth, NSMutableString* out) {
+    NSString* line = fui_node_line(v, depth);
+    if (out) [out appendFormat:@"%@\n", line];
+    else fprintf(stderr, "%s\n", [line UTF8String]);
+    for (NSView* sub in [v subviews]) fui_dump_rec(sub, depth + 1, out);
 }
 
 void fui_dump_hierarchy(void* win) {
@@ -312,7 +341,18 @@ void fui_dump_hierarchy(void* win) {
     fprintf(stderr, "window '%s' frame=(%.0f,%.0f %.0fx%.0f)\n",
             [[w title] UTF8String], [w frame].origin.x, [w frame].origin.y,
             [w frame].size.width, [w frame].size.height);
-    if ([w contentView]) fui_dump_rec([w contentView], 1);
+    if ([w contentView]) fui_dump_rec([w contentView], 1, nil);
+}
+
+// Same tree as fui_dump_hierarchy, as a string for in-app inspectors.
+const char* fui_hierarchy_text(void* win) {
+    NSWindow* w = (NSWindow*)win;
+    NSMutableString* out = [NSMutableString stringWithFormat:
+        @"window '%@' frame=(%.0f,%.0f %.0fx%.0f)\n", [w title],
+        [w frame].origin.x, [w frame].origin.y,
+        [w frame].size.width, [w frame].size.height];
+    if ([w contentView]) fui_dump_rec([w contentView], 1, out);
+    return strdup([out UTF8String]);
 }
 
 
@@ -323,9 +363,20 @@ void fui_set_font(void* view, double size, int64_t weight) {
     if (weight == 1) w = NSFontWeightMedium;
     else if (weight == 2) w = NSFontWeightSemibold;
     else if (weight == 3) w = NSFontWeightBold;
-    NSFont* f = [NSFont systemFontOfSize:size weight:w];
-    if ([(id)view isKindOfClass:[NSTextField class]])
+    NSFont* f = weight == 4
+        ? [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightRegular]
+        : [NSFont systemFontOfSize:size weight:w];
+    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    if (tv) {
+        [tv setFont:f];
+        if ([[tv string] length] > 0)
+            [[tv textStorage] addAttribute:NSFontAttributeName value:f
+                range:NSMakeRange(0, [[tv string] length])];
+    }
+    else if ([(id)view isKindOfClass:[NSTextField class]])
         [(NSTextField*)view setFont:f];
+    else if ([(id)view isKindOfClass:[NSTextView class]])
+        [(NSTextView*)view setFont:f];
     else if ([(id)view isKindOfClass:[NSButton class]])
         [(NSButton*)view setFont:f];
 }

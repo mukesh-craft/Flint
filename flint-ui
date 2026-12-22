@@ -110,6 +110,7 @@ EOF
         [ -n "$sdk" ] && [ -d "$sdk" ] && echo "ok: macOS SDK ($sdk)" || { echo "FAIL: macOS SDK not found (xcode-select --install)"; fail=1; }
         [ -x ./flintc ] && echo "ok: ./flintc" || { echo "FAIL: ./flintc missing (run bash build.sh)"; fail=1; }
         if build_bridge; then echo "ok: flintui bridge compiles"; else echo "FAIL: bridge compile"; fail=1; fi
+        command -v codesign >/dev/null 2>&1 && echo "ok: codesign (package signing)" || echo "note: codesign missing (package will be unsigned)"
         n_tmpl=$(ls tools/templates/*.tmpl lib/flint/tools/templates/*.tmpl 2>/dev/null | wc -l | tr -d ' ')
         [ "$n_tmpl" -ge 3 ] && echo "ok: $n_tmpl app templates" || echo "note: templates missing (flint-ui new falls back to inline counter)"
         exit $fail
@@ -131,9 +132,19 @@ EOF
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>12.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
 </plist>
 EOF
+        sign_id="${FLINT_UI_SIGN_ID:--}"
+        if command -v codesign >/dev/null 2>&1; then
+            if codesign --force --deep --options runtime --timestamp=none -s "$sign_id" "$bundle" 2>/dev/null; then
+                codesign --verify "$bundle" 2>/dev/null && echo "signed: $bundle (identity: $sign_id)" || echo "note: codesign verify failed for $bundle"
+            else
+                echo "note: codesign failed (continuing unsigned)"
+            fi
+        fi
         echo "created $bundle -- open it with: open $bundle"
         ;;
     watch)

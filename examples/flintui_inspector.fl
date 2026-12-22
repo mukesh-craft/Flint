@@ -1,0 +1,35 @@
+# Flint UI Inspector -- the live view tree of this window, in the app.
+#
+# ui_hierarchy_text() returns the native hierarchy (class, frame,
+# hidden state, label text) as a string; the Refresh button re-reads
+# it so the pane always shows the current tree -- the same dump
+# ui_dump_hierarchy prints to stderr, but visible in the GUI.
+#
+# Build and run: ./flint-ui run examples/flintui_inspector.fl
+
+import "std.flintui"
+
+mut g_win: ptr = ""
+mut g_tv: ptr = ""
+
+fn on_refresh(_x: i64) -> i64 {
+    ui_set_text(g_tv, ui_hierarchy_text(g_win))
+    return 0
+}
+
+fn main() -> i64 {
+    g_win = ui_app_sized("Flint UI Inspector", 640.0, 480.0)
+    ui_set_window_min_size(g_win, 480.0, 320.0)
+    root = ui_vstack(ui_content(g_win), 12.0)
+    ui_set_padding(root, 24.0)
+    title = ui_text(root, "Live view hierarchy")
+    ui_set_font(title, 20.0, 2)
+    g_tv = ui_text_view(root)
+    ui_set_font(g_tv, 11.0, 4)
+    btn = ui_button(root, "Refresh hierarchy", on_refresh)
+    ui_set_accent(btn)
+    ui_set_tooltip(btn, "Re-read the native view tree")
+    on_refresh(0)
+    ui_run()
+    return 0
+}
