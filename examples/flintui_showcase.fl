@@ -1,0 +1,68 @@
+# Flint UI Showcase -- sidebar navigation switching between panels.
+# The list selection callback shows exactly one content panel; bound
+# texts keep every panel's state live without manual view updates.
+#
+# Build and run (from the repository root):
+#   ./flint-ui run examples/flintui_showcase.fl
+# or directly:
+#   ./flintc --lib-path . examples/flintui_showcase.fl --link "-framework AppKit flintui_bridge.o" -o /tmp/flintui_showcase && /tmp/flintui_showcase
+
+import "std.flintui"
+
+mut g_count: i64 = 0
+mut g_p0: ptr = ""
+mut g_p1: ptr = ""
+mut g_p2: ptr = ""
+
+fn count_text() -> str {
+    cs = i64_to_string(g_count)
+    return "Count: {cs}"
+}
+
+fn on_increase() -> i64 {
+    g_count = g_count + 1
+    return 0
+}
+
+fn on_decrease() -> i64 {
+    g_count = g_count - 1
+    return 0
+}
+
+fn hide_unless(idx: i64, mine: i64) -> i64 {
+    if idx == mine {
+        return 0
+    }
+    return 1
+}
+
+fn on_select(idx: i64) -> i64 {
+    ui_set_hidden(g_p0, hide_unless(idx, 0))
+    ui_set_hidden(g_p1, hide_unless(idx, 1))
+    ui_set_hidden(g_p2, hide_unless(idx, 2))
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Flint UI Showcase", 720.0, 480.0)
+    root = ui_hstack(ui_content(win), 0.0)
+    sidebar = ui_vstack(root, 8.0)
+    ui_text(sidebar, "Flint UI")
+    ui_list(sidebar, ["Counter", "Demo", "About"], on_select)
+    content = ui_vstack(root, 12.0)
+    g_p0 = ui_vstack(content, 12.0)
+    ui_text_bind(g_p0, count_text)
+    row = ui_hstack(g_p0, 12.0)
+    ui_button(row, "Decrease", on_decrease)
+    ui_button(row, "Increase", on_increase)
+    g_p1 = ui_vstack(content, 12.0)
+    ui_text(g_p1, "Demo panel")
+    ui_text(g_p1, "Slider, toggle and progress live in flintui_demo.fl")
+    ui_set_hidden(g_p1, 1)
+    g_p2 = ui_vstack(content, 12.0)
+    ui_text(g_p2, "About Flint UI")
+    ui_text(g_p2, "Native macOS UI, declared in Flint.")
+    ui_set_hidden(g_p2, 1)
+    ui_run()
+    return 0
+}

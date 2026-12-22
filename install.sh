@@ -36,7 +36,7 @@ if [ -x "$SRC/bin/flintc" ] && [ -f "$SRC/lib/flint/runtime.o" ]; then
         rm -rf "$PREFIX/bin" "$PREFIX/lib"
         cp -R "$SRC/bin" "$PREFIX/bin"
         cp -R "$SRC/lib" "$PREFIX/lib"
-        for f in install.sh LICENSE; do
+        for f in install.sh LICENSE flint-ui; do
             [ -f "$SRC/$f" ] && cp "$SRC/$f" "$PREFIX/$f" || true
         done
     fi
@@ -49,7 +49,7 @@ else
     }
     echo "install: build tree in $SRC"
     mkdir -p "$PREFIX/bin" "$PREFIX/lib/flint/std"
-    for b in flintc flint flint-fmt flint-doc; do
+    for b in flintc flint flint-fmt flint-doc flint-ui; do
         if [ -f "$SRC/$b" ]; then cp "$SRC/$b" "$PREFIX/bin/$b"; fi
     done
     if [ -f "$SRC/editors/vscode/bin/flint-lsp" ]; then
@@ -78,7 +78,7 @@ chmod +x "$PREFIX/bin/"* 2>/dev/null || true
 if [ "$NO_LINKS" != "1" ]; then
     LINKDIR="$HOME/.local/bin"
     mkdir -p "$LINKDIR"
-    for b in flintc flint flint-fmt flint-lsp; do
+    for b in flintc flint flint-fmt flint-lsp flint-ui; do
         [ -x "$PREFIX/bin/$b" ] || continue
         target="$LINKDIR/$b"
         if [ -e "$target" ] && [ ! -L "$target" ]; then

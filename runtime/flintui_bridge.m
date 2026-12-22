@@ -224,4 +224,75 @@ void fui_set_padding(void* view, double inset) {
     [(NSLayoutConstraint*)cons[2] setConstant:inset];       // left
     [(NSLayoutConstraint*)cons[3] setConstant:-inset];      // right
 }
+// ---- List (single-column table) -------------------------------------------
+// Flint owns the items and the callback; the bridge only holds strings
+// and forwards selection changes by integer id (fui_dispatch_arg).
+extern void fui_dispatch_arg(int64_t id, int64_t arg);
+
+@interface FuiListDS : NSObject <NSTableViewDataSource, NSTableViewDelegate> {
+    NSArray* _items;
+    int64_t _cbId;
+}
+@property (nonatomic, retain) NSArray* items;
+@property (nonatomic, assign) int64_t cbId;
+@end
+
+@implementation FuiListDS
+@synthesize items = _items;
+@synthesize cbId = _cbId;
+- (NSInteger)numberOfRowsInTableView:(NSTableView*)tv {
+    (void)tv;
+    return (NSInteger)[_items count];
+}
+- (id)tableView:(NSTableView*)tv
+    objectValueForTableColumn:(NSTableColumn*)col row:(NSInteger)row {
+    (void)tv; (void)col;
+    return _items[(NSUInteger)row];
+}
+- (void)tableViewSelectionDidChange:(NSNotification*)n {
+    NSTableView* tv = (NSTableView*)[n object];
+    fui_dispatch_arg(_cbId, (int64_t)[tv selectedRow]);
+}
+@end
+
+// Returns the scroll view wrapping the table; the data source rides along
+// as an associated object so appends find it later.
+void* fui_list_new(void* parent, int64_t cbId) {
+    NSTableView* tv = [[NSTableView alloc] init];
+    NSTableColumn* col = [[NSTableColumn alloc] initWithIdentifier:@"col"];
+    [col setWidth:200.0];
+    [tv addTableColumn:col];
+    [tv setHeaderView:nil];
+    FuiListDS* ds = [[FuiListDS alloc] init];
+    [ds setItems:[NSArray array]];
+    [ds setCbId:cbId];
+    [tv setDataSource:ds];
+    [tv setDelegate:ds];
+    NSScrollView* sv = [[NSScrollView alloc] init];
+    [sv setDocumentView:tv];
+    [sv setHasVerticalScroller:YES];
+    [sv setBorderType:NSNoBorder];
+    objc_setAssociatedObject(sv, "fui.ds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    fui_add_to_parent((NSView*)parent, sv);
+    // Fixed sidebar-friendly width (the scroll view otherwise hugs to a
+    // sliver inside the stack).
+    [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[sv.widthAnchor constraintEqualToConstant:180.0] setActive:YES];
+    return (void*)sv;
+}
+
+void fui_list_append(void* scrollView, const char* text) {
+    FuiListDS* ds = objc_getAssociatedObject(scrollView, "fui.ds");
+    if (!ds) return;
+    NSMutableArray* next = [NSMutableArray arrayWithArray:[ds items]];
+    [next addObject:text ? [NSString stringWithUTF8String:text] : @""];
+    [ds setItems:next];
+    NSScrollView* sv = (NSScrollView*)scrollView;
+    [(NSTableView*)[sv documentView] reloadData];
+}
+
+void fui_set_hidden(void* view, int64_t hidden) {
+    [(NSView*)view setHidden:hidden != 0];
+}
+
 

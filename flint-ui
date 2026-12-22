@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# flint-ui -- build and run Flint UI applications (macOS).
+#
+#   flint-ui new <Name>        scaffold apps/<Name>/main.fl
+#   flint-ui build <file.fl> [out]   compile + link a Flint UI app
+#   flint-ui run <file.fl>     build and launch
+#   flint-ui doctor            check clang / SDK / compiler / bridge
+#   flint-ui package <file.fl> <AppName>   build a .app bundle
+#
+# Commands are intentionally short. The bridge object is rebuilt when
+# runtime/flintui_bridge.m is newer than flintui_bridge.o.
+set -u
+
+SCRIPT="$0"
+while [ -L "$SCRIPT" ]; do
+    TARGET="$(readlink "$SCRIPT")"
+    case "$TARGET" in
+        /*) SCRIPT="$TARGET" ;;
+        *) SCRIPT="$(dirname "$SCRIPT")/$TARGET" ;;
+    esac
+done
+ROOT="$(cd "$(dirname "$SCRIPT")" && pwd)"
+cd "$ROOT" || exit 1
+
+usage() {
+    echo "usage: flint-ui <new NAME | build FILE [OUT] | run FILE | doctor | package FILE APPNAME>"
+}
+
+build_bridge() {
+    if [ ! -f flintui_bridge.o ] || [ runtime/flintui_bridge.m -nt flintui_bridge.o ]; then
+        clang -c runtime/flintui_bridge.m -o flintui_bridge.o || return 1
+    fi
+}
+
+cmd_build() {
+    file="${1:-}"
+    [ -n "$file" ] || { usage; return 1; }
+    out="${2:-}"
+    if [ -z "$out" ]; then
+        base="$(basename "$file" .fl)"
+        out=".flint/bin/$base"
+        mkdir -p .flint/bin
+    fi
+    build_bridge || return 1
+    ./flintc --lib-path . "$file" --link "-framework AppKit flintui_bridge.o" -o "$out"
+}
+
+case "${1:-}" in
+    new)
+        name="${2:-}"
+        [ -n "$name" ] || { usage; exit 1; }
+        mkdir -p "apps/$name"
+        cat > "apps/$name/main.fl" <<EOF
+import "std.flintui"
+
+mut g_count: i64 = 0
+
+fn count_text() -> str {
+    cs = i64_to_string(g_count)
+    return "Count: {cs}"
+}
+
+fn on_increase() -> i64 {
+    g_count = g_count + 1
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app("$name")
+    root = ui_vstack(ui_content(win), 12.0)
+    ui_set_padding(root, 24.0)
+    ui_text_bind(root, count_text)
+    ui_button(root, "Increase", on_increase)
+    ui_run()
+    return 0
+}
+EOF
+        echo "created apps/$name/main.fl -- run it with: flint-ui run apps/$name/main.fl"
+        ;;
+    build)
+        cmd_build "${2:-}" "${3:-}"
+        ;;
+    run)
+        file="${2:-}"
+        [ -n "$file" ] || { usage; exit 1; }
+        base="$(basename "$file" .fl)"
+        out=".flint/bin/$base"
+        mkdir -p .flint/bin
+        cmd_build "$file" "$out" || exit 1
+        exec "./$out"
+        ;;
+    doctor)
+        fail=0
+        command -v clang >/dev/null 2>&1 && echo "ok: clang" || { echo "FAIL: clang not found"; fail=1; }
+        sdk="$(xcrun --show-sdk-path 2>/dev/null)"
+        [ -n "$sdk" ] && [ -d "$sdk" ] && echo "ok: macOS SDK ($sdk)" || { echo "FAIL: macOS SDK not found (xcode-select --install)"; fail=1; }
+        [ -x ./flintc ] && echo "ok: ./flintc" || { echo "FAIL: ./flintc missing (run bash build.sh)"; fail=1; }
+        if build_bridge; then echo "ok: flintui bridge compiles"; else echo "FAIL: bridge compile"; fail=1; fi
+        exit $fail
+        ;;
+    package)
+        file="${2:-}"; app="${3:-}"
+        [ -n "$file" ] && [ -n "$app" ] || { usage; exit 1; }
+        bundle="apps/$app.app"
+        mkdir -p "$bundle/Contents/MacOS"
+        cmd_build "$file" "$bundle/Contents/MacOS/$app" || exit 1
+        cat > "$bundle/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>$app</string>
+    <key>CFBundleName</key><string>$app</string>
+    <key>CFBundleIdentifier</key><string>flint.$app</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>LSMinimumSystemVersion</key><string>12.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+        echo "created $bundle -- open it with: open $bundle"
+        ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac

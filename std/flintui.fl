@@ -36,11 +36,18 @@ extern "C" {
     fn fui_get_double(view: ptr) -> f64
     fn fui_set_padding(view: ptr, inset: f64)
     fn fui_set_frame(view: ptr, x: f64, y: f64, w: f64, h: f64)
+    fn fui_list_new(parent: ptr, cb_id: i64) -> ptr
+    fn fui_list_append(scroll: ptr, text: str)
+    fn fui_set_hidden(view: ptr, hidden: i64)
     fn fui_run()
 }
 
 fn noop() -> i64 {
     return 0
+}
+
+fn noop_arg(x: i64) -> i64 {
+    return x
 }
 
 fn empty_text() -> str {
@@ -57,6 +64,10 @@ mut g_bound_views: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", 
 mut g_bound_fns: [fn() -> str] = [empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text, empty_text]
 mut g_bound_n: i64 = 0
 
+# Selection-callback registry for lists (indexed dispatch).
+mut g_list_cbs: [fn(i64) -> i64] = [noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg]
+mut g_next_list: i64 = 0
+
 fn ui_refresh_all() -> i64 {
     mut i: i64 = 0
     while i < g_bound_n {
@@ -71,6 +82,15 @@ fn ui_refresh_all() -> i64 {
 fn fui_dispatch(id: i64) -> i64 {
     cb = g_cbs[id]
     r = cb()
+    ui_refresh_all()
+    return r
+}
+
+# Bridge entry point for list selection: calls the indexed callback with
+# the selected row, then refreshes bound texts like any other dispatch.
+fn fui_dispatch_arg(id: i64, arg: i64) -> i64 {
+    cb = g_list_cbs[id]
+    r = cb(arg)
     ui_refresh_all()
     return r
 }
@@ -177,3 +197,24 @@ fn ui_set_frame(view: ptr, x: f64, y: f64, w: f64, h: f64) {
 fn ui_run() {
     fui_run()
 }
+# Single-column list from a Flint string array. The callback receives
+# the selected row index (or -1 when the selection clears).
+fn ui_list(parent: ptr, items: [str], cb: fn(i64) -> i64) -> ptr {
+    id = g_next_list
+    g_next_list = g_next_list + 1
+    g_list_cbs[id] = cb
+    lst = fui_list_new(parent, id)
+    mut i: i64 = 0
+    n = array_len(items)
+    while i < n {
+        fui_list_append(lst, items[i])
+        i = i + 1
+    }
+    return lst
+}
+
+# Hide or show a view (navigation panel switching, collapsible sections).
+fn ui_set_hidden(view: ptr, hidden: i64) {
+    fui_set_hidden(view, hidden)
+}
+
