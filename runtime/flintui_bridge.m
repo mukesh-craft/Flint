@@ -196,7 +196,7 @@ static BOOL fuiSuppressTextChange = NO;
     if (filterScroll) {
         NSString* q = [[field stringValue] lowercaseString];
         NSMutableArray* all = objc_getAssociatedObject(filterScroll, "fui.allitems");
-        FuiListDS* ds = objc_getAssociatedObject(filterScroll, "fui.ds");
+        id ds = objc_getAssociatedObject(filterScroll, "fui.ds"); // FuiListDS defined below
         NSMutableArray* shown = [NSMutableArray array];
         for (NSString* item in all) {
             if ([q length] == 0 ||

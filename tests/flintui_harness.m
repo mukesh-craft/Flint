@@ -1,0 +1,216 @@
+// flintui_harness.m -- headless bridge-API regression tests.
+//
+// Links the real flintui_bridge.o with a recording stub for the
+// Flint-side dispatcher, then drives every major API the way Flint
+// code does: dispatch (segmented/menu/buttons), search filtering,
+// table/grid/tab/popover/toolbar state, gradients, corner images,
+// split and scroll construction. No pixels required; windows are
+// created but never shown. Exit code is the failure count.
+
+#import <AppKit/AppKit.h>
+#import <objc/runtime.h>
+#include <stdio.h>
+#include <string.h>
+
+// ---- recording stub for the Flint-side dispatcher -----------------------
+static int64_t gLastId = -1;
+static int64_t gLastArg = -99;
+static int gDispatchCount = 0;
+void fui_dispatch_arg(int64_t id, int64_t arg) {
+    gLastId = id;
+    gLastArg = arg;
+    gDispatchCount++;
+}
+
+// ---- bridge API under test ---------------------------------------------
+extern void* fui_app_new(const char* title, double w, double h);
+extern void* fui_window_content(void* win);
+extern void* fui_vstack(void* parent, double spacing);
+extern void* fui_hstack(void* parent, double spacing);
+extern void* fui_set_text(void* view, const char* text);
+extern const char* fui_get_text(void* view);
+extern void fui_set_corner(void* view, double radius);
+extern void fui_set_gradient(void* view, double r1, double g1, double b1,
+                             double r2, double g2, double b2, int64_t horiz);
+extern void* fui_image_view(void* parent, const char* path);
+extern void* fui_text_view_editable(void* parent, int64_t cbId);
+extern void* fui_toolbar_new(void* win);
+extern void* fui_toolbar_attach(void* tb);
+extern void* fui_toolbar_button(void* tb, const char* label, const char* symbol, int64_t cbId, int64_t arg);
+extern void* fui_toolbar_search(void* tb, const char* placeholder, int64_t cbId);
+extern void* fui_tab_view(void* parent, int64_t cbId);
+extern void* fui_tab_add(void* tabView, const char* title);
+extern void fui_tab_select(void* tabView, int64_t idx);
+extern void* fui_scroll_view(void* parent, double spacing);
+extern void* fui_split_view(void* parent, int64_t vertical);
+extern void* fui_segmented_new(void* parent, int64_t cbId);
+extern void fui_segmented_add(void* seg, const char* label);
+extern int64_t fui_segmented_get(void* seg);
+extern void fui_segmented_select(void* seg, int64_t idx);
+extern void* fui_search_list_new(void* parent, const char* placeholder, int64_t cbId);
+extern void* fui_search_field(void* stack);
+extern void fui_search_list_add(void* stack, const char* text);
+extern void fui_search_apply(void* stack);
+extern void* fui_table_new(void* parent, int64_t cbId);
+extern void fui_table_add_column(void* scroll, const char* title, double width);
+extern void fui_table_add_row(void* scroll, const char* text);
+extern void* fui_grid_new(void* parent, int64_t cbId);
+extern void fui_grid_add_item(void* scroll, const char* icon, const char* title);
+extern void* fui_popover_new(int64_t cbId);
+extern void* fui_popover_content(void* pop);
+extern void fui_popover_close(void* pop);
+extern void* fui_menu_new(const char* title);
+extern void fui_add_menu(void* menu);
+extern void fui_menu_item(void* menu, const char* title, const char* key, int64_t modifiers, int64_t cbId, int64_t arg);
+extern int64_t fui_perform_key(const char* key, int64_t modifiers);
+
+// Minimal redeclaration so the harness can read list data sources
+// (same class the bridge uses; selectors are what matter at runtime).
+@interface FuiListDS : NSObject
+@property (nonatomic, retain) NSArray* items;
+@end
+
+static int gPass = 0, gFail = 0;
+#define CHECK(cond, name) do { \
+    if (cond) { gPass++; printf("ok: %s\n", name); } \
+    else { gFail++; printf("FAIL: %s\n", name); } \
+} while (0)
+
+int main(void) {
+    @autoreleasepool {
+    [NSApplication sharedApplication];
+    void* win = fui_app_new("Harness", 800, 600);
+    NSView* content = (NSView*)fui_window_content(win);
+    CHECK(content != nil, "window content view");
+
+    // --- segmented control + dynamic dispatch arg ---
+    void* seg = fui_segmented_new(content, 42);
+    fui_segmented_add(seg, "All");
+    fui_segmented_add(seg, "Active");
+    fui_segmented_add(seg, "Away");
+    fui_segmented_select(seg, 2);
+    CHECK(fui_segmented_get(seg) == 2, "segmented select/get");
+    int before = gDispatchCount;
+    NSSegmentedControl* segCtl = (NSSegmentedControl*)seg;
+    [segCtl sendAction:[segCtl action] to:[segCtl target]];
+    CHECK(gDispatchCount == before + 1 && gLastId == 42 && gLastArg == 2,
+          "segmented action dispatches live selection");
+
+    // --- menu shortcut via performKeyEquivalent ---
+    void* menu = fui_menu_new("File");
+    fui_add_menu(menu);
+    fui_menu_item(menu, "Ping", "p", 1048576, 77, 0);
+    before = gDispatchCount;
+    int64_t handled = fui_perform_key("p", 1048576);
+    CHECK(handled == 1 && gDispatchCount == before + 1 && gLastId == 77,
+          "Cmd+P menu dispatch via performKeyEquivalent");
+    CHECK(fui_perform_key("z", 1048576) == 0, "unbound shortcut unhandled");
+
+    // --- searchable list filtering (bridge-side) ---
+    void* list = fui_search_list_new(content, "Search", 7);
+    fui_search_list_add(list, "Mukesh - Active");
+    fui_search_list_add(list, "Ada - Active");
+    fui_search_list_add(list, "Grace - Away");
+    fui_search_list_add(list, "Alan - Active");
+    NSScrollView* sv = objc_getAssociatedObject(list, "fui.sv");
+    FuiListDS* ds = objc_getAssociatedObject(sv, "fui.ds");
+    CHECK([[ds items] count] == 4, "search list initial items");
+    NSSearchField* field = (NSSearchField*)fui_search_field(list);
+    [field setStringValue:@"da"];
+    fui_search_apply(list);
+    CHECK([[ds items] count] == 1 &&
+          [[[ds items] objectAtIndex:0] containsString:@"Ada"],
+          "search apply filters to Ada");
+    // Live path: delegate controlTextDidChange filters + dispatches.
+    [field setStringValue:@"a"];
+    before = gDispatchCount;
+    NSNotification* n = [NSNotification notificationWithName:NSTextDidChangeNotification object:field];
+    [[field delegate] controlTextDidChange:n];
+    CHECK([[ds items] count] == 4, "live filter with 'a' matches all 4");
+    CHECK(gDispatchCount == before + 1 && gLastId == 7,
+          "search typing dispatched to Flint callback");
+
+    // --- multi-column table ---
+    void* tbl = fui_table_new(content, 9);
+    fui_table_add_column(tbl, "Name", 160);
+    fui_table_add_column(tbl, "Status", 160);
+    fui_table_add_row(tbl, "Ada|Active");
+    fui_table_add_row(tbl, "Grace|Away");
+    NSTableView* tvp = (NSTableView*)[(NSScrollView*)tbl documentView];
+    CHECK([tvp numberOfRows] == 2, "table rows");
+    CHECK([[tvp tableColumns] count] == 2, "table columns");
+
+    // --- grid ---
+    void* grid = fui_grid_new(content, 11);
+    fui_grid_add_item(grid, "symbol:star.fill", "Favorites");
+    fui_grid_add_item(grid, "examples/assets/hero-final.jpg", "Photo");
+    NSCollectionView* cv = (NSCollectionView*)[(NSScrollView*)grid documentView];
+    CHECK([[cv dataSource] collectionView:cv numberOfItemsInSection:0] == 2,
+          "grid items");
+
+    // --- popover construction ---
+    void* pop = fui_popover_new(13);
+    NSView* pc = (NSStackView*)fui_popover_content(pop);
+    CHECK(pc != nil && [pc isKindOfClass:[NSStackView class]], "popover content stack");
+    fui_popover_close(pop); // no crash when never shown
+
+    // --- toolbar ---
+    void* tb = fui_toolbar_new(win);
+    fui_toolbar_button(tb, "Theme", "paintpalette", 21, 0);
+    fui_toolbar_search(tb, "Search", 22);
+    fui_toolbar_attach(tb);
+    CHECK([(NSWindow*)win toolbar] == (NSToolbar*)tb, "toolbar attached to window");
+    NSArray* ids = [[(NSToolbar*)tb delegate] toolbarDefaultItemIdentifiers:(NSToolbar*)tb];
+    CHECK([ids count] == 2, "toolbar has button+search identifiers");
+
+    // --- tabs + async select ---
+    void* tabs = fui_tab_view(content, 31);
+    fui_tab_add(tabs, "One");
+    fui_tab_add(tabs, "Two");
+    CHECK([[(NSTabView*)tabs tabViewItems] count] == 2, "tab count");
+    before = gDispatchCount;
+    fui_tab_select(tabs, 1);
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+    CHECK([[[(NSTabView*)tabs selectedTabViewItem] label] isEqualToString:@"Two"],
+          "async tab select sticks");
+    CHECK(gDispatchCount > before && gLastArg == 1, "tab selection dispatched");
+
+    // --- split + scroll construction ---
+    void* split = fui_split_view(content, 1);
+    fui_vstack(split, 8);
+    fui_vstack(split, 8);
+    CHECK([[(NSSplitView*)split subviews] count] >= 2, "split panes");
+    void* sc = fui_scroll_view(content, 10);
+    CHECK([(NSView*)sc isKindOfClass:[NSStackView class]], "scroll returns content stack");
+
+    // --- gradient replacement (no stacked layers) ---
+    NSView* gv = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 80)];
+    fui_set_gradient(gv, 1, 0, 0, 0, 0, 1, 1);
+    fui_set_gradient(gv, 0, 1, 0, 0, 0, 1, 0);
+    CHECK([[[gv layer] sublayers] count] >= 1, "gradient layer installed");
+
+    // --- corner on detached image view ---
+    NSView* detached = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+    void* iv = fui_image_view(detached, "examples/assets/hero-final.jpg");
+    fui_set_corner(iv, 12);
+    CHECK([(NSView*)iv layer] != nil &&
+          [(NSView*)iv layer].cornerRadius == 12 &&
+          [(NSImageView*)iv image] != nil,
+          "corner image view layer+image");
+
+    // --- editable text view get/set + change dispatch ---
+    void* ed = fui_text_view_editable(content, 55);
+    NSTextView* etv = objc_getAssociatedObject(ed, "fui.tv");
+    CHECK(etv != nil && [etv isEditable], "editable text view");
+    fui_set_text(ed, "hello harness");
+    CHECK(strcmp(fui_get_text(ed), "hello harness") == 0, "editor get/set text");
+    before = gDispatchCount;
+    NSNotification* en = [NSNotification notificationWithName:NSTextDidChangeNotification object:etv];
+    [[etv delegate] textDidChange:en];
+    CHECK(gDispatchCount == before + 1 && gLastId == 55,
+          "editor textDidChange dispatched");
+
+    printf("harness: %d passed, %d failed\n", gPass, gFail);
+    return gFail ? 1 : 0;
+    }
+}
