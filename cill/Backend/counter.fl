@@ -81,3 +81,205 @@ fn cill_kv_get(slot: i64) -> str {
     }
     return ""
 }
+
+# --- Milestone 5 services: async tasks, files, HTTP, database ---
+
+mut g_task_specs: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_task_statep: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_task_resultp: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_task_cancelp: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_task_tids: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_task_joined: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_task_used: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_db: i64 = 0
+
+mut g_task_inited: i64 = 0
+
+fn cill_init() -> i64 {
+    if g_task_inited == 1 {
+        return 1
+    }
+    g_task_specs = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    g_task_statep = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    g_task_resultp = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    g_task_cancelp = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    g_task_tids = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    g_task_joined = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    g_task_used = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    g_task_inited = 1
+    return 1
+}
+
+fn task_ensure() -> i64 {
+    if g_task_inited == 0 {
+        return cill_init()
+    }
+    return 1
+}
+
+fn cill_worker(specbits: i64) -> i64 {
+    spec = int_to_ptr(specbits)
+    target = vec_get(spec, 0)
+    statep = int_to_ptr(vec_get(spec, 1))
+    resultp = int_to_ptr(vec_get(spec, 2))
+    cancelp = int_to_ptr(vec_get(spec, 3))
+    mut steps: i64 = 2000000
+    if target < 0 {
+        steps = 200000000
+    }
+    mut acc: i64 = 0
+    mut i: i64 = 0
+    while i < steps {
+        acc = acc + i % 7
+        if i % 200000 == 0 {
+            if atomic_get(cancelp) == 1 {
+                atomic_set(statep, 3)
+                return acc
+            }
+        }
+        i = i + 1
+    }
+    mut v: i64 = target
+    if v < 0 {
+        v = -v
+    }
+    atomic_set(resultp, v * v)
+    atomic_set(statep, 2)
+    return v * v
+}
+
+fn cill_task_start(arg: i64) -> i64 {
+    task_ensure()
+    mut slot: i64 = 0
+    while slot < 16 {
+        if g_task_used[slot] == 0 {
+            statep = atomic_new(1)
+            resultp = atomic_new(0)
+            cancelp = atomic_new(0)
+            spec = vec_new()
+            vec_push(spec, arg)
+            vec_push(spec, statep)
+            vec_push(spec, resultp)
+            vec_push(spec, cancelp)
+            g_task_specs[slot] = ptr_to_int(spec)
+            g_task_statep[slot] = statep
+            g_task_resultp[slot] = resultp
+            g_task_cancelp[slot] = cancelp
+            g_task_joined[slot] = 0
+            g_task_used[slot] = 1
+            g_task_tids[slot] = thread_spawn("cill_worker", ptr_to_int(spec))
+            return slot
+        }
+        slot = slot + 1
+    }
+    return -1
+}
+
+fn cill_task_poll(id: i64) -> i64 {
+    task_ensure()
+    if id < 0 || id > 15 {
+        return -1
+    }
+    if g_task_used[id] == 0 {
+        return -1
+    }
+    statep = int_to_ptr(g_task_statep[id])
+    st = atomic_get(statep)
+    if st == 2 {
+        if g_task_joined[id] == 0 {
+            thread_join(g_task_tids[id])
+            g_task_joined[id] = 1
+        }
+        return 1
+    }
+    if st == 3 {
+        if g_task_joined[id] == 0 {
+            thread_join(g_task_tids[id])
+            g_task_joined[id] = 1
+        }
+        return 2
+    }
+    return 0
+}
+
+fn cill_task_result(id: i64) -> i64 {
+    task_ensure()
+    if id < 0 || id > 15 {
+        return 0
+    }
+    if g_task_used[id] == 0 {
+        return 0
+    }
+    return atomic_get(int_to_ptr(g_task_resultp[id]))
+}
+
+fn cill_task_cancel(id: i64) -> i64 {
+    task_ensure()
+    if id < 0 || id > 15 {
+        return -1
+    }
+    if g_task_used[id] == 0 {
+        return -1
+    }
+    if atomic_get(int_to_ptr(g_task_statep[id])) == 1 {
+        atomic_set(int_to_ptr(g_task_cancelp[id]), 1)
+        return 0
+    }
+    return -1
+}
+
+fn cill_file_read(path: str) -> str {
+    return read_file(path)
+}
+
+fn cill_file_write(path: str, text: str) -> i64 {
+    return write_file(path, text)
+}
+
+fn cill_http_get(url: str) -> str {
+    return http_get(url, 15000)
+}
+
+fn db_escape(s: str) -> str {
+    return str_replace(s, "'", "''")
+}
+
+fn cill_db_open(path: str) -> i64 {
+    if g_db >= 1 {
+        return g_db
+    }
+    g_db = sqlite_open(path)
+    if g_db >= 1 {
+        sqlite_exec(g_db, "CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+    }
+    return g_db
+}
+
+fn cill_db_set(key: str, value: str) -> i64 {
+    if g_db < 1 {
+        return -1
+    }
+    sql = str_concat("INSERT OR REPLACE INTO kv VALUES ('", str_concat(db_escape(key), str_concat("', '", str_concat(db_escape(value), "')"))))
+    return sqlite_exec(g_db, sql)
+}
+
+fn cill_db_get(key: str) -> str {
+    if g_db < 1 {
+        return ""
+    }
+    sql = str_concat("SELECT v FROM kv WHERE k='", str_concat(db_escape(key), "'"))
+    rows = sqlite_query(g_db, sql)
+    if rows >= 1 {
+        return sqlite_get(0, 0)
+    }
+    return ""
+}
+
+fn cill_db_close() -> i64 {
+    if g_db < 1 {
+        return -1
+    }
+    rc = sqlite_close(g_db)
+    g_db = 0
+    return rc
+}

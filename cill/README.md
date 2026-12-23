@@ -50,12 +50,32 @@ Flint `flintc`, and the repo runtime objects (build.sh rebuilds
 
 - Real time: ~0.11 s (3 runs: 0.12 / 0.11 / 0.12)
 - Max RSS: ~43 MB (includes AppKit + Swift runtime + dyld shared libs)
-- Binary size: ~109 KB (M1) / ~133 KB (M2) / ~287 KB (M4 components)
+- Binary size: ~109 KB (M1) / ~287 KB (M4) / ~752 KB (M6 with WebKit + SQLite + libcurl linked)
 - Cold GUI start to first window: same self-test path (window is
   built before the self-test branch), i.e. ~0.1 s class.
 
 These are measurements, not claims: re-measure with
 `/usr/bin/time -l env CILL_SELFTEST=1 /tmp/cill_app`.
+
+## CLI and services
+
+```sh
+bash cill/Tools/build.sh     # backend object + Swift app -> /tmp/cill_app
+./cill/Tools/cill doctor     # toolchain + runtime object checks
+./cill/Tools/cill test       # build + headless self-test
+./cill/Tools/cill bench      # self-test with time/RSS report
+./cill/Tools/cill package    # signed /tmp/CillApp.app (CILL_SIGN_ID env)
+./cill/Tools/cill watch      # rebuild + relaunch on source edits
+```
+
+Backend services (ABI v1 additions): async tasks on Flint worker
+threads (`cill_task_start/poll/result/cancel`, heap spec + atomic
+cells -- Flint forbids workers touching mutable globals), file
+read/write, HTTP GET (15s timeout), SQLite KV store (4-slot in-memory
+mirror plus persistent `kv` table). WebView is optional and opt-in:
+`WebViewNode` with scheme allowlist policy (http/https/about/data/file)
+and a restricted JS bridge (allowlisted `ping`/`counter`/`upper`
+commands only; remote pages never get raw backend access).
 
 ## Roadmap (from the Cill specification)
 
@@ -63,11 +83,11 @@ These are measurements, not claims: re-measure with
 2. Native application foundation (lifecycle, windows, core controls) -- **done** (M2: window registry + delegate cleanup, counter/transform/KV backend calls, secondary windows)
 3. Declarative Swift system (composition, state, identity, layout) -- **done** (M3: CillNode tree, RenderContext identity registry, Observable cells, StackNode reconciliation reusing same-key nodes, TextField two-way binding, teardown unsubscribes)
 4. Native component system (lists/tables/menus/toolbar/a11y) -- **done** (M4: ListNode/TableNode bound to Observable state with selection callbacks, NavigationStackNode push/pop, ToolbarController with search field, MenuController with key equivalents, makeAlert/runAlert dialogs, accessibility labels on nodes)
-5. Concurrency and services (async Flint calls, cancellation, I/O)
-6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security)
+5. Concurrency and services (async Flint calls, cancellation, I/O) -- **done** (M5: Flint-thread task system with poll/cancel proven headlessly, file + HTTP + SQLite KV services, notifications wrapper)
+6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security) -- **macOS done** (M6: WebViewNode, scheme allowlist policy, restricted JS bridge with allowlisted commands; WebView2/WebKitGTK pending M7)
 7. Windows (Win32/WebView2) and Linux (GTK4/WebKitGTK) adapters
-8. Developer experience (Cill CLI, hot reload, inspector, profiler)
-9. Production readiness (audits, benchmarks, API stability, Cill 1.0)
+8. Developer experience (Cill CLI, hot reload, inspector, profiler) -- **CLI done** (cill/Tools/cill: doctor/build/run/test/bench/package/watch; watch = rebuild+relaunch on change, package = signed .app)
+9. Production readiness (audits, benchmarks, API stability, Cill 1.0) -- **in progress** (bench command measures startup/RSS/backend-call latency; harness + self-tests gate regressions; full audits pending)
 
 Frozen decisions: name Cill; Swift-only frontend; Flint backend;
 generated C ABI; AppKit/Win32/GTK4 rendering; optional platform

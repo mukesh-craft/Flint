@@ -40,6 +40,34 @@ const char* cill_upper(const char* text);
 int64_t cill_kv_set(int64_t slot, const char* text);
 const char* cill_kv_get(int64_t slot);
 
+
+// --- Milestone 5 services ---
+// Async square task on a Flint worker thread. start returns a task id
+// (0..15, -1 when full). poll: 0 running, 1 done, 2 cancelled, -1 invalid.
+// result is valid after poll==1. cancel is cooperative. Borrowed results:
+// the numeric result is by value; string results below are borrowed
+// backend-owned storage (copy immediately in Swift via String(cString:)).
+// One-time backend initialization (array registries). Idempotent;
+// must be called before task APIs. Returns 1.
+int64_t cill_init(void);
+int64_t cill_task_start(int64_t arg);
+int64_t cill_task_poll(int64_t id);
+int64_t cill_task_result(int64_t id);
+int64_t cill_task_cancel(int64_t id);
+
+// Filesystem (backend-owned returned buffer; copy in Swift).
+const char* cill_file_read(const char* path);
+int64_t cill_file_write(const char* path, const char* text);
+
+// HTTP GET (15s timeout). NULL on failure; borrowed body on success.
+const char* cill_http_get(const char* url);
+
+// SQLite key-value store. open returns handle >= 1 or -1.
+int64_t cill_db_open(const char* path);
+int64_t cill_db_set(const char* key, const char* value);
+const char* cill_db_get(const char* key);
+int64_t cill_db_close(void);
+
 #ifdef __cplusplus
 }
 #endif

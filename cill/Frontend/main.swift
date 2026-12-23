@@ -14,6 +14,11 @@ final class FileScreen {
     let selection = Observable(-1)
     let detailName = Observable("")
     let detailRows = Observable<[[String]]>([])
+    let asyncText = Observable("async: idle")
+    let fileText = Observable("file: idle")
+    let dbText = Observable("db: idle")
+    let httpText = Observable("http: idle")
+    let webNode = WebViewNode("web")
     let toolbarController = ToolbarController()
     let menuController = MenuController()
     var nav: NavigationStackNode!
@@ -22,11 +27,37 @@ final class FileScreen {
     func buildRoot() -> StackNode {
         let itemsBox = items
         let selectionBox = selection
+        let asyncBox = asyncText
+        let fileBox = fileText
+        let dbBox = dbText
+        let httpBox = httpText
+        let web = webNode
         let titleBox = Observable("Files")
         let root = StackNode("root", spacing: 12) {
             [
                 TextNode("title", state: titleBox) { $0 },
                 ListNode("files", items: itemsBox, selection: selectionBox),
+                ButtonNode("async-btn", title: "Async square (7) via Flint") {
+                    Task { asyncBox.set("async: 7^2 = " + String(await cillAsyncSquare(7))) }
+                },
+                TextNode("async-out", state: asyncBox) { $0 },
+                ButtonNode("file-btn", title: "File roundtrip") {
+                    _ = cillWriteFile("/tmp/cill_note.txt", "hello from swift")
+                    fileBox.set("file: " + cillReadFile("/tmp/cill_note.txt"))
+                },
+                TextNode("file-out", state: fileBox) { $0 },
+                ButtonNode("db-btn", title: "DB roundtrip") {
+                    _ = cillDBOpen("/tmp/cill_demo.db")
+                    _ = cillDBSet("greeting", "from swift")
+                    dbBox.set("db: " + cillDBGet("greeting"))
+                },
+                TextNode("db-out", state: dbBox) { $0 },
+                ButtonNode("http-btn", title: "HTTP via Flint") {
+                    let body = cillHTTPGet("https://example.com")
+                    httpBox.set(body.contains("Example Domain") ? "http: example.com ok" : "http: failed")
+                },
+                TextNode("http-out", state: httpBox) { $0 },
+                web,
                 TextNode("sel", state: selectionBox) { "Selected: \($0)" },
             ]
         }
@@ -67,6 +98,7 @@ final class FileScreen {
             }
         })
         items.set(allItems)
+        webNode.load(urlString: "https://example.com")
         return view
     }
 
@@ -79,7 +111,7 @@ final class FileScreen {
 
 func makeWindow(screen: FileScreen) -> NSWindow {
     let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+        contentRect: NSRect(x: 0, y: 0, width: 980, height: 920),
         styleMask: [.titled, .closable, .miniaturizable, .resizable],
         backing: .buffered, defer: false)
     window.title = "Cill Files"
@@ -113,6 +145,7 @@ func makeWindow(screen: FileScreen) -> NSWindow {
 }
 
 let app = NSApplication.shared
+_ = cill_init()
 app.setActivationPolicy(.regular)
 let screen = FileScreen()
 let window = makeWindow(screen: screen)
@@ -154,6 +187,42 @@ if ProcessInfo.processInfo.environment["CILL_SELFTEST"] != nil {
     let escEvent = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
     let escHandled = NSApp.mainMenu?.performKeyEquivalent(with: escEvent) ?? false
     check(pushed && escHandled && screen.nav.depth == 1, "Esc shortcut pops navigation")
+    // M5 services: async tasks, files, database, HTTP, bench.
+    let sem = DispatchSemaphore(value: 0)
+    var asyncResult: Int64 = -1
+    Task { asyncResult = await cillAsyncSquare(7); sem.signal() }
+    _ = sem.wait(timeout: .now() + 10)
+    check(asyncResult == 49, "async square completes via Flint thread")
+    let longId = cill_task_start(-1)
+    _ = cill_task_cancel(longId)
+    var cst: Int64 = 0
+    var spins = 0
+    while cst == 0 && spins < 500 {
+        Thread.sleep(forTimeInterval: 0.01)
+        cst = cill_task_poll(longId)
+        spins += 1
+    }
+    check(cst == 2, "long task cancels cooperatively")
+    _ = cillWriteFile("/tmp/cill_note.txt", "hello from swift")
+    check(cillReadFile("/tmp/cill_note.txt") == "hello from swift", "file write/read roundtrip")
+    try? FileManager.default.removeItem(atPath: "/tmp/cill_test.db")
+    check(cillDBOpen("/tmp/cill_test.db") >= 1, "db opens")
+    _ = cillDBSet("greeting", "from swift")
+    check(cillDBGet("greeting") == "from swift", "db set/get roundtrip")
+    _ = cillDBClose()
+    let httpBody = cillHTTPGet("https://example.com")
+    check(httpBody.contains("Example Domain"), "http get via Flint backend")
+    let benchStart = DispatchTime.now()
+    var acc: Int64 = 0
+    for i in 0..<100000 { acc += cill_add(Int64(i), 1) }
+    let benchMs = Double(DispatchTime.now().uptimeNanoseconds - benchStart.uptimeNanoseconds) / 1_000_000.0
+    print("bench_add_100k_ms=\(Int(benchMs))")
+    check(acc > 0, "backend add bench completed")
+    // M6 webview policy + restricted JS bridge.
+    check(WebViewNode.decidePolicy(for: URL(string: "https://example.com")) == .allow, "webview allows https")
+    check(WebViewNode.decidePolicy(for: URL(string: "ftp://example.com")) == .cancel, "webview cancels ftp scheme")
+    check(screen.webNode.bridge.handleCommand(["cmd": "ping"]) == "pong", "js bridge ping")
+    check(screen.webNode.bridge.handleCommand(["cmd": "nope"]) == nil, "js bridge rejects unknown command")
     let alert = makeAlert(title: "About Cill", message: "M4 components", buttons: ["OK", "Cancel"])
     check(alert.buttons.count == 2, "alert dialog constructed with 2 buttons")
     print(failures == 0 ? "selftest ok" : "selftest FAILED")
