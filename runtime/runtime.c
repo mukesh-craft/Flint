@@ -1615,6 +1615,17 @@ int64_t flint_command(const char* cmd) {
 #endif
 }
 
+// The pipeline driver builds POSIX shell words. Never pass them to cmd.exe.
+int64_t flint_command_posix(const char* cmd) {
+#ifdef _WIN32
+    (void)cmd;
+    flint_set_err(1);
+    return -1;
+#else
+    return flint_command(cmd);
+#endif
+}
+
 char* flint_command_output(const char* cmd) {
     if (!cmd) { flint_set_err(1); return NULL; }
     if (cmd[0] == '\0' || strlen(cmd) > FLINT_MAX_CMD_LEN) { flint_set_err(1); return NULL; }
