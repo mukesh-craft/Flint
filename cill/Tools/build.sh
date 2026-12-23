@@ -13,7 +13,7 @@ echo "compiling Flint backend ..."
 ./flintc cill/Backend/counter.fl -o /tmp/cill_backend.o --no-run
 
 echo "compiling Swift frontend and linking ..."
-swiftc -O cill/Frontend/main.swift \
+swiftc -O cill/Frontend/main.swift cill/Frontend/Declarative.swift \
   -import-bridging-header cill/Frontend/BridgingHeader.h \
   /tmp/cill_backend.o runtime.o flint_aegis.o flint_util.o \
   -o /tmp/cill_app

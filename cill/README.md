@@ -1,10 +1,10 @@
 # Cill -- Swift frontend. Flint backend. Native everywhere.
 
-Status: **Milestone 2** (application foundation: lifecycle, multi-window,
-core controls wired to Flint backend services). Milestone 1 was the
-ABI prototype; its dead-button bug (discarded controller released by
-ARC, weak button target) is fixed by holding a strong controller
-for the app lifetime -- proven by the self-test click path.
+Status: **Milestone 3** (declarative Swift system: observable state,
+identity-keyed reconciliation, two-way binding, lifecycle teardown).
+M2 shipped the application foundation; its dead-button bug (discarded
+controller released by ARC, weak button target) is fixed by holding
+a strong controller for the app lifetime.
 Flint UI work is paused; Cill is the active framework direction.
 TypeScript is not part of the Cill roadmap. Web content is an optional
 embedded subsystem (platform WebView), never the main interface.
@@ -59,7 +59,7 @@ These are measurements, not claims: re-measure with
 
 1. Swift-Flint integration prototype -- **done** (this directory, M1)
 2. Native application foundation (lifecycle, windows, core controls) -- **done** (M2: window registry + delegate cleanup, counter/transform/KV backend calls, secondary windows)
-3. Declarative Swift system (composition, state, identity, layout)
+3. Declarative Swift system (composition, state, identity, layout) -- **done** (M3: CillNode tree, RenderContext identity registry, Observable cells, StackNode reconciliation reusing same-key nodes, TextField two-way binding, teardown unsubscribes)
 4. Native component system (lists/tables/menus/toolbar/a11y)
 5. Concurrency and services (async Flint calls, cancellation, I/O)
 6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security)
