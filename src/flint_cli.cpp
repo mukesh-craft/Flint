@@ -22,10 +22,15 @@
 #include <vector>
 
 #ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #include <direct.h>
 #define FLINT_GETCWD _getcwd
 static const char* kExeSuffix = ".exe";
 #else
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <unistd.h>
 #define FLINT_GETCWD getcwd
 static const char* kExeSuffix = "";
@@ -82,13 +87,6 @@ static std::string absolutePath(const std::string& p) {
     return std::string(buf) + "/" + p;
 }
 
-static std::string dirName(const std::string& p) {
-    size_t slash = p.find_last_of("/\\");
-    if (slash == std::string::npos) return ".";
-    if (slash == 0) return p.substr(0, 1);
-    return p.substr(0, slash);
-}
-
 static std::string baseName(const std::string& p) {
     size_t slash = p.find_last_of("/\\");
     return slash == std::string::npos ? p : p.substr(slash + 1);
@@ -127,11 +125,61 @@ static std::string findOnPath(const std::string& name) {
     return "";
 }
 
-// Resolve flintc to an absolute path. The compiler resolves its runtime
-// objects relative to its own argv[0], so passing a bare "flintc" from PATH
-// would make it look in the caller's project directory instead of its install
-// directory.
-static std::string findFlintc(const char* argv0) {
+static std::string siblingCompilerPath() {
+#ifdef _WIN32
+    std::vector<wchar_t> path(32768);
+    DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (size == 0 || size >= path.size()) return "";
+    std::wstring sibling(path.data(), size);
+    size_t slash = sibling.find_last_of(L"/\\");
+    if (slash == std::wstring::npos) return "";
+    sibling.replace(slash + 1, std::wstring::npos, L"flintc.exe");
+    const int length = static_cast<int>(sibling.size());
+
+    // The process launcher uses ANSI paths. Reject lossy conversions so a
+    // Unicode install directory cannot accidentally name a different sibling.
+    const UINT codePage = GetACP();
+    const bool utf8 = codePage == CP_UTF8;
+    const DWORD flags = utf8 ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS;
+    BOOL usedDefault = FALSE;
+    BOOL* defaultFlag = utf8 ? nullptr : &usedDefault;
+    int bytes = WideCharToMultiByte(codePage, flags, sibling.data(), length,
+                                   nullptr, 0, nullptr, defaultFlag);
+    if (!bytes || usedDefault) return "";
+    std::string result(bytes, '\0');
+    if (!WideCharToMultiByte(codePage, flags, sibling.data(), length,
+                             result.data(), bytes, nullptr, defaultFlag) ||
+        usedDefault) return "";
+    return result;
+#else
+#if defined(__APPLE__)
+    char initial[1024];
+    uint32_t size = sizeof initial;
+    std::vector<char> path;
+    const char* self = initial;
+    if (_NSGetExecutablePath(initial, &size) != 0) {
+        path.resize(size);
+        if (_NSGetExecutablePath(path.data(), &size) != 0) return "";
+        self = path.data();
+    }
+#elif defined(__linux__)
+    const char* self = "/proc/self/exe";
+#else
+    return "";
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+    char* resolved = realpath(self, nullptr);
+    if (!resolved) return "";
+    std::string result(resolved);
+    free(resolved);
+    size_t slash = result.find_last_of('/');
+    if (slash == std::string::npos) return "";
+    return result.substr(0, slash + 1) + "flintc";
+#endif
+#endif
+}
+
+static std::string findFlintc() {
     const char* env = getenv("FLINTC");
     if (env && *env) {
         std::string p(env);
@@ -143,19 +191,10 @@ static std::string findFlintc(const char* argv0) {
         return findOnPath(p);
     }
 
-    std::string self = argv0 ? argv0 : "";
-    std::string beside = dirName(absolutePath(self)) + "/flintc" + kExeSuffix;
-    if (flintos::hasExe(beside)) return beside;
-#ifndef _WIN32
-    // The driver itself may be a symlink in a PATH directory (the normal
-    // install): the sibling check above then looks in the wrong place.
-    // Resolve argv[0] itself and look beside the real driver.
-    if (char* resolved = realpath(self.c_str(), nullptr)) {
-        std::string realBeside = dirName(resolved) + "/flintc" + kExeSuffix;
-        free(resolved);
-        if (flintos::hasExe(realBeside)) return realBeside;
-    }
-#endif
+    // A sibling is trusted only beside the executable reported by the OS.
+    // argv[0] may be a bare or launcher-supplied name.
+    std::string beside = siblingCompilerPath();
+    if (!beside.empty() && flintos::hasExe(beside)) return beside;
 
     return findOnPath(std::string("flintc") + kExeSuffix);
 }
@@ -331,7 +370,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    std::string flintc = findFlintc(argv[0]);
+    std::string flintc = findFlintc();
     if (flintc.empty() || !flintos::hasExe(flintc)) {
         std::cerr << "flint: cannot find flintc"
                      " (set FLINTC to the compiler path)\n";

@@ -335,12 +335,14 @@ out="$(cd "$T/space dir" && with_timeout 300 "$FLINT" run hello.fl 2>"$T/err-spa
 check "project path with spaces exits 0" "0" "$?"
 check "project path with spaces runs" "hello-from-flint" "$out"
 
-# Installed side by side on PATH, with no sibling next to argv[0].
+# A bare PATH invocation must ignore a project-local compiler. Use the driver
+# itself as the decoy: it can't compile hello.fl.
 mkdir -p "$T/bin"
 if ln -s "$FLINT" "$T/bin/flint" 2>/dev/null && ln -s "$FLINTC" "$T/bin/flintc" 2>/dev/null; then
-    out="$(cd "$T/proj" && PATH="$T/bin:$PATH" with_timeout 300 flint run hello.fl 2>"$T/err-path")"
+    cp "$FLINT" "$T/proj/flintc$EXE" || exit 1
+    out="$(cd "$T/proj" && unset FLINTC && PATH="$T/bin:$PATH" with_timeout 300 flint run hello.fl 2>"$T/err-path")"
     check "PATH-installed flint exits 0" "0" "$?"
-    check "PATH-installed flint finds flintc" "hello-from-flint" "$out"
+    check "PATH-installed flint ignores the project-local compiler" "hello-from-flint" "$out"
 fi
 
 echo "flint-cli: $pass passed, $fail failed"
