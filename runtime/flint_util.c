@@ -338,20 +338,28 @@ uint64_t flint_rng_u64(void* p) {
 
 // Rejection sampling: taking u64 % n biases toward the low values whenever n
 // does not divide 2^64, which matters for anything security-relevant.
+static uint64_t flint_rng_below_u64(void* p, uint64_t bound) {
+    // bound is nonzero. Accept a whole number of buckets of size bound.
+    uint64_t limit = UINT64_MAX - (UINT64_MAX % bound);
+    uint64_t v;
+    do { v = flint_rng_u64(p); } while (v >= limit);
+    return v % bound;
+}
+
 int64_t flint_rng_below(void* p, int64_t n) {
     if (n <= 0) return 0;
-    uint64_t bound = (uint64_t)n;
-    uint64_t limit = UINT64_MAX - (UINT64_MAX % bound) - 1;
-    uint64_t v;
-    do { v = flint_rng_u64(p); } while (v > limit);
-    return (int64_t)(v % bound);
+    return (int64_t)flint_rng_below_u64(p, (uint64_t)n);
 }
 
 int64_t flint_rng_i64_range(void* p, int64_t lo, int64_t hi) {
     if (hi < lo) { int64_t t = lo; lo = hi; hi = t; }
-    uint64_t span = (uint64_t)(hi - lo) + 1;
-    if (span == 0) return (int64_t)flint_rng_u64(p);   // full 64-bit span
-    return lo + flint_rng_below(p, (int64_t)span);
+    uint64_t span = (uint64_t)hi - (uint64_t)lo + 1;
+    // A zero span represents the full 2^64 values; no rejection is needed.
+    uint64_t value = span == 0 ? flint_rng_u64(p)
+                              : (uint64_t)lo + flint_rng_below_u64(p, span);
+    // Map the upper half back to negative i64 values using a representable cast.
+    if (value <= INT64_MAX) return (int64_t)value;
+    return -1 - (int64_t)(UINT64_MAX - value);
 }
 
 void flint_rng_bytes(void* p, void* buf, int64_t n) {
