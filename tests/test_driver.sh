@@ -39,6 +39,13 @@ if with_timeout 500 "$D" tests/differential/common.fl --parse "$P" --emit "$E" -
 # 2. multi-file with import
 if with_timeout 500 "$D" tests/fixtures/driver/main.fl --parse "$P" --emit "$E" --merge "$M" --rt runtime -o "$TMPD/m.bin" --no-run > /dev/null 2>&1 \
    && [ "$("$TMPD/m.bin")" = 42 ]; then pass=$((pass+1)); else echo "FAIL driver (multi)"; fail=$((fail+1)); fi
+# Import and generated S-expression paths must each reach tools as one word.
+quoted_dir="$TMPD/driver's files"
+mkdir -p "$quoted_dir"
+sed "1s/helper/helper's file/" tests/fixtures/driver/main.fl > "$quoted_dir/main.fl"
+cp tests/fixtures/driver/helper.fl "$quoted_dir/helper's file.fl"
+if with_timeout 500 "$D" "$quoted_dir/main.fl" --parse "$P" --emit "$E" --merge "$M" --rt runtime -o "$quoted_dir/out.bin" > "$TMPD/quoted.out" 2>&1 \
+   && grep -qx '42' "$TMPD/quoted.out"; then pass=$((pass+1)); else echo "FAIL driver (literal paths)"; fail=$((fail+1)); fi
 # 3. --emit-llvm produces assemblable IR
 if with_timeout 500 "$D" tests/differential/common.fl --parse "$P" --emit "$E" --merge "$M" --rt runtime --emit-llvm -o "$TMPD/c.ll" > /dev/null 2>&1 \
    && "$LLVM_AS_BIN" "$TMPD/c.ll" -o /dev/null 2>/dev/null; then pass=$((pass+1)); else echo "FAIL driver (emit-llvm)"; fail=$((fail+1)); fi

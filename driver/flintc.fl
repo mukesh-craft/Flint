@@ -1,5 +1,5 @@
 # driver/flintc.fl — single pipeline driver: .fl -> parse -> [merge] ->
-# emit -> clang. Mirrors the C++ flintc CLI subset for self-builds.
+# emit -> clang. Mirrors the C++ flintc CLI subset for POSIX self-builds.
 #
 # Usage: flintc.fl main.fl [-o out] [--emit-llvm] [--no-run]
 #          [--parse P] [--emit E] [--merge M] [--rt DIR] [--self-hosted]
@@ -16,6 +16,9 @@
 #   --self-hosted  use emit.1 (must exist; build via tests/test_selfhost.sh B)
 # Tool discovery: explicit flag > argv[0] sibling > ./<name> > loud error.
 # Exit codes: 0 ok, 1 usage/IO/tool error (message printed first).
+extern "C" {
+    fn flint_command_posix(cmd: str) -> i64
+}
 mut DVACC: str = ""
 mut DVSEEN: str = ""
 mut DVND: i64 = 0
@@ -77,11 +80,13 @@ fn dv_strip_fl(path: str) -> str {
     }
 }
 fn dv_shell_quote(path: str) -> str {
-    "\"" + path + "\""
+    # Single quotes prevent shell expansion. Emit embedded apostrophes
+    # outside the quoted span as escaped literal characters.
+    "'" + str_replace(path, "'", "'\\''") + "'"
 }
 # Run cmd via shell; die loud on nonzero exit. Returns 1.
 fn dv_run(cmd: str, what: str) -> i64 {
-    rc = command(cmd)
+    rc = flint_command_posix(cmd)
     if rc == 0 {
         1
     } else {
@@ -175,7 +180,7 @@ fn dv_collect(sexp_path: str, srcdir: str, parsebin: str, tmpdir: str) -> i64 {
                         if dv_collect_file(depfl, depsexp, parsebin) == 0 {
                             ok = 0
                         } else {
-                            DVACC = DVACC + " " + depsexp
+                            DVACC = DVACC + " " + dv_shell_quote(depsexp)
                             if dv_collect(depsexp, dv_dirname(depfl), parsebin, tmpdir) == 0 {
                                 ok = 0
                             }
@@ -387,6 +392,6 @@ fn main() -> i64 {
         print(out)
         return 0
     }
-    rc = command(dv_shell_quote(out))
+    rc = flint_command_posix(dv_shell_quote(out))
     rc
 }
