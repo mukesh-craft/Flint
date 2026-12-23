@@ -31,6 +31,32 @@ Function names in Flint become C symbols verbatim (`cill_add`,
 a Swift call is a direct in-process C call. UI state stays in Swift;
 the backend is invoked only for real work (button -> counter).
 
+## Directory layout (platforms)
+
+```
+cill/
+  Frontend/          macOS Swift frontend (AppKit): main.swift app,
+                     Declarative.swift, Components.swift,
+                     Services.swift, WebView.swift (WKWebView)
+  ABI/cill_abi.h     C ABI v1 (shared by all platforms)
+  Backend/counter.fl Flint backend (shared; compiled per-platform)
+  Tools/             macOS build.sh + cill CLI (doctor/build/run/
+                     test/bench/package/watch)
+  platform/
+    linux/           GTK4 + WebKitGTK adapter (adapter.c/.h) +
+                     Swift frontend (swift/); build via build.sh
+                     in a Debian container (see its README/Dockerfile)
+    windows/         Win32 adapter (swift/Sources/CillWindowsAdapter/)
+                     + Swift frontend (swift/Sources/CillWindowsApp/);
+                     native local build via build-backend.sh (MSYS2)
+                     + build-windows.ps1 (see its README.md)
+```
+
+macOS is the original/top-level frontend; `platform/` holds the
+later Linux and Windows adapters. All three link the same Flint
+backend object built from `Backend/counter.fl` (per-platform target
+triple) through the same C ABI.
+
 ## Ownership contract (ABI v1)
 
 - Scalars: by value, no transfer.
@@ -51,6 +77,12 @@ Requires: Swift toolchain (verified Swift 6.4.2, arm64 macOS),
 Flint `flintc`, and the repo runtime objects (build.sh rebuilds
 `runtime.o` if missing; `flint_aegis.o`/`flint_util.o` come from
 `bash build.sh` at the repo root).
+
+Linux and Windows native builds are documented in
+`platform/linux/` and `platform/windows/README.md` respectively
+(both verified: Linux in a Debian container under Xvfb, Windows
+on a native windows-latest runner; no CI job for either in this
+repo by design).
 
 ## Measured (this machine, self-test incl. window construction)
 
@@ -90,10 +122,10 @@ commands only; remote pages never get raw backend access).
 3. Declarative Swift system (composition, state, identity, layout) -- **done** (M3: CillNode tree, RenderContext identity registry, Observable cells, StackNode reconciliation reusing same-key nodes, TextField two-way binding, teardown unsubscribes)
 4. Native component system (lists/tables/menus/toolbar/a11y) -- **done** (M4: ListNode/TableNode bound to Observable state with selection callbacks, NavigationStackNode push/pop, ToolbarController with search field, MenuController with key equivalents, makeAlert/runAlert dialogs, accessibility labels on nodes)
 5. Concurrency and services (async Flint calls, cancellation, I/O) -- **done** (M5: Flint-thread task system with poll/cancel proven headlessly, file + HTTP + SQLite KV services, notifications wrapper)
-6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security) -- **macOS done, Linux proven** (M6: WebViewNode, scheme allowlist policy, restricted JS bridge; WebKitGTK present in the Linux adapter verification)
+6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security) -- **macOS done, Linux proven, Windows detection-only** (M6: WebViewNode, scheme allowlist policy, restricted JS bridge; WebKitGTK present in the Linux adapter verification; Windows adapter detects WebView2 runtime (registry + loader probe) but does not embed a WebView2 controller yet)
 7. Windows (Win32/WebView2) and Linux (GTK4/WebKitGTK) adapters -- **done** (Linux: GTK4/WebKitGTK C adapter + Swift frontend run-verified in container under Xvfb, `cill/platform/linux/build.sh`; Windows: Win32 C adapter + Swift frontend run-verified on native windows-latest in standalone cill-windows-verify (run 51318210844) and integrated under `cill/platform/windows/` (local MSYS2+Swift build, no CI job here); earlier MinGW/Wine verification via `cill/platform/windows/build.sh` also stands)
 8. Developer experience (Cill CLI, hot reload, inspector, profiler) -- **CLI done** (cill/Tools/cill: doctor/build/run/test/bench/package/watch; watch = rebuild+relaunch on change, package = signed .app)
-9. Production readiness (audits, benchmarks, API stability, Cill 1.0) -- **audits done** (ASan-clean bridge harness 44/44 after symbolizing associated-object keys; security inventory in docs/FLINTUI.md: shell/SQL/WebView/network surfaces. Remaining for 1.0: Swift-on-Windows compile on a real Windows host, API freeze review)
+9. Production readiness (audits, benchmarks, API stability, Cill 1.0) -- **audits done** (ASan-clean bridge harness 44/44 after symbolizing associated-object keys; security inventory in docs/FLINTUI.md: shell/SQL/WebView/network surfaces. Remaining for 1.0: API freeze review; WebView2 embedding on Windows; single-CRT MSVC build of the Flint runtime (mixed MinGW-objects/MSVC-CRT link today: async-task worker crashes under MSVC startup -- see cill/platform/windows/README.md limitations))
 
 Frozen decisions: name Cill; Swift-only frontend; Flint backend;
 generated C ABI; AppKit/Win32/GTK4 rendering; optional platform
