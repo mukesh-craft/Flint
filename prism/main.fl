@@ -8,8 +8,7 @@
 
 extern "C" {
     fn flint_http_location() -> str
-    fn flint_http_set_cookie(cookie: str) -> i64
-    fn flint_http_last_set_cookie() -> str
+    fn flint_http_enable_cookies() -> i64
 }
 
 # ── engine state ─────────────────────────────────────────────────────────
@@ -49,7 +48,6 @@ mut g_form_values: ptr = 0
 mut g_form_types: ptr = 0
 mut g_form_checked: ptr = 0
 mut g_form_cur: i64 = -1
-mut g_cookie_header: str = ""
 mut g_cache_urls: ptr = 0
 mut g_cache_bodies: ptr = 0
 mut g_cache_off: i64 = 0
@@ -193,48 +191,7 @@ fn i64s(n: i64) -> str {
     i64_to_string(n)
 }
 
-# ── cookies and cache ────────────────────────────────────────────────────
-
-fn cookie_send() {
-    if g_cookie_header != "" {
-        flint_http_set_cookie(g_cookie_header)
-    } else {
-        flint_http_set_cookie("")
-    }
-    return
-}
-
-fn cookie_update() {
-    mut sc = flint_http_last_set_cookie()
-    if sc == "" { return }
-    mut semi = find_char(sc, 59, 0)
-    mut pend = semi
-    if pend < 0 { pend = str_length(sc) }
-    mut pair = str_substring(sc, 0, pend)
-    mut eq = find_char(pair, 61, 0)
-    if eq > 0 {
-        mut name = str_trim(str_substring(pair, 0, eq))
-        mut val = str_trim(str_substring(pair, eq + 1, str_length(pair)))
-        if str_length(name) > 0 {
-            mut sb = sb_new()
-            if g_cookie_header != "" {
-                sb_append(sb, g_cookie_header)
-                sb_append(sb, "; ")
-            }
-            sb_append(sb, name)
-            sb_append_char(sb, 61)
-            sb_append(sb, val)
-            mut joined = sb_build(sb)
-            sb_free(sb)
-            if g_cookie_header != "" { free_str(g_cookie_header) }
-            g_cookie_header = joined
-        }
-        free_str(name)
-        free_str(val)
-    }
-    free_str(pair)
-    return
-}
+# ── cache ────────────────────────────────────────────────────────────────
 
 fn cache_get(url: str) -> str {
     if g_cache_urls == 0 { return "" }
@@ -1944,14 +1901,13 @@ fn http_follow(url: str, post_body: str, force_post: i64) -> str {
     g_load_failed = 0
     mut cur = str_concat(url, "")
     mut use_post = force_post
-    cookie_send()
+    flint_http_enable_cookies()
     mut body = ""
     if use_post == 1 {
         body = http_post(cur, "application/x-www-form-urlencoded", post_body, 15000)
     } else {
         body = http_get(cur, 15000)
     }
-    cookie_update()
     mut status = http_status()
     mut hops = 0
     while body != 0 && status >= 300 && status < 400 && hops < 5 {
@@ -1966,13 +1922,11 @@ fn http_follow(url: str, post_body: str, force_post: i64) -> str {
         if status == 303 || ((status == 301 || status == 302) && use_post == 1) {
             use_post = 0
         }
-        cookie_send()
         if use_post == 1 {
             body = http_post(cur, "application/x-www-form-urlencoded", post_body, 15000)
         } else {
             body = http_get(cur, 15000)
         }
-        cookie_update()
         status = http_status()
     }
     if body == 0 {

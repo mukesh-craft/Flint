@@ -6,6 +6,7 @@
 #include <inttypes.h>
 #include <stdbool.h>
 #include <limits.h>
+#include <time.h>
 // v0.0.20 PORT: POSIX sockets vs Winsock2. MinGW provides the BSD headers, so
 // this branch only triggers for MSVC-style toolchains (_WIN32 without the
 // POSIX socket headers). Link Windows programs with -lws2_32.
@@ -441,6 +442,20 @@ extern const char* curl_easy_strerror(int) __attribute__((weak));
 extern void* curl_slist_append(void*, const char*) __attribute__((weak));
 extern void curl_slist_free_all(void*) __attribute__((weak));
 
+typedef void CURLU;
+extern CURLU* curl_url(void) __attribute__((weak));
+extern int curl_url_set(CURLU*, int, const char*, unsigned int) __attribute__((weak));
+extern int curl_url_get(const CURLU*, int, char**, unsigned int) __attribute__((weak));
+extern void curl_url_cleanup(CURLU*) __attribute__((weak));
+extern void curl_free(void*) __attribute__((weak));
+extern time_t curl_getdate(const char*, const time_t*) __attribute__((weak));
+
+#define CURLUPART_URL 0
+#define CURLUPART_HOST 5
+#define CURLUPART_PATH 7
+#define CURLOPT_CURLU 10282
+#define CURLOPT_SUPPRESS_CONNECT_HEADERS 265
+#define CURLINFO_REDIRECT_URL 0x10001f
 #define CURLOPT_HTTPHEADER 10023
 #define CURLOPT_COOKIE 10022
 #define CURLOPT_COOKIEFILE 10031
@@ -451,22 +466,166 @@ extern void curl_slist_free_all(void*) __attribute__((weak));
  * from 200 without parsing anything. */
 static long g_last_http_status = 0;
 static char g_last_http_location[1024];
-static char g_cookie_header[2048];
-static char g_last_set_cookie[2048];
 long flint_http_status(void) { return g_last_http_status; }
 const char* flint_http_location(void) { return g_last_http_location; }
-const char* flint_http_last_set_cookie(void) { return g_last_set_cookie; }
-int64_t flint_http_set_cookie(const char* cookie)
+
+/* Prism's bounded, in-memory jar. Domain may name the issuing host, but
+ * cannot widen its scope: we do not have a public suffix list on all builds. */
+#define FLINT_COOKIE_CAP 2048
+typedef struct {
+    char host[256], path[1024], pair[FLINT_COOKIE_CAP];
+    size_t name_len;
+    int secure;
+    double expires; /* zero for a session cookie */
+} FlintCookie;
+
+static FlintCookie g_cookies[32];
+static int g_prism_cookies;
+int64_t flint_http_enable_cookies(void)
 {
-    if (!cookie) {
-        g_cookie_header[0] = '\0';
-        return 0;
-    }
-    size_t n = strlen(cookie);
-    if (n >= sizeof g_cookie_header) n = sizeof g_cookie_header - 1;
-    memcpy(g_cookie_header, cookie, n);
-    g_cookie_header[n] = '\0';
+    g_prism_cookies = 1;
     return 0;
+}
+
+static int cookie_equal(const char* a, const char* b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return 0;
+    }
+    return 1;
+}
+
+static void cookie_trim(char** start, char** end)
+{
+    while (*start < *end && (**start == ' ' || **start == '\t')) ++*start;
+    while (*end > *start && ((*end)[-1] == ' ' || (*end)[-1] == '\t')) --*end;
+    **end = '\0';
+}
+
+static void cookie_store(const char* host, const char* path, int tls,
+                         const char* header, size_t len)
+{
+    if (!host || !path || path[0] != '/' || strlen(host) >= sizeof g_cookies[0].host ||
+        !len || len >= FLINT_COOKIE_CAP) return;
+    char value[FLINT_COOKIE_CAP];
+    memcpy(value, header, len);
+    value[len] = '\0';
+    /* Accept only a complete header field; never truncate attributes or
+     * allow bytes that can escape a Cookie request header. */
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)value[i];
+        if ((c < 32 && c != '\t') || c >= 127) return;
+    }
+
+    char* next = strchr(value, ';');
+    char* pair = value;
+    char* end = next ? next++ : value + len;
+    cookie_trim(&pair, &end);
+    char* eq = strchr(pair, '=');
+    if (!eq || eq == pair) return;
+    for (char* p = pair; p < eq; p++) {
+        if ((unsigned char)*p <= 32 || strchr("()<>@,;:\\\"/[]?={}", *p)) return;
+    }
+    for (char* p = eq + 1; *p; p++) {
+        if ((unsigned char)*p <= 32 || *p == ',' || *p == '\\') return;
+    }
+
+    const char* last_slash = strrchr(path, '/');
+    size_t default_len = last_slash == path ? 1u : (size_t)(last_slash - path);
+    const char* scope = path;
+    size_t scope_len = default_len;
+    int secure = 0, domain = 0, max_age = 0;
+    double now = (double)time(NULL), expires = 0, age_expiry = 0;
+    while (next) {
+        char* attr = next;
+        next = strchr(attr, ';');
+        end = next ? next++ : attr + strlen(attr);
+        cookie_trim(&attr, &end);
+        char* arg = strchr(attr, '=');
+        char* attr_end = arg ? arg++ : end;
+        cookie_trim(&attr, &attr_end);
+        if (arg) cookie_trim(&arg, &end);
+        size_t n = strlen(attr);
+        if (n == 6 && cookie_equal(attr, "Secure", n)) {
+            secure = 1;
+        } else if (n == 6 && cookie_equal(attr, "Domain", n)) {
+            domain = 1;
+            if (!arg) return;
+            if (*arg == '.') arg++;
+            if (strlen(arg) != strlen(host) || !cookie_equal(arg, host, strlen(host))) return;
+        } else if (n == 4 && cookie_equal(attr, "Path", n)) {
+            scope = arg && *arg == '/' ? arg : path;
+            scope_len = scope == path ? default_len : strlen(scope);
+        } else if (n == 7 && arg && cookie_equal(attr, "Max-Age", n)) {
+            char* tail;
+            long long seconds = strtoll(arg, &tail, 10);
+            if (tail != arg && !*tail) {
+                max_age = 1;
+                age_expiry = seconds <= 0 ? -1 : now + (double)seconds;
+            }
+        } else if (n == 7 && arg && cookie_equal(attr, "Expires", n)) {
+            /* Without libcurl's date parser, fail closed for absolute expiry. */
+            time_t date = curl_getdate ? curl_getdate(arg, NULL) : (time_t)-1;
+            expires = date > 0 ? (double)date : -1;
+        }
+    }
+    if (max_age) expires = age_expiry;
+    if ((secure && !tls) || scope_len >= sizeof g_cookies[0].path) return;
+    if ((strncmp(pair, "__Secure-", 9) == 0 && !secure) ||
+        (strncmp(pair, "__Host-", 7) == 0 &&
+         (!secure || domain || scope == path || scope_len != 1))) return;
+
+    size_t name_len = (size_t)(eq - pair);
+    FlintCookie* slot = NULL;
+    for (size_t i = 0; i < sizeof g_cookies / sizeof g_cookies[0]; i++) {
+        FlintCookie* c = &g_cookies[i];
+        if (c->pair[0] && c->expires && c->expires <= now) c->pair[0] = 0;
+        if (!c->pair[0]) {
+            if (!slot) slot = c;
+        } else if (strlen(c->host) == strlen(host) && cookie_equal(c->host, host, strlen(host)) &&
+                   strlen(c->path) == scope_len && !memcmp(c->path, scope, scope_len) &&
+                   c->name_len == name_len && !memcmp(c->pair, pair, name_len)) {
+            if (c->secure && !tls) return;
+            slot = c;
+            break;
+        }
+    }
+    if (!slot) return;
+    if (expires && expires <= now) {
+        slot->pair[0] = 0;
+        return;
+    }
+    strcpy(slot->host, host);
+    memcpy(slot->path, scope, scope_len);
+    slot->path[scope_len] = 0;
+    strcpy(slot->pair, pair);
+    slot->name_len = name_len;
+    slot->secure = secure;
+    slot->expires = expires;
+}
+
+static void cookie_select(char* out, const char* host, const char* path, int tls)
+{
+    out[0] = 0;
+    if (!g_prism_cookies || !host || !path) return;
+    size_t used = 0, host_len = strlen(host), path_len = strlen(path);
+    double now = (double)time(NULL);
+    for (size_t i = 0; i < sizeof g_cookies / sizeof g_cookies[0]; i++) {
+        const FlintCookie* c = &g_cookies[i];
+        if (!c->pair[0] || (c->secure && !tls) || (c->expires && c->expires <= now) ||
+            strlen(c->host) != host_len || !cookie_equal(c->host, host, host_len)) continue;
+        size_t n = strlen(c->path);
+        if (path_len < n || memcmp(path, c->path, n) ||
+            (path_len > n && c->path[n - 1] != '/' && path[n] != '/')) continue;
+        size_t len = strlen(c->pair);
+        if (used + (used ? 2 : 0) + len >= FLINT_COOKIE_CAP) continue;
+        if (used) {
+            memcpy(out + used, "; ", 2);
+            used += 2;
+        }
+        memcpy(out + used, c->pair, len + 1);
+        used += len;
+    }
 }
 
 static void flint_extract_header(const char* raw, const char* name,
@@ -552,29 +711,19 @@ static size_t flint_curl_write(void* chunk, size_t size, size_t count, void* use
     return total;
 }
 
-static size_t flint_curl_header(void* chunk, size_t size, size_t count, void* user)
+typedef struct {
+    char* host;
+    char* path;
+} CurlCookieScope;
+
+static size_t flint_curl_header(char* line, size_t size, size_t count, void* user)
 {
-    (void)user;
-    size_t total = size * count;
-    const char* p = (const char*)chunk;
-    if (total > 11) {
-        static const char* want = "set-cookie:";
-        size_t k = 0;
-        while (k < 11) {
-            if (tolower((unsigned char)p[k]) != want[k]) break;
-            k++;
-        }
-        if (k == 11) {
-            const char* v = p + 11;
-            size_t skip = 0;
-            while (skip < total - 11 && (v[skip] == ' ' || v[skip] == '\t')) skip++;
-            v += skip;
-            size_t len = total - 11 - skip;
-            while (len > 0 && (v[len - 1] == '\r' || v[len - 1] == '\n')) len--;
-            if (len >= sizeof g_last_set_cookie) len = sizeof g_last_set_cookie - 1;
-            memcpy(g_last_set_cookie, v, len);
-            g_last_set_cookie[len] = '\0';
-        }
+    CurlCookieScope* scope = (CurlCookieScope*)user;
+    size_t len = size * count;
+    size_t total = len;
+    if (len > 11 && cookie_equal(line, "Set-Cookie:", 11)) {
+        while (len > 11 && (line[len - 1] == '\r' || line[len - 1] == '\n')) len--;
+        cookie_store(scope->host, scope->path, 1, line + 11, len - 11);
     }
     return total;
 }
@@ -605,18 +754,38 @@ static char* flint_https_request(const char* url, const char* content_type,
     curl_easy_setopt(h, CURLOPT_URL, url);
     curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, flint_curl_write);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &sink);
-    curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(h, CURLOPT_MAXREDIRS, 5L);
+    if (!g_prism_cookies) {
+        curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(h, CURLOPT_MAXREDIRS, 5L);
+        curl_easy_setopt(h, CURLOPT_COOKIEFILE, "");
+    }
     curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, (long)timeout_ms);
     curl_easy_setopt(h, CURLOPT_CONNECTTIMEOUT_MS, (long)timeout_ms);
     curl_easy_setopt(h, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(h, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(h, CURLOPT_USERAGENT, "flint/0.0.23");
-    curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, flint_curl_header);
-    curl_easy_setopt(h, CURLOPT_HEADERDATA, NULL);
-    curl_easy_setopt(h, CURLOPT_COOKIEFILE, "");
-    if (g_cookie_header[0]) curl_easy_setopt(h, CURLOPT_COOKIE, g_cookie_header);
+    /* For Prism, each transfer is one hop. Use libcurl's own parsed host
+     * and normalized path so cookie scope and the wire destination agree. */
+    CURLU* target = NULL;
+    CurlCookieScope scope = {0};
+    char cookies[FLINT_COOKIE_CAP];
+    if (g_prism_cookies && curl_url && curl_url_set && curl_url_get &&
+        curl_url_cleanup && curl_free) {
+        target = curl_url();
+        if (target && !curl_url_set(target, CURLUPART_URL, url, 0) &&
+            !curl_url_get(target, CURLUPART_HOST, &scope.host, 0) &&
+            !curl_url_get(target, CURLUPART_PATH, &scope.path, 0) &&
+            !curl_easy_setopt(h, CURLOPT_CURLU, target) &&
+            !curl_easy_setopt(h, CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L)) {
+            cookie_select(cookies, scope.host, scope.path, 1);
+            if (cookies[0]) curl_easy_setopt(h, CURLOPT_COOKIE, cookies);
+            if (!curl_easy_setopt(h, CURLOPT_HEADERDATA, &scope)) {
+                curl_easy_setopt(h, CURLOPT_HEADERFUNCTION, flint_curl_header);
+            }
+        }
+    }
+    void* list = NULL;
     if (body) {
         curl_easy_setopt(h, CURLOPT_POSTFIELDS, body);
         curl_easy_setopt(h, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
@@ -626,12 +795,9 @@ static char* flint_https_request(const char* url, const char* content_type,
             char header[256];
             int n = snprintf(header, sizeof header, "Content-Type: %s", content_type);
             if (n > 0 && n < (int)sizeof header) {
-                void* list = NULL;
-                if (curl_slist_append) {
-                    list = curl_slist_append(list, header);
-                    if (list) {
-                        curl_easy_setopt(h, CURLOPT_HTTPHEADER, list);
-                    }
+                if (curl_slist_free_all) {
+                    list = curl_slist_append(NULL, header);
+                    if (list) curl_easy_setopt(h, CURLOPT_HTTPHEADER, list);
                 }
             }
         }
@@ -639,16 +805,28 @@ static char* flint_https_request(const char* url, const char* content_type,
 
     long status = 0;
     int rc = curl_easy_perform(h);
+    if (rc == 0) {
+        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
+        if (g_prism_cookies && status >= 300 && status < 400) {
+            char* redirect = NULL;
+            if (!curl_easy_getinfo(h, CURLINFO_REDIRECT_URL, &redirect) && redirect &&
+                strlen(redirect) < sizeof g_last_http_location) {
+                strcpy(g_last_http_location, redirect);
+            }
+        }
+    }
+    curl_easy_cleanup(h);
+    if (list) curl_slist_free_all(list);
+    if (scope.host) curl_free(scope.host);
+    if (scope.path) curl_free(scope.path);
+    if (target) curl_url_cleanup(target);
     if (rc != 0) {
         const char* msg = curl_easy_strerror ? curl_easy_strerror(rc) : "libcurl error";
         flint_set_err(EIO);
         if (msg) fprintf(stderr, "flint: https error: %s\n", msg);
-        curl_easy_cleanup(h);
         free(sink.data);
         return NULL;
     }
-    curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
-    curl_easy_cleanup(h);
 
     if (sink.overflow) {
         /* Refuse rather than hand back a silently shortened document. */
@@ -657,7 +835,8 @@ static char* flint_https_request(const char* url, const char* content_type,
         return NULL;
     }
     g_last_http_status = status;
-    if (status < 200 || status >= 300) {
+    if ((status < 200 || status >= 300) &&
+        !(g_prism_cookies && status >= 300 && status < 400)) {
         free(sink.data);
         flint_set_err(EIO);
         return NULL;
@@ -667,7 +846,7 @@ static char* flint_https_request(const char* url, const char* content_type,
 
 static bool parse_http_url(const char* url, ParsedURL* out)
 {
-    if (!url || !out) return false;
+    if (!url || !out || strpbrk(url, " \t\r\n")) return false;
 
     memset(out, 0, sizeof(ParsedURL));
     out->port = 80;
@@ -688,7 +867,7 @@ static bool parse_http_url(const char* url, ParsedURL* out)
 
     const char* host_start = p;
 
-    while (*p && *p != '/' && *p != ':' && *p != '?') p++;
+    while (*p && *p != '/' && *p != ':' && *p != '?' && *p != '#') p++;
     const char* host_end = p;
 
     size_t host_len = (size_t)(host_end - host_start);
@@ -705,16 +884,17 @@ static bool parse_http_url(const char* url, ParsedURL* out)
         p = end;
     }
 
+    if (*p && *p != '/' && *p != '?' && *p != '#') return false;
     if (*p == '/') {
         size_t i = 0;
-        while (*p && i < sizeof(out->path) - 1) {
+        while (*p && *p != '#' && i < sizeof(out->path) - 1) {
             out->path[i++] = *p++;
         }
         out->path[i] = '\0';
     } else if (*p == '?') {
         out->path[0] = '/';
         size_t i = 1;
-        while (*p && i < sizeof(out->path) - 1) {
+        while (*p && *p != '#' && i < sizeof(out->path) - 1) {
             out->path[i++] = *p++;
         }
         out->path[i] = '\0';
@@ -723,7 +903,23 @@ static bool parse_http_url(const char* url, ParsedURL* out)
     return true;
 }
 
-static char* recv_http_response(int64_t fd, int64_t timeout_ms)
+static void socket_cookie_path(const ParsedURL* url, char* path)
+{
+    size_t n = strcspn(url->path, "?");
+    memcpy(path, url->path, n);
+    path[n] = 0;
+}
+
+static void socket_cookie_line(const ParsedURL* url, char* line, size_t cap)
+{
+    char cookies[FLINT_COOKIE_CAP], path[sizeof url->path];
+    socket_cookie_path(url, path);
+    cookie_select(cookies, url->host, path, 0);
+    if (cookies[0]) snprintf(line, cap, "Cookie: %s\r\n", cookies);
+    else line[0] = 0;
+}
+
+static char* recv_http_response(int64_t fd, int64_t timeout_ms, const ParsedURL* url)
 {
     if (timeout_ms > 0) {
         flint_tcp_set_timeout(fd, timeout_ms);
@@ -785,15 +981,27 @@ static char* recv_http_response(int64_t fd, int64_t timeout_ms)
         flint_extract_header(raw, "Location", g_last_http_location,
                              sizeof g_last_http_location);
     }
-    flint_extract_header(raw, "Set-Cookie", g_last_set_cookie,
-                         sizeof g_last_set_cookie);
-
     const char* sep = strstr(raw, "\r\n\r\n");
     if (!sep) sep = strstr(raw, "\n\n");
     if (!sep) {
         free(raw);
         flint_set_err(EPROTO);
         return NULL;
+    }
+
+    if (g_prism_cookies && g_last_http_status >= 200) {
+        char path[sizeof url->path];
+        socket_cookie_path(url, path);
+        for (const char* p = strchr(raw, '\n'); p && p < sep;) {
+            const char* line = p + 1;
+            p = strchr(line, '\n');
+            if (!p) break;
+            const char* end = p;
+            if (end > line && end[-1] == '\r') end--;
+            if (end - line > 11 && cookie_equal(line, "Set-Cookie:", 11)) {
+                cookie_store(url->host, path, 0, line + 11, (size_t)(end - line - 11));
+            }
+        }
     }
 
     const char* body_start;
@@ -822,7 +1030,6 @@ char* flint_http_get(const char* url, int64_t timeout_ms)
 {
     g_last_http_status = 0;
     g_last_http_location[0] = '\0';
-    g_last_set_cookie[0] = '\0';
     if (!url) {
         flint_set_err(EINVAL);
         return NULL;
@@ -842,10 +1049,7 @@ char* flint_http_get(const char* url, int64_t timeout_ms)
 
     char request[4096];
     char cookie_line[2100];
-    cookie_line[0] = '\0';
-    if (g_cookie_header[0]) {
-        snprintf(cookie_line, sizeof cookie_line, "Cookie: %s\r\n", g_cookie_header);
-    }
+    socket_cookie_line(&purl, cookie_line, sizeof cookie_line);
     int req_len = snprintf(request, sizeof(request),
         "GET %s HTTP/1.0\r\n"
         "Host: %s\r\n"
@@ -866,7 +1070,7 @@ char* flint_http_get(const char* url, int64_t timeout_ms)
         return NULL;
     }
 
-    char* body = recv_http_response(fd, timeout_ms);
+    char* body = recv_http_response(fd, timeout_ms, &purl);
     flint_tcp_close(fd);
     return body;
 }
@@ -875,7 +1079,6 @@ char* flint_http_post(const char* url, const char* content_type, const char* bod
 {
     g_last_http_status = 0;
     g_last_http_location[0] = '\0';
-    g_last_set_cookie[0] = '\0';
     if (!url || !content_type || !body) {
         flint_set_err(EINVAL);
         return NULL;
@@ -897,10 +1100,7 @@ char* flint_http_post(const char* url, const char* content_type, const char* bod
 
     char request[8192];
     char cookie_line[2100];
-    cookie_line[0] = '\0';
-    if (g_cookie_header[0]) {
-        snprintf(cookie_line, sizeof cookie_line, "Cookie: %s\r\n", g_cookie_header);
-    }
+    socket_cookie_line(&purl, cookie_line, sizeof cookie_line);
     int req_len = snprintf(request, sizeof(request),
         "POST %s HTTP/1.0\r\n"
         "Host: %s\r\n"
@@ -927,7 +1127,7 @@ char* flint_http_post(const char* url, const char* content_type, const char* bod
         return NULL;
     }
 
-    char* resp = recv_http_response(fd, timeout_ms);
+    char* resp = recv_http_response(fd, timeout_ms, &purl);
     flint_tcp_close(fd);
     return resp;
 }

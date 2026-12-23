@@ -128,14 +128,23 @@ prism/
   applied per rendered line.
 - Tables, lists, blockquotes, headings, `<pre>`, image alt text, and input
   placeholders are intentionally simple. No images are decoded.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:fae3868f6327e28dc65a4cb5a4ba3fea76db5386cfb5911e8c33f99bc62a00e5 -->
+
 - Forms support text/hidden/checkbox/radio inputs, GET and urlencoded POST,
   and `name=value` overrides. There is no `<select>`, `<textarea>`, file
-  upload, multipart, or submit-button routing. The cookie jar is one global
-  in-memory header with no domain/path/expiry/Secure enforcement. The cache is
-  one in-memory GET cache with no revalidation, ETag, or persistence. There are
-  no tabs or SQLite persistence; history/cookies/cache live for one process.
-- Redirects are followed up to five on both plain HTTP and HTTPS. There is no
-  cookie-aware or cross-origin redirect policy yet.
+  upload, multipart, or submit-button routing. The bounded, in-memory cookie
+  jar keeps cookies on the issuing host and checks Path, Secure, and expiry
+  on every request. Domain cannot extend a cookie to other hosts. Absolute
+  expiry needs libcurl; builds without it discard cookies with Expires unless
+  Max-Age supplies their lifetime. There is no SameSite policy.
+  The GET cache has no revalidation, ETag, or persistence. There are no tabs
+  or SQLite persistence; history, cookies, and cache live for one process.
+- Redirects are followed up to five on both plain HTTP and HTTPS. Each hop
+  selects cookies for its own destination.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - HTTPS requires libcurl at link time; the offline gate does not require
   network access.
 - The fixture server is Python bootstrap glue; the L4 server is future work.

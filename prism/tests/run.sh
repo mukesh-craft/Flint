@@ -278,6 +278,16 @@ expect_contains "forms reports none" "(no forms)" "$out"
 out="$(printf '1\nq\n' | "$PRISM" browse "$BASE/set-cookie" 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')"
 expect_contains "browse sends stored cookie" "session=abc123" "$out"
 
+out="$("$PRISM" fetch "$BASE/cookie-scope/seed?case=path" 2>&1)"
+expect_eq "redirect sends only eligible cookies including default Path" \
+    "cookie echo: scoped=present; default_path=present; exact_domain=present" "$out"
+out="$("$PRISM" fetch "$BASE/cookie-scope/seed?case=outside" 2>&1)"
+expect_eq "cookie Path requires a directory boundary" "cookie echo: (empty)" "$out"
+out="$("$PRISM" fetch "$BASE/cookie-scope/seed?case=host" 2>&1)"
+expect_eq "redirect to a different host sends no stored cookies" "cookie echo: (empty)" "$out"
+out="$("$PRISM" submit 1 "$BASE/cookie-scope/seed?case=post" 2>&1)"
+expect_contains "same-host POST sends eligible cookies" "cookie echo: scoped=present" "$out"
+
 out="$(printf '1\nb\nq\n' | "$PRISM" browse "$BASE/counter" 2>&1 | sed $'s/\x1b\\[[0-9;]*m//g')"
 expect_contains "browse back uses cached GET" "Count 1" "$out"
 expect_absent "browse back avoids refetch" "Count 2" "$out"

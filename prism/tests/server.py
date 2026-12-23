@@ -96,6 +96,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/set-cookie":
             self._send(200, "<h1>Cookie set</h1><a href=\"/show-cookie\">Show cookie</a>",
                        headers=[("Set-Cookie", "session=abc123; Path=/")])
+        elif path == "/cookie-scope/seed":
+            tag = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("case", [""])[0]
+            port = self.server.server_address[1]
+            destinations = {
+                "path": "/cookie-scope/check",
+                "outside": "/cookie-scoped/check",
+                "host": f"http://localhost:{port}/cookie-scope/check",
+            }
+            if tag == "post":
+                self._send(200, '<form method="post" action="/cookie-scope/check">'
+                           '<input name="q" value="prism"><input type="submit"></form>',
+                           headers=[("Set-Cookie", "scoped=present; Path=/cookie-scope")])
+            elif tag in destinations:
+                self._send(302, "", headers=[
+                    ("Location", destinations[tag]),
+                    ("Set-Cookie", "scoped=present; Path=/cookie-scope"),
+                    ("Set-Cookie", "default_path=present"),
+                    ("Set-Cookie", "exact_domain=present; Domain=127.0.0.1"),
+                    ("Set-Cookie", "foreign_domain=absent; Domain=localhost"),
+                    ("Set-Cookie", "secure=absent; Secure"),
+                    ("Set-Cookie", "deleted=old"),
+                    ("Set-Cookie", "deleted=absent; Max-Age=0"),
+                    ("Set-Cookie", "expired=absent; Expires=Thu, 01 Jan 1970 00:00:00 GMT"),
+                ])
+            else:
+                self._send(400, "unknown cookie test case")
+        elif path in ("/cookie-scope/check", "/cookie-scoped/check"):
+            self._send(200, "cookie echo: " + self.headers.get("Cookie", "(empty)"))
         elif path == "/show-cookie":
             cookie = self.headers.get("Cookie", "")
             self._send(200, f"<h1>Cookie</h1><p>{cookie}</p>")
@@ -113,6 +141,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(length).decode("utf-8", "replace")
         if path == "/submit":
             self._send(200, f"<h1>Posted</h1><p>{body}</p>")
+        elif path == "/cookie-scope/check":
+            self._send(200, "cookie echo: " + self.headers.get("Cookie", "(empty)"))
         else:
             self._send(404, "<h1>not found</h1>")
 

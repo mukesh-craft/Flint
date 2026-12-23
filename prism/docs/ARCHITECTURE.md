@@ -31,6 +31,10 @@ argv -> CLI -> load_target (file:// or HTTP(S))
 
 ## Components in `main.fl`
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:559e98a339e69f52ff8eef138b144716ce2625530bbb7bb1ecc8ed6027f7096c -->
+
 | Area | What exists |
 |---|---|
 | CLI | `fetch`, `dump`, `text`, `render`, `links`, `title`, `search`, `forms`, `submit`, `browse`, `version`, `help` |
@@ -41,7 +45,9 @@ argv -> CLI -> load_target (file:// or HTTP(S))
 | Paint | ANSI truecolor/named colors, reset handling, plain-text mode, title/header/rule/footer |
 | Navigation | Link collection with resolved URLs and page line numbers, in-memory back/forward history, `browse` loop |
 | Search | Case-insensitive rendered-text search with context snippets |
-| Forms/cookies | Form/field collection, GET and urlencoded POST submission, `name=value` overrides, one in-memory Cookie header |
+| Forms/cookies | Form/field collection, GET and urlencoded POST submission, `name=value` overrides, cookies scoped to the issuing host |
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Why streaming
 
@@ -84,8 +90,16 @@ not hidden claims.
 
 - No JavaScript engine, full HTML5 tree construction, or external conformance pass.
 - `text-align: left/center/right` is applied per line; tables/lists are simple. No `!important` or media-query cascade.
-- Redirects are followed up to five; there is no cookie-aware/cross-origin policy.
-- History, cookies, and the GET cache are per-process and in memory. Forms are text/checkbox/radio only; no multipart/select/textarea.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c13713e1ddd13e41788f606609b4e3ebd4206a8180359cca35863ce552256b12 -->
+
+- Redirects are followed up to five, with cookie selection for each destination.
+- The bounded cookie jar is in memory and scoped to the issuing host. The runtime checks
+  Path, Secure, and expiry; Domain cannot extend scope to another host.
+- History and the GET cache are per-process and in memory. Forms are text/checkbox/radio only; no multipart/select/textarea.
+
+<!-- /coderabbit-ai-generated:v1 -->
 - The fixture server is Python bootstrap code.
 - ASan was run with leak detection disabled on the main render paths; this is
   not a leak-clean or fuzz-clean claim.
