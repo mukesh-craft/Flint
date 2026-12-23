@@ -65,11 +65,13 @@ class CillNode: NSObject {
 final class TextNode<Value: Equatable>: CillNode {
     let state: Observable<Value>
     let format: (Value) -> String
+    let accessibility: String?
     private var token: UUID?
 
-    init(_ key: String, state: Observable<Value>, format: @escaping (Value) -> String) {
+    init(_ key: String, state: Observable<Value>, accessibility: String? = nil, format: @escaping (Value) -> String) {
         self.state = state
         self.format = format
+        self.accessibility = accessibility
         super.init(key)
     }
 
@@ -78,6 +80,7 @@ final class TextNode<Value: Equatable>: CillNode {
             NSTextField(labelWithString: self.format(self.state.value))
         } as! NSTextField
         label.stringValue = format(state.value)
+        if let accessibility { label.setAccessibilityLabel(accessibility) }
         attach(label)
         parent.addSubviewIfNeeded(label)
         token = state.observe { [weak label] newValue in
@@ -102,10 +105,12 @@ final class TextNode<Value: Equatable>: CillNode {
 final class ButtonNode: CillNode {
     let title: String
     let action: () -> Void
+    let accessibility: String?
 
-    init(_ key: String, title: String, action: @escaping () -> Void) {
+    init(_ key: String, title: String, accessibility: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.action = action
+        self.accessibility = accessibility
         super.init(key)
     }
 
@@ -117,6 +122,7 @@ final class ButtonNode: CillNode {
         } as! NSButton
         button.title = title
         button.bezelStyle = .rounded
+        if let accessibility { button.setAccessibilityLabel(accessibility) }
         attach(button)
         parent.addSubviewIfNeeded(button)
         return button

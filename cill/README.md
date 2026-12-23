@@ -1,7 +1,9 @@
 # Cill -- Swift frontend. Flint backend. Native everywhere.
 
-Status: **Milestone 3** (declarative Swift system: observable state,
-identity-keyed reconciliation, two-way binding, lifecycle teardown).
+Status: **Milestone 4** (native component system in Swift: lists, tables,
+menus/shortcuts, toolbar, dialogs, navigation stack, accessibility).
+M3 shipped the declarative layer (Observable state, identity-keyed
+reconciliation, two-way binding, lifecycle teardown).
 M2 shipped the application foundation; its dead-button bug (discarded
 controller released by ARC, weak button target) is fixed by holding
 a strong controller for the app lifetime.
@@ -48,7 +50,7 @@ Flint `flintc`, and the repo runtime objects (build.sh rebuilds
 
 - Real time: ~0.11 s (3 runs: 0.12 / 0.11 / 0.12)
 - Max RSS: ~43 MB (includes AppKit + Swift runtime + dyld shared libs)
-- Binary size: ~109 KB (M1) / ~133 KB (M2 with transform + KV backend)
+- Binary size: ~109 KB (M1) / ~133 KB (M2) / ~287 KB (M4 components)
 - Cold GUI start to first window: same self-test path (window is
   built before the self-test branch), i.e. ~0.1 s class.
 
@@ -60,7 +62,7 @@ These are measurements, not claims: re-measure with
 1. Swift-Flint integration prototype -- **done** (this directory, M1)
 2. Native application foundation (lifecycle, windows, core controls) -- **done** (M2: window registry + delegate cleanup, counter/transform/KV backend calls, secondary windows)
 3. Declarative Swift system (composition, state, identity, layout) -- **done** (M3: CillNode tree, RenderContext identity registry, Observable cells, StackNode reconciliation reusing same-key nodes, TextField two-way binding, teardown unsubscribes)
-4. Native component system (lists/tables/menus/toolbar/a11y)
+4. Native component system (lists/tables/menus/toolbar/a11y) -- **done** (M4: ListNode/TableNode bound to Observable state with selection callbacks, NavigationStackNode push/pop, ToolbarController with search field, MenuController with key equivalents, makeAlert/runAlert dialogs, accessibility labels on nodes)
 5. Concurrency and services (async Flint calls, cancellation, I/O)
 6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security)
 7. Windows (Win32/WebView2) and Linux (GTK4/WebKitGTK) adapters

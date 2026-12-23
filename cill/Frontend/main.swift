@@ -1,92 +1,88 @@
 import AppKit
 import Darwin
 
-// Cill Milestone 3 frontend: declarative Swift UI over the Flint ABI.
-// The screen is a node tree rebuilt declaratively from Observable state;
-// reconciliation preserves native views by identity key. Backend calls
-// happen only on user action (button clicks), never per keystroke.
+// Cill Milestone 4 demo: toolbar search filtering a list, navigation
+// stack (list -> detail with a table), menus with shortcuts, an
+// alert dialog, and accessibility labels -- all declarative Swift
+// nodes over the Flint ABI backend. Self-test drives the real
+// AppKit paths (selection, performKeyEquivalent, toolbar actions).
 
-final class DeclarativeScreen {
+final class FileScreen {
     let ctx = RenderContext()
-    let count = Observable(0)
-    let name = Observable("")
-    let upper = Observable("")
-    let bigText = Observable("Big number!")
-    let titleText = Observable("Reactive Counter")
+    let allItems = ["README.md", "main.swift", "notes.txt", "photo.png"]
+    let items = Observable<[String]>([])
+    let selection = Observable(-1)
+    let detailName = Observable("")
+    let detailRows = Observable<[[String]]>([])
+    let toolbarController = ToolbarController()
+    let menuController = MenuController()
+    var nav: NavigationStackNode!
     private var tokens: [UUID] = []
-    private var root: StackNode!
 
     func buildRoot() -> StackNode {
-        let countBox = count
-        let nameBox = name
-        let upperBox = upper
-        let bigBox = bigText
-        let titleBox = titleText
-        let root = StackNode("root", spacing: 14) {
-            var nodes: [CillNode] = [
+        let itemsBox = items
+        let selectionBox = selection
+        let titleBox = Observable("Files")
+        let root = StackNode("root", spacing: 12) {
+            [
                 TextNode("title", state: titleBox) { $0 },
-                TextNode("count", state: countBox) { "Count: \($0)" },
+                ListNode("files", items: itemsBox, selection: selectionBox),
+                TextNode("sel", state: selectionBox) { "Selected: \($0)" },
             ]
-            if countBox.value >= 5 {
-                nodes.append(TextNode("big", state: bigBox) { $0 })
-            }
-            nodes.append(ButtonNode("inc", title: "Increment (Flint backend)") {
-                countBox.set(Int(cill_counter_next()))
-            })
-            nodes.append(TextFieldNode("name", state: nameBox))
-            nodes.append(TextNode("echo", state: nameBox) { "Echo: \($0)" })
-            nodes.append(ButtonNode("upper-btn", title: "Uppercase in Flint") {
-                upperBox.set(String(cString: cill_upper(nameBox.value)!))
-            })
-            nodes.append(TextNode("upper-out", state: upperBox) { $0.isEmpty ? "—" : $0 })
-            return nodes
         }
-        self.root = root
         return root
     }
 
+    func buildDetail() -> StackNode {
+        let nameBox = detailName
+        let rowsBox = detailRows
+        let navRef = nav
+        let detail = StackNode("detail", spacing: 12) {
+            [
+                ButtonNode("back", title: "Back", accessibility: "Go back") {
+                    _ = navRef?.pop()
+                },
+                TextNode("detail-title", state: nameBox) { $0 },
+                TableNode("attrs", headers: ["Name", "Value"], rows: rowsBox),
+            ]
+        }
+        return detail
+    }
+
     func mount(into parent: NSView) -> NSView {
-        let rootView = buildRoot().mount(into: parent, ctx: ctx)
+        let rootNode = buildRoot()
+        nav = NavigationStackNode("nav", root: rootNode)
+        let view = nav.mount(into: parent, ctx: ctx)
         if let title = ctx.view(forKey: "title") as? NSTextField {
-            title.font = NSFont.systemFont(ofSize: 24, weight: .bold)
-            title.alignment = .center
+            title.font = NSFont.systemFont(ofSize: 22, weight: .bold)
         }
-        if let countLabel = ctx.view(forKey: "count") as? NSTextField {
-            countLabel.font = NSFont.systemFont(ofSize: 30, weight: .semibold)
-            countLabel.alignment = .center
-        }
-        if let big = ctx.view(forKey: "big") as? NSTextField {
-            big.font = NSFont.systemFont(ofSize: 18, weight: .semibold)
-        }
-        // Structural state changes re-run the builder; leaf subscriptions
-        // handle value-only updates without reconciliation.
-        tokens.append(count.observe { [weak self] _ in
-            guard let self else { return }
-            self.root.update(ctx: self.ctx)
+        tokens.append(selection.observe { [weak self] idx in
+            guard let self, idx >= 0, idx < self.items.value.count else { return }
+            let name = self.items.value[idx]
+            self.detailName.set(name)
+            let kind = name.hasSuffix(".swift") ? "Swift source" : (name.hasSuffix(".md") ? "Markdown" : "File")
+            self.detailRows.set([[name, kind], ["Path", name]])
+            if self.nav.depth == 1 {
+                self.nav.push(self.buildDetail())
+            }
         })
-        tokens.append(name.observe { [weak self] _ in
-            guard let self else { return }
-            self.root.update(ctx: self.ctx)
-        })
-        return rootView
+        items.set(allItems)
+        return view
     }
 
     func teardown() {
-        for token in tokens {
-            count.removeObserver(token)
-            name.removeObserver(token)
-        }
+        for token in tokens { selection.removeObserver(token) }
         tokens = []
-        root?.teardown()
+        nav?.teardown()
     }
 }
 
-func makeWindow(screen: DeclarativeScreen) -> NSWindow {
+func makeWindow(screen: FileScreen) -> NSWindow {
     let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 520, height: 420),
+        contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
         styleMask: [.titled, .closable, .miniaturizable, .resizable],
         backing: .buffered, defer: false)
-    window.title = "Cill Declarative"
+    window.title = "Cill Files"
     let host = NSView()
     host.translatesAutoresizingMaskIntoConstraints = false
     window.contentView = host
@@ -98,53 +94,68 @@ func makeWindow(screen: DeclarativeScreen) -> NSWindow {
         rootView.topAnchor.constraint(equalTo: host.topAnchor),
         rootView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
     ])
+    let toolbar = screen.toolbarController.makeToolbar(identifier: "main", specs: [
+        ToolbarItemSpec(id: "search", label: "Search", isSearch: true, placeholder: "Filter files") { query in
+            if query.isEmpty {
+                screen.items.set(screen.allItems)
+            } else {
+                screen.items.set(screen.allItems.filter { $0.lowercased().contains(query.lowercased()) })
+            }
+        },
+        ToolbarItemSpec(id: "refresh", label: "Refresh", symbol: "arrow.clockwise") {
+            screen.items.set(screen.allItems)
+        },
+    ])
+    window.toolbar = toolbar
+    if #available(macOS 11.0, *) { window.toolbarStyle = .unified }
     window.center()
     return window
 }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-let screen = DeclarativeScreen()
+let screen = FileScreen()
 let window = makeWindow(screen: screen)
+screen.menuController.install(menus: [
+    (title: "File", items: [
+        MenuItemSpec(title: "Back", key: "\u{1b}", modifiers: []) { _ = screen.nav.pop() },
+    ]),
+])
 
 if ProcessInfo.processInfo.environment["CILL_SELFTEST"] != nil {
     var failures = 0
     func check(_ cond: Bool, _ name: String) {
         if cond { print("ok: \(name)") } else { failures += 1; print("FAIL: \(name)") }
     }
-    func label(_ key: String) -> String {
-        (screen.ctx.view(forKey: key) as? NSTextField)?.stringValue ?? "<missing>"
+    func tableView(_ key: String) -> NSTableView? {
+        guard let scroll = screen.ctx.view(forKey: key) as? NSScrollView else { return nil }
+        return scroll.documentView as? NSTableView
     }
-    func click(_ key: String) {
-        guard let button = screen.ctx.view(forKey: key) as? NSButton else { return }
-        button.sendAction(button.action, to: button.target)
+    let files = tableView("files")
+    check(files?.numberOfRows == 4, "list renders 4 rows")
+    files?.selectRowIndexes([1], byExtendingSelection: false)
+    check(screen.selection.value == 1, "selection observer sets state")
+    check(screen.nav.depth == 2, "selection pushes detail (navigation)")
+    check(((screen.ctx.view(forKey: "detail-title") as? NSTextField)?.stringValue ?? "") == "main.swift", "detail shows selected item")
+    let attrs = tableView("attrs")
+    check(attrs?.numberOfRows == 2, "detail table renders 2 rows")
+    check((screen.ctx.view(forKey: "back") as? NSButton)?.accessibilityLabel() == "Go back", "button accessibility label")
+    _ = screen.nav.pop()
+    check(screen.nav.depth == 1, "pop returns to list")
+    screen.toolbarController.searchField?.stringValue = "main"
+    if let field = screen.toolbarController.searchField {
+        screen.toolbarController.searchChanged(field)
     }
-    check(label("count") == "Count: 0", "initial declarative render")
-    let incBefore = ObjectIdentifier(screen.ctx.view(forKey: "inc")!)
-    click("inc")
-    check(label("count") == "Count: 1", "state subscription updates label")
-    for _ in 0..<4 { click("inc") }
-    check(label("count") == "Count: 5", "backend counter drives Swift state")
-    check(screen.ctx.view(forKey: "big") != nil && label("big") == "Big number!",
-          "conditional node mounted at threshold")
-    let incAfter = ObjectIdentifier(screen.ctx.view(forKey: "inc")!)
-    check(incBefore == incAfter, "reconciliation preserves button identity")
-    // Binding: field -> state -> echo label, then state -> field.
-    let field = screen.ctx.view(forKey: "name") as! NSTextField
-    field.stringValue = "hello"
-    let note = Notification(name: NSTextField.textDidChangeNotification, object: field)
-    (field.delegate as? TextFieldNode)?.controlTextDidChange(note)
-    check(screen.name.value == "hello" && label("echo") == "Echo: hello",
-          "typing updates state and echo")
-    screen.name.set("from state")
-    check(field.stringValue == "from state", "state writes back to field")
-    click("upper-btn")
-    check(label("upper-out") == "FROM STATE", "backend transform updates label")
-    // Teardown: subscriptions die, later state writes are inert for views.
-    let frozen = label("count")
-    screen.teardown()
-    screen.count.set(99)
-    check(label("count") == frozen, "after teardown views no longer update")
+    check(screen.items.value == ["main.swift"], "toolbar search filters list")
+    check(window.toolbar != nil, "toolbar attached to window")
+    screen.items.set(screen.allItems)
+    files?.selectRowIndexes([0], byExtendingSelection: false)
+    let pushed = screen.nav.depth == 2
+    let escEvent = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+    let escHandled = NSApp.mainMenu?.performKeyEquivalent(with: escEvent) ?? false
+    check(pushed && escHandled && screen.nav.depth == 1, "Esc shortcut pops navigation")
+    let alert = makeAlert(title: "About Cill", message: "M4 components", buttons: ["OK", "Cancel"])
+    check(alert.buttons.count == 2, "alert dialog constructed with 2 buttons")
     print(failures == 0 ? "selftest ok" : "selftest FAILED")
     Darwin.exit(failures == 0 ? 0 : 1)
 } else {
