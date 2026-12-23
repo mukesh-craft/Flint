@@ -110,12 +110,21 @@ jobs:
       - name: Build
         run: bash build.sh
       - name: Self-host bootstrap Phase A (parse.0/emit.0)
-        run: bash tests/test_selfhost.sh A
+        id: bootstrap
+        run: |
+          TMPDIR="$(mktemp -d "$RUNNER_TEMP/flint-selfhost.XXXXXX")"
+          export TMPDIR
+          bash tests/test_selfhost.sh A
+          echo "selfhost_dir=$TMPDIR/slipstream/self" >> "$GITHUB_OUTPUT"
       - name: Compile-time benchmarks
+        env:
+          SELF_DIR: ${{ steps.bootstrap.outputs.selfhost_dir }}
         run: bash bench/compile_time/bench.sh ./flintc 3 | tee bench_result.csv
       - name: Perf-ratio gate (<= +10% vs BASELINE.md ratios)
         run: python3 bench/compile_time/perf_gate.py bench_result.csv
       - name: Differential fuzz (100 seeds)
+        env:
+          SELF_DIR: ${{ steps.bootstrap.outputs.selfhost_dir }}
         run: bash fuzz/run.sh 1 100 ./flintc
       - name: Sanitizer gate (ASan+UBSan over benchmarks)
         run: bash tests/test_sanitizers.sh ./flintc
