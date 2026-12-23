@@ -48,6 +48,20 @@ reconciliation: views are built once, state updates them in place.
 - List/table cells are **read-only by default**; opt in per list with
   `ui_set_list_editable(list, 1)`.
 
+## Lifecycle manager
+
+Components are subtrees built between `ui_mount(root)` and
+`ui_mount_end()`. Everything registered in that window (callbacks via
+`ui_reg_cb`, bound texts, conditional views, progress bindings) is
+stamped with the component id. `ui_unmount(id)` detaches the root
+view (`removeFromSuperview`) and permanently disables the component:
+dispatch to its callbacks is ignored and refresh skips its bindings.
+Unmount is safe in any order and rejects invalid/dead ids. Views are
+never freed behind Flint handles (bridge keeps the +1 alloc retain);
+ownership is logical, enforced by the registries. See
+`examples/flintui_lifecycle.fl` and scenario T12 in
+`tests/test_reactive.sh`.
+
 ## Accessibility
 
 `ui_set_accessibility(view, label, hint)` sets the VoiceOver label/help

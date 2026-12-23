@@ -1653,6 +1653,10 @@ int64_t fui_get_hidden(void* view) {
     return [(NSView*)view isHidden] ? 1 : 0;
 }
 
+void fui_remove_from_parent(void* view) {
+    [(NSView*)view removeFromSuperview];
+}
+
 void fui_set_window_title(void* win, const char* title) {
     [(NSWindow*)win setTitle:title ? [NSString stringWithUTF8String:title] : @""];
 }

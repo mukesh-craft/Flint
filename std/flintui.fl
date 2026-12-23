@@ -157,6 +157,7 @@ extern "C" {
     fn fui_set_accessibility(view: ptr, label: str, hint: str)
     fn fui_get_hidden(view: ptr) -> i64
     fn fui_debug_set_text_count() -> i64
+    fn fui_remove_from_parent(view: ptr)
     fn fui_run()
 }
 
@@ -172,6 +173,29 @@ fn empty_text(_x: i64) -> str {
 # lists). Ids are handed out in order, never reused within a run.
 mut g_cbs: [fn(i64) -> i64] = [noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg, noop_arg]
 mut g_next_cb: i64 = 0
+mut g_cb_owner: [i64] = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+mut g_bound_owner: [i64] = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+mut g_sb_owner: [i64] = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+mut g_vis_owner: [i64] = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+mut g_prog_owner: [i64] = [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+mut g_comp_roots: [str] = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]
+mut g_comp_dead: [i64] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+mut g_comp_n: i64 = 0
+mut g_mounting: i64 = -1
+mut g_mount_prev: i64 = -1
+
+# Central callback registration: allocates an id and stamps ownership
+# with the currently mounting component (-1 = global/unowned).
+fn ui_reg_cb(cb: fn(i64) -> i64) -> i64 {
+    id = g_next_cb
+    if id >= 64 {
+        return -1
+    }
+    g_cbs[id] = cb
+    g_cb_owner[id] = g_mounting
+    g_next_cb = g_next_cb + 1
+    return id
+}
 
 # Bound-text registry: (view, getter, arg) triples refreshed after every
 # dispatch. The getter receives its arg (usually a component instance).
@@ -283,6 +307,7 @@ fn ui_text_state_i(parent: ptr, id: i64, prefix: str) -> ptr {
         g_sb_views[g_sb_n] = lbl
         g_sb_states[g_sb_n] = id
         g_sb_kinds[g_sb_n] = 0
+        g_sb_owner[g_sb_n] = g_mounting
         g_sb_n = g_sb_n + 1
     }
     return lbl
@@ -298,6 +323,7 @@ fn ui_text_state_f(parent: ptr, id: i64, prefix: str) -> ptr {
         g_sb_views[g_sb_n] = lbl
         g_sb_states[g_sb_n] = id
         g_sb_kinds[g_sb_n] = 1
+        g_sb_owner[g_sb_n] = g_mounting
         g_sb_n = g_sb_n + 1
     }
     return lbl
@@ -312,6 +338,7 @@ fn ui_text_state_s(parent: ptr, id: i64) -> ptr {
         g_sb_views[g_sb_n] = lbl
         g_sb_states[g_sb_n] = id
         g_sb_kinds[g_sb_n] = 2
+        g_sb_owner[g_sb_n] = g_mounting
         g_sb_n = g_sb_n + 1
     }
     return lbl
@@ -323,6 +350,7 @@ fn ui_vis_if(view: ptr, state_id: i64) {
     if g_vis_n < 32 {
         g_vis_views[g_vis_n] = view
         g_vis_states[g_vis_n] = state_id
+        g_vis_owner[g_vis_n] = g_mounting
         g_vis_n = g_vis_n + 1
     }
     if g_st_i[state_id] == 0 {
@@ -338,6 +366,7 @@ fn ui_progress_state(parent: ptr, state_id: i64) -> ptr {
     if g_prog_n < 32 {
         g_prog_views[g_prog_n] = p
         g_prog_states[g_prog_n] = state_id
+        g_prog_owner[g_prog_n] = g_mounting
         g_prog_n = g_prog_n + 1
     }
     ui_set_double(p, g_st_f[state_id])
@@ -347,8 +376,11 @@ fn ui_progress_state(parent: ptr, state_id: i64) -> ptr {
 fn ui_refresh_all() -> i64 {
     mut i: i64 = 0
     while i < g_bound_n {
-        bf = g_bound_fns[i]
-        ui_set_text(g_bound_views[i], bf(g_bound_args[i]))
+        bown = g_bound_owner[i]
+        if bown < 0 || g_comp_dead[bown] == 0 {
+            bf = g_bound_fns[i]
+            ui_set_text(g_bound_views[i], bf(g_bound_args[i]))
+        }
         i = i + 1
     }
     mut sidx: i64 = 0
@@ -361,6 +393,10 @@ fn ui_refresh_all() -> i64 {
             do_it = 1
         } elif g_sb_kinds[sidx] == 2 && g_dirty_s[sid] == 1 {
             do_it = 1
+        }
+        sow = g_sb_owner[sidx]
+        if sow >= 0 && g_comp_dead[sow] == 1 {
+            do_it = 0
         }
         if do_it == 1 {
             if g_sb_kinds[sidx] == 0 {
@@ -375,7 +411,8 @@ fn ui_refresh_all() -> i64 {
     }
     mut j: i64 = 0
     while j < g_vis_n {
-        if g_dirty_i[g_vis_states[j]] == 1 {
+        vown = g_vis_owner[j]
+        if g_dirty_i[g_vis_states[j]] == 1 && (vown < 0 || g_comp_dead[vown] == 0) {
             if g_st_i[g_vis_states[j]] == 0 {
                 ui_set_hidden(g_vis_views[j], 1)
             } else {
@@ -386,7 +423,8 @@ fn ui_refresh_all() -> i64 {
     }
     mut k: i64 = 0
     while k < g_prog_n {
-        if g_dirty_f[g_prog_states[k]] == 1 {
+        pown = g_prog_owner[k]
+        if g_dirty_f[g_prog_states[k]] == 1 && (pown < 0 || g_comp_dead[pown] == 0) {
             mut v: f64 = g_st_f[g_prog_states[k]]
             if v < 0.0 {
                 v = 0.0
@@ -412,6 +450,10 @@ fn ui_refresh_all() -> i64 {
 # slider/toggle arg 0, list arg = selected row).
 fn fui_dispatch_arg(id: i64, arg: i64) -> i64 {
     if id < 0 || id >= 64 {
+        return 0
+    }
+    own = g_cb_owner[id]
+    if own >= 0 && g_comp_dead[own] == 1 {
         return 0
     }
     cb = g_cbs[id]
@@ -475,6 +517,7 @@ fn ui_text_bind_a(parent: ptr, get: fn(i64) -> str, arg: i64) -> ptr {
     g_bound_views[g_bound_n] = lbl
     g_bound_fns[g_bound_n] = get
     g_bound_args[g_bound_n] = arg
+    g_bound_owner[g_bound_n] = g_mounting
     g_bound_n = g_bound_n + 1
     return lbl
 }
@@ -486,23 +529,17 @@ fn ui_button(parent: ptr, title: str, cb: fn(i64) -> i64) -> ptr {
 
 # Button whose callback receives arg (component instance id).
 fn ui_button_a(parent: ptr, title: str, cb: fn(i64) -> i64, arg: i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_button(parent, title, id, arg)
 }
 
 fn ui_slider(parent: ptr, min_v: f64, max_v: f64, value: f64, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_slider(parent, min_v, max_v, value, id)
 }
 
 fn ui_toggle(parent: ptr, title: str, initial: f64, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_toggle(parent, title, id, initial)
 }
 
@@ -512,9 +549,7 @@ fn ui_progress(parent: ptr) -> ptr {
 
 # Single-column list from a Flint string array. The callback receives the selected row index (or -1 when the selection clears).
 fn ui_list(parent: ptr, items: [str], cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     lst = fui_list_new(parent, id)
     mut i: i64 = 0
     n = array_len(items)
@@ -674,9 +709,7 @@ fn ui_menu_item(menu: ptr, title: str, key: str, modifiers: i64, cb: fn(i64) -> 
 }
 
 fn ui_menu_item_a(menu: ptr, title: str, key: str, modifiers: i64, cb: fn(i64) -> i64, arg: i64) -> i64 {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     fui_menu_item(menu, title, key, modifiers, id, arg)
     return 0
 }
@@ -810,25 +843,19 @@ fn ui_toolbar_attach(tb: ptr) {
 
 # Toolbar button with an optional SF Symbol name ("" for none).
 fn ui_toolbar_button(tb: ptr, label: str, symbol: str, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_toolbar_button(tb, label, symbol, id, 0)
 }
 
 # Toolbar search field; the callback fires when the text changes.
 fn ui_toolbar_search(tb: ptr, placeholder: str, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_toolbar_search(tb, placeholder, id)
 }
 
 # Tab view. The callback receives the selected tab index (or 0 arg).
 fn ui_tab_view(parent: ptr, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_tab_view(parent, id)
 }
 
@@ -925,9 +952,7 @@ fn ui_label(parent: ptr, text: str, size: f64, weight: i64, r: f64, g: f64, b: f
 # edit; read the current text with ui_get_text(view) in the handler.
 # Programmatic ui_set_text does not fire the callback.
 fn ui_text_view_edit(parent: ptr, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_text_view_editable(parent, id)
 }
 
@@ -937,9 +962,7 @@ fn ui_text_view_edit(parent: ptr, cb: fn(i64) -> i64) -> ptr {
 # receives the row index (or -1). Add rows with ui_table_add_row,
 # whose cells are separated by "|" characters.
 fn ui_table(parent: ptr, headers: [str], cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     t = fui_table_new(parent, id)
     mut i: i64 = 0
     n = array_len(headers)
@@ -965,9 +988,7 @@ fn ui_table_clear(table: ptr) {
 # closes. Build content into ui_popover_content, show with
 # ui_popover_show(pop, anchorView), dismiss with ui_popover_close.
 fn ui_popover(cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_popover_new(id)
 }
 
@@ -1018,9 +1039,7 @@ fn ui_set_window_size(win: ptr, w: f64, h: f64) {
 # Icon grid in a scroll view. Selection callback receives the item
 # index. Icons are "symbol:<SF Symbol name>" or a file path.
 fn ui_grid(parent: ptr, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_grid_new(parent, id)
 }
 
@@ -1036,9 +1055,7 @@ fn ui_grid_clear(grid: ptr) {
 
 # Segmented picker. The callback receives the selected index.
 fn ui_segmented(parent: ptr, labels: [str], cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     seg = fui_segmented_new(parent, id)
     mut i: i64 = 0
     n = array_len(labels)
@@ -1066,9 +1083,7 @@ fn ui_segmented_select(seg: ptr, idx: i64) {
 # substring). The callback fires after each filter change (arg 0) and
 # on row selection (arg = visible row index, -1 when cleared).
 fn ui_search_list(parent: ptr, placeholder: str, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_search_list_new(parent, placeholder, id)
 }
 
@@ -1090,9 +1105,7 @@ fn ui_search_apply(list: ptr) {
 
 # Dropdown popup button. Callback receives the selected index.
 fn ui_popup(parent: ptr, labels: [str], cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     p = fui_popup_new(parent, id)
     mut i: i64 = 0
     n = array_len(labels)
@@ -1136,9 +1149,7 @@ fn ui_text_field_secure(parent: ptr, placeholder: str) -> ptr {
 # Color picker well preset to an RGB color (0..1). Callback fires
 # (arg 0) when the user picks a color; read it with ui_get_color.
 fn ui_color_well(parent: ptr, r: f64, g: f64, b: f64, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_color_well(parent, r, g, b, id)
 }
 
@@ -1158,9 +1169,7 @@ fn ui_set_view_menu(view: ptr, menu: ptr) {
 # Date/time picker. Callback fires (arg 0) on change; ui_date_get
 # returns seconds since the Unix epoch.
 fn ui_date_picker(parent: ptr, cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     return fui_date_picker_new(parent, id)
 }
 
@@ -1174,9 +1183,7 @@ fn ui_date_set(picker: ptr, seconds: i64) {
 
 # Editable combo box (pick from items or type your own).
 fn ui_combo(parent: ptr, items: [str], cb: fn(i64) -> i64) -> ptr {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     c = fui_combo_new(parent, id)
     mut i: i64 = 0
     n = array_len(items)
@@ -1201,12 +1208,8 @@ fn ui_combo_set(combo: ptr, text: str) {
 # TARGET when something lands (read text with ui_drop_get); on_drag_end
 # fires on the source when its drag session finishes.
 fn ui_draggable(parent: ptr, text: str, on_drop: fn(i64) -> i64, on_drag_end: fn(i64) -> i64) -> ptr {
-    id1 = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id1] = on_drop
-    id2 = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id2] = on_drag_end
+    id1 = ui_reg_cb(on_drop)
+    id2 = ui_reg_cb(on_drag_end)
     return fui_draggable(parent, text, id1, id2)
 }
 
@@ -1237,9 +1240,7 @@ fn ui_set_list_bg(scroll: ptr) {
 
 # Fire cb when the user presses Enter in a text field (arg 0).
 fn ui_set_field_action(field: ptr, cb: fn(i64) -> i64) {
-    id = g_next_cb
-    g_next_cb = g_next_cb + 1
-    g_cbs[id] = cb
+    id = ui_reg_cb(cb)
     fui_set_field_action(field, id)
 }
 
@@ -1285,6 +1286,56 @@ fn ui_get_hidden(view: ptr) -> i64 {
 fn ui_debug_set_text_count() -> i64 {
     return fui_debug_set_text_count()
 }
+# ---- Lifecycle: component registration / mounting / unmounting ---------
+# A component is a subtree built between ui_mount(root) and
+# ui_mount_end(). Everything registered meanwhile (callbacks, bound
+# texts, conditional views, progress bindings) is stamped with the
+# component id as owner. ui_unmount(id) detaches the root view and
+# permanently disables its callbacks and bindings: dispatch to a dead
+# component callback is ignored and refresh skips its views.
+# Unmounting is safe in any order (owners are checked per entry).
+fn ui_mount(root: ptr) -> i64 {
+    if g_comp_n >= 64 {
+        return -1
+    }
+    id = g_comp_n
+    g_comp_roots[id] = root
+    g_comp_dead[id] = 0
+    g_comp_n = g_comp_n + 1
+    g_mount_prev = g_mounting
+    g_mounting = id
+    return id
+}
+
+fn ui_mount_end() -> i64 {
+    prev = g_mounting
+    g_mounting = g_mount_prev
+    g_mount_prev = -1
+    return prev
+}
+
+fn ui_unmount(id: i64) -> i64 {
+    if id < 0 || id >= g_comp_n {
+        return 0
+    }
+    if g_comp_dead[id] == 1 {
+        return 0
+    }
+    g_comp_dead[id] = 1
+    fui_remove_from_parent(g_comp_roots[id])
+    return 1
+}
+
+fn ui_comp_alive(id: i64) -> i64 {
+    if id < 0 || id >= g_comp_n {
+        return 0
+    }
+    if g_comp_dead[id] == 1 {
+        return 0
+    }
+    return 1
+}
+
 fn ui_run() {
     fui_run()
 }

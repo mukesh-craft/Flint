@@ -1,0 +1,62 @@
+# Flint UI Lifecycle -- mounting, unmounting, callback ownership.
+#
+# Two counter cards are mounted as components. Unmounting card B
+# detaches its view, disables its button callback, and stops its
+# bound label from refreshing -- even its menu shortcut (Cmd+B,
+# registered while mounted) is ignored afterwards.
+#
+# Build and run: ./flint-ui run examples/flintui_lifecycle.fl
+
+import "std.flintui"
+
+mut g_comp_b: i64 = -1
+
+fn on_inc_a(_x: i64) -> i64 {
+    st_set_i(0, st_get_i(0) + 1)
+    return 0
+}
+
+fn on_inc_b(_x: i64) -> i64 {
+    st_set_i(1, st_get_i(1) + 1)
+    return 0
+}
+
+fn on_unmount_b(_x: i64) -> i64 {
+    if ui_unmount(g_comp_b) == 1 {
+        st_set_s(2, "B unmounted. Cmd+B now does nothing.")
+    }
+    return 0
+}
+
+fn main() -> i64 {
+    win = ui_app_sized("Lifecycle Demo", 620.0, 480.0)
+    ui_set_window_min_size(win, 480.0, 360.0)
+    root = ui_vstack(ui_content(win), 16.0)
+    ui_set_padding(root, 28.0)
+    ui_theme_dark(win, root)
+    title = ui_text(root, "Lifecycle Demo")
+    ui_set_font(title, 24.0, 3)
+    card_a = ui_vstack(root, 10.0)
+    ui_set_card(card_a, 14.0)
+    ui_set_padding(card_a, 18.0)
+    _comp_a = ui_mount(card_a)
+    lbl_a = ui_text_state_i(card_a, 0, "A count: ")
+    ui_set_font(lbl_a, 20.0, 2)
+    ui_button(card_a, "Increment A", on_inc_a)
+    ui_mount_end()
+    card_b = ui_vstack(root, 10.0)
+    ui_set_card(card_b, 14.0)
+    ui_set_padding(card_b, 18.0)
+    g_comp_b = ui_mount(card_b)
+    lbl_b = ui_text_state_i(card_b, 1, "B count: ")
+    ui_set_font(lbl_b, 20.0, 2)
+    ui_button(card_b, "Increment B", on_inc_b)
+    bmenu = ui_new_menu("B")
+    ui_add_menu(bmenu)
+    ui_menu_item(bmenu, "Increment B", "b", 1048576, on_inc_b)
+    ui_mount_end()
+    ui_button(root, "Unmount B", on_unmount_b)
+    ui_text_state_s(root, 2)
+    ui_run()
+    return 0
+}

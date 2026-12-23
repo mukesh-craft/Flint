@@ -8,6 +8,7 @@ import "std.flintui"
 mut g_pass: i64 = 0
 mut g_fail: i64 = 0
 mut g_first: ptr = ""
+mut g_comp_b: i64 = -1
 
 fn check(cond: i64, name: str) -> i64 {
     if cond == 1 {
@@ -49,6 +50,11 @@ fn on_inc4(_x: i64) -> i64 {
 
 fn on_dec4(_x: i64) -> i64 {
     st_set_i(4, st_get_i(4) - 1)
+    return 0
+}
+
+fn on_inc_b_slot(_x: i64) -> i64 {
+    st_set_i(8, st_get_i(8) + 1)
     return 0
 }
 
@@ -153,6 +159,27 @@ fn main() -> i64 {
     st_set_i(0, 42)
     ui_refresh()
     check(seq(ui_get_text(g_first), "G42"), "T9 first binding survives overflow")
+    # T12 lifecycle: mount, dispatch, unmount, dead dispatch blocked
+    b_card = ui_vstack(root, 8.0)
+    g_comp_b = ui_mount(b_card)
+    b_lbl = ui_text_state_i(b_card, 8, "B=")
+    ui_button(b_card, "IncB", on_inc_b_slot)
+    bmenu = ui_new_menu("BMenu")
+    ui_add_menu(bmenu)
+    ui_menu_item(bmenu, "IncB", "9", 1048576, on_inc_b_slot)
+    ui_mount_end()
+    ui_perform_key("9", 1048576)
+    check(st_get_i(8) == 1, "T12 mounted callback runs")
+    check(ui_comp_alive(g_comp_b) == 1, "T12 comp alive after mount")
+    check(ui_unmount(g_comp_b) == 1, "T12 unmount returns 1")
+    check(ui_comp_alive(g_comp_b) == 0, "T12 comp dead after unmount")
+    ui_perform_key("9", 1048576)
+    check(st_get_i(8) == 1, "T12 dead callback blocked")
+    st_set_i(8, 99)
+    ui_refresh()
+    check(seq(ui_get_text(b_lbl), "B=1"), "T12 dead bindings no longer refresh")
+    check(ui_unmount(g_comp_b) == 0, "T12 double unmount rejected")
+    check(ui_unmount(999) == 0, "T12 invalid unmount rejected")
     print("reactive-test: {g_pass} passed, {g_fail} failed")
     return g_fail
 }
