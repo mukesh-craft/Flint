@@ -31,6 +31,15 @@ int64_t cill_counter_next(void);
 // Borrowed greeting string (UTF-8, NUL-terminated). Do not free.
 const char* cill_greeting(void);
 
+// ASCII-uppercase transform. Returned buffer is backend-owned and
+// valid until the next cill_upper call. Borrowed; do not free.
+const char* cill_upper(const char* text);
+
+// Fixed 4-slot backend string store. Set copies the input (backend
+// owns its copy); get returns borrowed storage ("" when unset).
+int64_t cill_kv_set(int64_t slot, const char* text);
+const char* cill_kv_get(int64_t slot);
+
 #ifdef __cplusplus
 }
 #endif

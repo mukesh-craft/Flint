@@ -20,3 +20,64 @@ fn cill_greeting() -> str {
 fn cill_abi_version() -> i64 {
     return 1
 }
+
+mut g_upper: str = ""
+mut g_kv0: str = ""
+mut g_kv1: str = ""
+mut g_kv2: str = ""
+mut g_kv3: str = ""
+
+fn cill_upper(s: str) -> str {
+    sb = sb_new()
+    mut i: i64 = 0
+    n = str_length(s)
+    while i < n {
+        c = str_char_at(s, i)
+        if c >= 97 && c <= 122 {
+            sb_append_char(sb, c - 32)
+        } else {
+            sb_append_char(sb, c)
+        }
+        i = i + 1
+    }
+    built = sb_build(sb)
+    sb_free(sb)
+    g_upper = built
+    return g_upper
+}
+
+fn cill_kv_set(slot: i64, text: str) -> i64 {
+    if slot == 0 {
+        g_kv0 = str_concat(text, "")
+        return 0
+    }
+    if slot == 1 {
+        g_kv1 = str_concat(text, "")
+        return 0
+    }
+    if slot == 2 {
+        g_kv2 = str_concat(text, "")
+        return 0
+    }
+    if slot == 3 {
+        g_kv3 = str_concat(text, "")
+        return 0
+    }
+    return -1
+}
+
+fn cill_kv_get(slot: i64) -> str {
+    if slot == 0 {
+        return g_kv0
+    }
+    if slot == 1 {
+        return g_kv1
+    }
+    if slot == 2 {
+        return g_kv2
+    }
+    if slot == 3 {
+        return g_kv3
+    }
+    return ""
+}

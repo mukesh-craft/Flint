@@ -1,6 +1,10 @@
 # Cill -- Swift frontend. Flint backend. Native everywhere.
 
-Status: **Milestone 1 prototype** (Swift -> C ABI -> Flint, in-process).
+Status: **Milestone 2** (application foundation: lifecycle, multi-window,
+core controls wired to Flint backend services). Milestone 1 was the
+ABI prototype; its dead-button bug (discarded controller released by
+ARC, weak button target) is fixed by holding a strong controller
+for the app lifetime -- proven by the self-test click path.
 Flint UI work is paused; Cill is the active framework direction.
 TypeScript is not part of the Cill roadmap. Web content is an optional
 embedded subsystem (platform WebView), never the main interface.
@@ -44,7 +48,7 @@ Flint `flintc`, and the repo runtime objects (build.sh rebuilds
 
 - Real time: ~0.11 s (3 runs: 0.12 / 0.11 / 0.12)
 - Max RSS: ~43 MB (includes AppKit + Swift runtime + dyld shared libs)
-- Binary size: ~109 KB
+- Binary size: ~109 KB (M1) / ~133 KB (M2 with transform + KV backend)
 - Cold GUI start to first window: same self-test path (window is
   built before the self-test branch), i.e. ~0.1 s class.
 
@@ -53,8 +57,8 @@ These are measurements, not claims: re-measure with
 
 ## Roadmap (from the Cill specification)
 
-1. Swift-Flint integration prototype -- **this directory**
-2. Native application foundation (lifecycle, windows, core controls)
+1. Swift-Flint integration prototype -- **done** (this directory, M1)
+2. Native application foundation (lifecycle, windows, core controls) -- **done** (M2: window registry + delegate cleanup, counter/transform/KV backend calls, secondary windows)
 3. Declarative Swift system (composition, state, identity, layout)
 4. Native component system (lists/tables/menus/toolbar/a11y)
 5. Concurrency and services (async Flint calls, cancellation, I/O)
