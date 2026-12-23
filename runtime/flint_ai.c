@@ -61,6 +61,7 @@ typedef struct FAChunk {
 } FAChunk;
 
 static FAChunk* _chunk_alloc(size_t size) {
+    if (size > SIZE_MAX - sizeof(FAChunk)) return NULL;
     FAChunk* c = (FAChunk*)malloc(sizeof(FAChunk) + size);
     if (!c) return NULL;
     c->next = NULL;
@@ -71,6 +72,10 @@ static FAChunk* _chunk_alloc(size_t size) {
 void farena_init(FArena* a, size_t initial_size) {
     if (initial_size < 65536) initial_size = 65536;
     FAChunk* c = _chunk_alloc(initial_size);
+    if (!c) {
+        *a = (FArena){0};
+        return;
+    }
     a->first = c;
     a->last = c;
     a->base = c->data;
@@ -92,8 +97,9 @@ void farena_destroy(FArena* a) {
 }
 
 void* farena_alloc(FArena* a, size_t size) {
+    if (!a->last || size > SIZE_MAX - 15) return NULL;
     if (size == 0) size = 8; // minimum alignment chunk
-    size = (size + 15) & ~15; // align to 16 bytes
+    size = (size + 15) & ~(size_t)15; // align to 16 bytes
     if (size > a->remaining) {
         // Allocate new chunk
         size_t new_size = size > a->chunk_size ? size : a->chunk_size;
@@ -112,6 +118,7 @@ void* farena_alloc(FArena* a, size_t size) {
 }
 
 void farena_reset(FArena* a) {
+    if (!a->first) return;
     // Keep first chunk, reset to its start
     a->current = a->first->data;
     a->remaining = a->first->size;
@@ -128,6 +135,7 @@ void farena_reset(FArena* a) {
 }
 
 size_t farena_used(FArena* a) {
+    if (!a->last) return 0;
     return (size_t)(a->current - a->base);
 }
 

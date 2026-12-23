@@ -83,6 +83,7 @@ typedef struct {
     struct FAChunk* last;
 } FArena;
 
+// On failure, a->first is NULL and arena allocations return NULL.
 void  farena_init(FArena* a, size_t initial_size);
 void  farena_destroy(FArena* a);
 void* farena_alloc(FArena* a, size_t size);
