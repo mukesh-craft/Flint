@@ -394,6 +394,9 @@ void fao_fused_linear(int M, int K, int N,
 // Chunk-based parallelism: each thread processes a contiguous block of rows
 // using the tiled NEON kernel. This preserves cache locality.
 
+// Includes the calling thread, which processes chunk 0.
+enum { FAO_MAX_MT_WORKERS = 64 };
+
 typedef struct {
     int64_t i0, i1;
     int M, K, N;
@@ -462,10 +465,11 @@ void fao_matmul_mt(int M, int K, int N,
                    const double* A, const double* B, double* C) {
     int nt = fao_global_pool()->n_threads;
     if (nt > M) nt = M;
+    if (nt > FAO_MAX_MT_WORKERS) nt = FAO_MAX_MT_WORKERS;
     if (nt <= 1) { fao_matmul_neon_f64(M, K, N, A, B, C); return; }
 
-    pthread_t threads[64];
-    MTChunk chunks[64];
+    pthread_t threads[FAO_MAX_MT_WORKERS];
+    MTChunk chunks[FAO_MAX_MT_WORKERS];
     int64_t chunk_size = M / nt;
 
     for (int i = 0; i < nt; i++) {
@@ -490,10 +494,11 @@ void fao_fused_mt(int M, int K, int N,
                   double* C, int has_relu) {
     int nt = fao_global_pool()->n_threads;
     if (nt > M) nt = M;
+    if (nt > FAO_MAX_MT_WORKERS) nt = FAO_MAX_MT_WORKERS;
     if (nt <= 1) { fao_fused_neon_f64(M, K, N, A, W, bias, C, has_relu); return; }
 
-    pthread_t threads[64];
-    MTChunk chunks[64];
+    pthread_t threads[FAO_MAX_MT_WORKERS];
+    MTChunk chunks[FAO_MAX_MT_WORKERS];
     int64_t chunk_size = M / nt;
 
     for (int i = 0; i < nt; i++) {

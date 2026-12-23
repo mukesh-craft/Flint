@@ -19,7 +19,7 @@ extern "C" {
 //    Fused matmul micro-kernel processes 2 rows × 2 cols per iteration.
 //    2× throughput on f64, 4× on f32 vs scalar.
 //
-// 2. MULTI-THREADED EXECUTION  —  full core utilisation
+// 2. MULTI-THREADED EXECUTION  —  row parallelism
 //    Auto-dispatches to thread pool for matmuls > 200×200.
 //    Near-linear speedup on 8 cores for large matrices.
 //
@@ -87,6 +87,7 @@ void fao_fused_neon_f64(int M, int K, int N,
 // Multi-threaded kernels
 // =========================================================================
 
+// Both threaded kernels use up to 64 workers, including the calling thread.
 // Threaded matmul: divides rows across cores
 void fao_matmul_mt(int M, int K, int N,
                    const double* A, const double* B, double* C);
