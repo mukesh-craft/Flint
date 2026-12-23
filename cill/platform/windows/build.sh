@@ -26,6 +26,6 @@ RUST_STD=runtime/rust/target/x86_64-pc-windows-gnu/release/libflint_std.a
 COMMON="$OUT/backend_win.o $OUT/runtime.o $OUT/flint_aegis.o $OUT/flint_util.o $OUT/flint_net.o $OUT/sqlite3.o $RUST_STD -lws2_32 -lntdll"
 # -Bstatic winpthread: the Rust std archive needs libwinpthread-1.dll;
 # link it statically so the exe is standalone (no sibling DLL).
-x86_64-w64-mingw32-gcc -O2 -DCILL_STUB_CURL cill/platform/windows/adapter.c $COMMON -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -static-libgcc -o "$OUT/cill_win_app.exe"
-x86_64-w64-mingw32-gcc -O2 -DCILL_ADAPTER_NO_MAIN -DCILL_STUB_CURL cill/platform/windows/adapter.c cill/platform/windows/selftest.c $COMMON -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -static-libgcc -o "$OUT/cill_win_selftest.exe"
+x86_64-w64-mingw32-gcc -O2 -DCILL_STUB_CURL cill/platform/windows/swift/Sources/CillWindowsAdapter/adapter.c $COMMON -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -static-libgcc -o "$OUT/cill_win_app.exe"
+x86_64-w64-mingw32-gcc -O2 -DCILL_ADAPTER_NO_MAIN -DCILL_STUB_CURL cill/platform/windows/swift/Sources/CillWindowsAdapter/adapter.c cill/platform/windows/swift/Sources/CillWindowsAdapter/selftest.c $COMMON -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -static-libgcc -o "$OUT/cill_win_selftest.exe"
 echo "built $OUT/cill_win_app.exe and $OUT/cill_win_selftest.exe"
