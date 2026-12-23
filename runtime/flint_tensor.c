@@ -17,9 +17,28 @@ static int64_t* _shape_copy(int64_t ndim, int64_t* shape) {
     return s;
 }
 
-static int64_t _calc_size(int64_t ndim, int64_t* shape) {
+// A negative result signals an invalid shape. Rank zero is a scalar.
+static int64_t _checked_size(int64_t ndim, const int64_t* shape) {
+    if (ndim < 0 || (uint64_t)ndim > SIZE_MAX / sizeof(*shape) ||
+        (ndim > 0 && !shape)) return -1;
+
+    int empty = 0;
+    for (int64_t i = 0; i < ndim; i++) {
+        if (shape[i] < 0) return -1;
+        if (shape[i] == 0) empty = 1;
+    }
+    if (empty) return 0;
+
+    // f32 tensors can also need double buffers (gradients and mixed matmul).
+    // Payload bytes must fit both allocation sizes and flt_bytes' return type.
+    int64_t limit = INT64_MAX / (int64_t)sizeof(double);
+    if (SIZE_MAX / sizeof(double) < (uint64_t)limit)
+        limit = (int64_t)(SIZE_MAX / sizeof(double));
     int64_t n = 1;
-    for (int64_t i = 0; i < ndim; i++) n *= shape[i];
+    for (int64_t i = 0; i < ndim; i++) {
+        if (n > limit / shape[i]) return -1;
+        n *= shape[i];
+    }
     return n;
 }
 
@@ -29,12 +48,13 @@ static int64_t* _broadcast_shape(int64_t ndim_a, int64_t* shape_a,
                                    int64_t ndim_b, int64_t* shape_b,
                                    int64_t* out_ndim) {
     int64_t max_ndim = ndim_a > ndim_b ? ndim_a : ndim_b;
-    int64_t* bs = calloc((size_t)max_ndim, sizeof(int64_t));
+    int64_t* bs = calloc(max_ndim > 0 ? (size_t)max_ndim : 1, sizeof(int64_t));
+    if (!bs) flint_panic("out of memory");
     for (int64_t i = 0; i < max_ndim; i++) {
         int64_t sa = i < ndim_a ? shape_a[ndim_a - 1 - i] : 1;
         int64_t sb = i < ndim_b ? shape_b[ndim_b - 1 - i] : 1;
         if (sa != sb && sa != 1 && sb != 1) { free(bs); return NULL; }
-        bs[max_ndim - 1 - i] = sa > sb ? sa : sb;
+        bs[max_ndim - 1 - i] = sa == 1 ? sb : sa;
     }
     *out_ndim = max_ndim;
     return bs;
@@ -100,21 +120,25 @@ void flt_set_all(void* t, const double* vals, int64_t n) {
 
 // Allocate with no element type yet; callers fill in one of data/data32.
 static FlintTensor* _alloc(int64_t ndim, int64_t* shape, int is_f32) {
+    int64_t size = _checked_size(ndim, shape);
+    if (size < 0) { fprintf(stderr, "tensor: invalid shape or size\n"); return NULL; }
+    // Keep a valid backing pointer for empty tensors, including zero-byte copies.
+    size_t capacity = size > 0 ? (size_t)size : 1;
     FlintTensor* t = calloc(1, sizeof(FlintTensor));
     if (!t) flint_panic("out of memory");
     t->ndim = ndim;
     t->shape = _shape_copy(ndim, shape);
-    t->size = _calc_size(ndim, shape);
+    t->size = size;
     t->dtype = is_f32 ? FLT_F32 : FLT_F64;
     if (is_f32) {
-        t->data32 = calloc((size_t)t->size, sizeof(float));
-        if (!t->data32 && t->size > 0) {
+        t->data32 = calloc(capacity, sizeof(float));
+        if (!t->data32) {
             free(t->shape); free(t);
             flint_panic("out of memory");
         }
     } else {
-        t->data = calloc((size_t)t->size, sizeof(double));
-        if (!t->data && t->size > 0) {
+        t->data = calloc(capacity, sizeof(double));
+        if (!t->data) {
             free(t->shape); free(t);
             flint_panic("out of memory");
         }
@@ -204,6 +228,7 @@ void flt_destroy(void* t) {
 // would silently quadruple its footprint and change what flt_is_f32 reports.
 void* flt_clone(void* t) {
     FlintTensor* src = _as_tensor(t);
+    if (!src) return NULL;
     FlintTensor* dst = _alloc(src->ndim, src->shape, src->dtype == FLT_F32);
     if (src->dtype == FLT_F32) memcpy(dst->data32, src->data32, (size_t)src->size * sizeof(float));
     else                    memcpy(dst->data, src->data, (size_t)src->size * sizeof(double));
@@ -222,6 +247,7 @@ void* flt_zeros_like_f32(void* t) {
 
 void* flt_clone_f32(void* t) {
     FlintTensor* src = _as_tensor(t);
+    if (!src) return NULL;
     FlintTensor* dst = _alloc(src->ndim, src->shape, 1);
     if (src->dtype == FLT_F32) memcpy(dst->data32, src->data32, (size_t)src->size * sizeof(float));
     else                    for (int64_t i = 0; i < src->size; i++) dst->data32[i] = (float)src->data[i];
@@ -403,6 +429,7 @@ void flt_tanh_inplace(void* a) {
 static void* _binary_op(void* a, void* b, double (*f)(double, double)) {
     FlintTensor* ta = _as_tensor(a);
     FlintTensor* tb = _as_tensor(b);
+    if (!ta || !tb) return NULL;
     int64_t out_ndim;
     int64_t* bs = _broadcast_shape(ta->ndim, ta->shape, tb->ndim, tb->shape, &out_ndim);
     if (!bs) { fprintf(stderr, "error: shapes not broadcastable\n"); return NULL; }
@@ -454,7 +481,7 @@ void* flt_matmul(void* a, void* b) {
     // Mixed input promotes to f64 rather than truncating one operand.
     int out_f32 = (ta->dtype == FLT_F32 && tb->dtype == FLT_F32);
     FlintTensor* out = _alloc(2, shape, out_f32);
-    if (!out) return NULL;
+    if (!out || out->size == 0 || K == 0) return out;
     if (out_f32) {
         // Convert into f32 buffers and run sgemm. Reusing the input buffers is
         // not safe (they are const and belong to the caller), so this
@@ -507,7 +534,7 @@ void* flt_matmul_blas(void* a, void* b) {
     int64_t shape[2] = {M, N};
     int out_f32 = (ta->dtype == FLT_F32 && tb->dtype == FLT_F32);
     FlintTensor* out = _alloc(2, shape, out_f32);
-    if (!out) return NULL;
+    if (!out || out->size == 0 || K == 0) return out;
     if (out_f32) {
         float* A = (float*)malloc((size_t)(M * K) * sizeof(float));
         float* B = (float*)malloc((size_t)(K * N) * sizeof(float));
@@ -562,36 +589,37 @@ double flt_mean(void* a) {
 // =========================================================================
 void* flt_reshape(void* a, int64_t ndim, int64_t* shape) {
     FlintTensor* ta = _as_tensor(a);
-    int64_t sz = _calc_size(ndim, shape);
-    if (sz != ta->size) { fprintf(stderr, "reshape: size mismatch\n"); return NULL; }
+    if (!ta) return NULL;
+    if (_checked_size(ndim, shape) != ta->size) {
+        fprintf(stderr, "reshape: invalid shape or size mismatch\n");
+        return NULL;
+    }
     FlintTensor* r = _alloc(ndim, shape, ta->dtype == FLT_F32);
-    if (ta->dtype == FLT_F32) memcpy(r->data32, ta->data32, (size_t)ta->size * sizeof(float));
-    else                    memcpy(r->data, ta->data, (size_t)ta->size * sizeof(double));
+    flt_copy(r, ta);
     return r;
 }
 
 void* flt_transpose(void* a, int64_t dim0, int64_t dim1) {
     FlintTensor* ta = _as_tensor(a);
-    if (dim0 < 0 || dim0 >= ta->ndim || dim1 < 0 || dim1 >= ta->ndim)
+    if (!ta || dim0 < 0 || dim0 >= ta->ndim || dim1 < 0 || dim1 >= ta->ndim)
         { fprintf(stderr, "transpose: invalid dims\n"); return NULL; }
     int64_t* new_shape = malloc(ta->ndim * sizeof(int64_t));
+    if (!new_shape) flint_panic("out of memory");
     memcpy(new_shape, ta->shape, ta->ndim * sizeof(int64_t));
     int64_t tmp = new_shape[dim0];
     new_shape[dim0] = new_shape[dim1];
     new_shape[dim1] = tmp;
     FlintTensor* r = _alloc(ta->ndim, new_shape, ta->dtype == FLT_F32);
     free(new_shape);
-    // Copy with transposed indexing
-    int64_t* src_strides = malloc(ta->ndim * sizeof(int64_t));
+    if (!r || r->size == 0) return r;
+    // Copy with transposed indexing.
     int64_t* dst_strides = malloc(r->ndim * sizeof(int64_t));
-    src_strides[ta->ndim-1] = 1;
-    for (int64_t d = ta->ndim-2; d >= 0; d--)
-        src_strides[d] = src_strides[d+1] * ta->shape[d+1];
+    int64_t* tmp_idx = malloc(ta->ndim * sizeof(int64_t));
+    if (!dst_strides || !tmp_idx) flint_panic("out of memory");
     dst_strides[r->ndim-1] = 1;
     for (int64_t d = r->ndim-2; d >= 0; d--)
         dst_strides[d] = dst_strides[d+1] * r->shape[d+1];
     // Map flat indices through transposed shape
-    int64_t* tmp_idx = calloc(ta->ndim, sizeof(int64_t));
     for (int64_t i = 0; i < ta->size; i++) {
         int64_t x = i;
         for (int64_t d = ta->ndim-1; d >= 0; d--) {
@@ -607,7 +635,7 @@ void* flt_transpose(void* a, int64_t dim0, int64_t dim1) {
         if (ta->dtype == FLT_F32) r->data32[dst_i] = ta->data32[i];
         else                    r->data[dst_i] = ta->data[i];
     }
-    free(tmp_idx); free(src_strides); free(dst_strides);
+    free(tmp_idx); free(dst_strides);
     return r;
 }
 
@@ -799,10 +827,7 @@ static const int64_t* _ag_shape_of(const AGNode* n, int i) {
 // Element count of operand i. Derived from its recorded shape so a 1-element
 // shape gives 1 rather than the product of an empty array.
 static int64_t _ag_value_size(const AGNode* n, int i) {
-    int64_t ndim = n->value_ndims[i], sz = 1;
-    const int64_t* shape = _ag_shape_of(n, i);
-    for (int64_t d = 0; d < ndim; d++) sz *= shape[d];
-    return sz;
+    return _checked_size(n->value_ndims[i], _ag_shape_of(n, i));
 }
 
 // Resolve input i's snapshot into (values pointer, ndim, shape pointer).
@@ -1326,6 +1351,7 @@ void* ag_matmul(void* a, void* b) {
     FlintTensor* ta = _as_tensor(a);
     FlintTensor* tb = _as_tensor(b);
     void* out = flt_matmul(a, b);
+    if (!out) return NULL;
     if (ta->grad_id >= 0 || tb->grad_id >= 0) {
         int64_t ids[2] = {ta->grad_id, tb->grad_id};
         FlintTensor* tout = _as_tensor(out);
@@ -1345,6 +1371,7 @@ void* ag_add(void* a, void* b) {
     FlintTensor* ta = _as_tensor(a);
     FlintTensor* tb = _as_tensor(b);
     void* out = flt_add_tt(a, b);
+    if (!out) return NULL;
     if (ta->grad_id >= 0 || tb->grad_id >= 0) {
         int64_t ids[2] = {ta->grad_id, tb->grad_id};
         FlintTensor* tout = _as_tensor(out);
@@ -1361,6 +1388,7 @@ void* ag_sub(void* a, void* b) {
     FlintTensor* ta = _as_tensor(a);
     FlintTensor* tb = _as_tensor(b);
     void* out = flt_sub_tt(a, b);
+    if (!out) return NULL;
     if (ta->grad_id >= 0 || tb->grad_id >= 0) {
         int64_t ids[2] = {ta->grad_id, tb->grad_id};
         FlintTensor* tout = _as_tensor(out);
@@ -1432,6 +1460,7 @@ void* ag_mul(void* a, void* b) {
     FlintTensor* ta = _as_tensor(a);
     FlintTensor* tb = _as_tensor(b);
     void* out = flt_mul_tt(a, b);
+    if (!out) return NULL;
     if (ta->grad_id >= 0 || tb->grad_id >= 0) {
         int64_t ids[2] = {ta->grad_id, tb->grad_id};
         FlintTensor* tout = _as_tensor(out);
@@ -1726,76 +1755,59 @@ int64_t flt_weights_save(const char* path, void* t, int64_t append) {
     return 1;
 }
 
+// The file length lets both readers reject truncated payloads before
+// allocating a tensor or seeking to the next record.
+static long _flwt_records_end(FILE* fp) {
+    uint32_t version;
+    if (!_flwt_magic_ok(fp, &version) || fseek(fp, 0, SEEK_END) != 0) return -1;
+    long end = ftell(fp);
+    const long header_size = 12;
+    if (end < header_size || fseek(fp, header_size, SEEK_SET) != 0) return -1;
+    return end;
+}
+
+static int _flwt_read_record(FILE* fp, long end, uint16_t* dtype, uint16_t* rank,
+                             int64_t dims[5], size_t* bytes) {
+    if (fread(dtype, sizeof(*dtype), 1, fp) != 1 ||
+        fread(rank, sizeof(*rank), 1, fp) != 1) return 0;
+    if (*dtype > 1 || *rank == 0 || *rank > (*dtype == 1 ? 4 : 5)) return 0;
+    if (fread(dims, sizeof(*dims), *rank, fp) != *rank) return 0;
+
+    int64_t n = _checked_size(*rank, dims);
+    if (n <= 0) return 0; // FLWT v1 loading requires positive dimensions.
+    *bytes = (size_t)n * (*dtype == 1 ? sizeof(float) : sizeof(double));
+    long start = ftell(fp);
+    return start >= 0 && start <= end && *bytes <= (uintmax_t)(end - start);
+}
+
 void* flt_weights_load(const char* path, int64_t index) {
-    if (!path) return NULL;
+    if (!path || index < 0) return NULL;
     FILE* fp = fopen(path, "rb");
     if (!fp) { fprintf(stderr, "weights_load: cannot open %s\n", path); return NULL; }
-    uint32_t version = 0;
-    if (!_flwt_magic_ok(fp, &version)) {
-        fprintf(stderr, "weights_load: not a FLWT v1 file: %s\n", path);
+    long end = _flwt_records_end(fp);
+    if (end < 0) {
+        fprintf(stderr, "weights_load: invalid FLWT v1 file: %s\n", path);
         fclose(fp);
         return NULL;
     }
-    // magic (4) + version (4) + count (4): records start at offset 12.
-    (void)fseek(fp, 4 + 4 + 4, SEEK_SET);
-    int64_t i = 0;
-    void* found = NULL;
-    for (;;) {
-        uint16_t dtype = 0, rank = 0;
-        if (fread(&dtype, sizeof dtype, 1, fp) != 1) break;
-        if (fread(&rank, sizeof rank, 1, fp) != 1) break;
-        int64_t dims[8];
-        if (rank == 0 || rank > 5) { fprintf(stderr, "weights_load: bad rank %u\n", rank); break; }
-        if (fread(dims, sizeof(int64_t), rank, fp) != rank) break;
-        int64_t n = 1;
-        int bad = 0;
-        for (int64_t k = 0; k < rank; k++) {
-            if (dims[k] <= 0) { bad = 1; break; }
-            n *= dims[k];
-        }
-        if (bad) { fprintf(stderr, "weights_load: bad dims\n"); break; }
-        int64_t data_offset = ftell(fp);
-        long skip = (long)n * (dtype == 1 ? (long)sizeof(float) : (long)sizeof(double));
-        if (i == index) {
-            // Rank 1-5 dispatch to the fixed-arity creators the header
-            // documents for Flint-side use.
-            void* out = NULL;
-            if (dtype == 1) {
-                switch (rank) {
-                    case 1: out = flt_create_f32_1d(dims[0]); break;
-                    case 2: out = flt_create_f32_2d(dims[0], dims[1]); break;
-                    case 3: out = flt_create_f32_3d(dims[0], dims[1], dims[2]); break;
-                    case 4: out = flt_create_f32_4d(dims[0], dims[1], dims[2], dims[3]); break;
-                }
-            } else {
-                switch (rank) {
-                    case 1: out = flt_create_1d(dims[0]); break;
-                    case 2: out = flt_create_2d(dims[0], dims[1]); break;
-                    case 3: out = flt_create_3d(dims[0], dims[1], dims[2]); break;
-                    case 4: out = flt_create_4d(dims[0], dims[1], dims[2], dims[3]); break;
-                    case 5: out = flt_create_5d(dims[0], dims[1], dims[2], dims[3], dims[4]); break;
-                }
+    FlintTensor* found = NULL;
+    uint16_t dtype, rank;
+    int64_t dims[5];
+    size_t bytes;
+    while (_flwt_read_record(fp, end, &dtype, &rank, dims, &bytes)) {
+        if (index == 0) {
+            found = _alloc(rank, dims, dtype == 1);
+            if (!found) break;
+            void* data = dtype == 1 ? (void*)found->data32 : (void*)found->data;
+            if (fread(data, 1, bytes, fp) != bytes) {
+                fprintf(stderr, "weights_load: truncated record\n");
+                flt_destroy(found);
+                found = NULL;
             }
-            if (!out) { fprintf(stderr, "weights_load: rank %u is not supported for this dtype\n", (unsigned)rank); break; }
-            FlintTensor* to = _as_tensor(out);
-            if (dtype == 1) {
-                if (fread(to->data32, sizeof(float), (size_t)n, fp) != (size_t)n) {
-                    fprintf(stderr, "weights_load: truncated record\n");
-                    flt_destroy(to);   // allocated above; error path must free it
-                    break;
-                }
-            } else {
-                if (fread(to->data, sizeof(double), (size_t)n, fp) != (size_t)n) {
-                    fprintf(stderr, "weights_load: truncated record\n");
-                    flt_destroy(to);
-                    break;
-                }
-            }
-            found = out;
             break;
         }
-        (void)fseek(fp, data_offset + skip, SEEK_SET);
-        i++;
+        if (fseek(fp, (long)bytes, SEEK_CUR) != 0) break;
+        index--;
     }
     fclose(fp);
     return found;
@@ -1805,27 +1817,13 @@ int64_t flt_weights_count(const char* path) {
     if (!path) return 0;
     FILE* fp = fopen(path, "rb");
     if (!fp) return 0;
-    uint32_t version = 0;
-    if (!_flwt_magic_ok(fp, &version)) { fclose(fp); return 0; }
-    (void)fseek(fp, 4 + 4 + 4, SEEK_SET);
+    long end = _flwt_records_end(fp);
     int64_t count = 0;
-    for (;;) {
-        uint16_t dtype = 0, rank = 0;
-        if (fread(&dtype, sizeof dtype, 1, fp) != 1) break;
-        if (fread(&rank, sizeof rank, 1, fp) != 1) break;
-        if (rank == 0 || rank > 5) break;
-        int64_t dims[8];
-        if (fread(dims, sizeof(int64_t), rank, fp) != rank) break;
-        int64_t n = 1;
-        int bad = 0;
-        for (int64_t k = 0; k < rank; k++) {
-            if (dims[k] <= 0) { bad = 1; break; }
-            n *= dims[k];
-        }
-        if (bad) break;
-        long skip = (long)n * (dtype == 1 ? (long)sizeof(float) : (long)sizeof(double));
-        int64_t here = ftell(fp);
-        if (fseek(fp, here + skip, SEEK_SET) != 0) break;
+    uint16_t dtype, rank;
+    int64_t dims[5];
+    size_t bytes;
+    while (end >= 0 && _flwt_read_record(fp, end, &dtype, &rank, dims, &bytes)) {
+        if (fseek(fp, (long)bytes, SEEK_CUR) != 0) break;
         count++;
     }
     fclose(fp);

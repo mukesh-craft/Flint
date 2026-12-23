@@ -75,6 +75,20 @@ else
   echo "SKIP gradcheck: flint_tensor.o not built"
 fi
 
+# ---- 1c. Tensor shape validation at the C API boundary ----
+if [ -f flint_tensor.o ] && [ -f flint_blas.o ]; then
+  if $CC_BIN -O2 tests/tensor_shape_check.c $INC flint_tensor.o flint_blas.o \
+       -lm -o "$TMPD/tensor_shape_check" && "$TMPD/tensor_shape_check"; then
+    echo "PASS tensor_shape_check"
+    pass=$((pass+1))
+  else
+    echo "FAIL tensor_shape_check"
+    fail=$((fail+1))
+  fi
+else
+  echo "SKIP tensor_shape_check: runtime objects not built"
+fi
+
 # ---- 2-4. Flint-level AI tests ----
 # run <name> <expected-space-separated> <source-file>
 run() {

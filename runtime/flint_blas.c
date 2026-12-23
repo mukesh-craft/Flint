@@ -13,6 +13,7 @@
 #include "flint_blas.h"
 #include "flint_tensor.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -125,7 +126,7 @@ void flint_blas_matmul(int64_t M, int64_t K, int64_t N,
                        const double* A, const double* B, double* C) {
     if (M <= 0 || N <= 0) return;
     _resolve();
-    if (g_available) {
+    if (g_available && M <= INT_MAX && K <= INT_MAX && N <= INT_MAX) {
         cblas_dgemm(CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
                     (int)M, (int)N, (int)K,
                     1.0, A, (int)K,
@@ -166,7 +167,7 @@ void flint_blas_matmul_f32(int64_t M, int64_t K, int64_t N,
                            const float* A, const float* B, float* C) {
     if (M <= 0 || N <= 0) return;
     _resolve();
-    if (g_available && cblas_sgemm) {
+    if (g_available && cblas_sgemm && M <= INT_MAX && K <= INT_MAX && N <= INT_MAX) {
         cblas_sgemm(CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
                     (int)M, (int)N, (int)K,
                     1.0f, A, (int)K,

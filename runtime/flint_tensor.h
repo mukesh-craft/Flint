@@ -79,6 +79,8 @@ typedef struct AGNode {
 // =========================================================================
 // Tensor API
 // =========================================================================
+// Constructors reject invalid or unrepresentable shapes with NULL. A rank
+// of zero creates a scalar; a zero dimension creates an empty tensor.
 void*  flt_create(int64_t ndim, int64_t* shape);
 
 // ---- f32 tensors -------------------------------------------------------
@@ -181,7 +183,8 @@ void   ag_print_graph(void);
 // Append-only, per-call serialization with a versioned header. Save a tensor
 // per call (fresh writes the "FLWT" v1 header; append adds one record), then
 // count the records and load each back by index with its exact shape and
-// dtype. All little-endian, host byte order; rank 1-5 (f32 1-4). Paths come
+// dtype. All little-endian, host byte order; rank 1-5 (f32 1-4) with positive
+// dimensions. Paths come
 // straight from the caller; the runtime performs no sandboxing there (same
 // contract as every file-capable C runtime function).
 int64_t flt_weights_save(const char* path, void* t, int64_t append);
