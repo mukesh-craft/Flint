@@ -19,7 +19,7 @@ use protocol::{codes, error_response, notification, read_message, response, writ
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -89,7 +89,7 @@ impl WorkspaceIndex {
 #[derive(Clone)]
 struct ServerState {
     docs: Arc<Mutex<HashMap<String, Doc>>>,
-    flintc: Arc<Mutex<PathBuf>>,
+    flintc: Arc<Mutex<Option<PathBuf>>>,
     next_generation: Arc<Mutex<u64>>,
     root_path: Arc<Mutex<Option<PathBuf>>>,
     index: Arc<Mutex<WorkspaceIndex>>,
@@ -212,44 +212,78 @@ fn main() {
     }
 }
 
-fn resolve_flintc(args: &[String]) -> PathBuf {
-    if let Some(i) = args.iter().position(|a| a == "--flintc") {
-        if let Some(p) = args.get(i + 1) {
-            return PathBuf::from(p);
-        }
+fn resolve_flintc(args: &[String]) -> Option<PathBuf> {
+    if let Some(p) = args
+        .iter()
+        .position(|a| a == "--flintc")
+        .and_then(|i| args.get(i + 1))
+    {
+        return resolve_compiler(p);
     }
     if let Ok(p) = std::env::var("FLINT_LSP_FLINTC") {
         if !p.is_empty() {
-            return PathBuf::from(p);
+            return resolve_compiler(&p);
         }
     }
-    // Sibling layout: <prefix>/bin/flint-lsp next to <prefix>/bin/flintc.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join("flintc");
-            if candidate.exists() {
-                return candidate;
-            }
+    resolve_compiler("flintc")
+}
+
+/// Resolve bare commands using the server's installation and environment,
+/// without consulting the workspace or letting the OS search relative PATH entries.
+fn resolve_compiler(program: &str) -> Option<PathBuf> {
+    if program.is_empty() {
+        return None;
+    }
+    let path = Path::new(program);
+    if path.parent() != Some(Path::new("")) {
+        // Explicit paths, even missing ones, must never select a substitute.
+        return Some(path.to_path_buf());
+    }
+
+    let mut name = path.to_path_buf();
+    if cfg!(windows) && name.extension().is_none() {
+        name.set_extension("exe");
+    }
+    let mut dirs = Vec::new();
+    if program == "flintc" {
+        if let Ok(exe) = std::env::current_exe() {
+            dirs.extend(exe.parent().map(Path::to_path_buf));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = PathBuf::from(home);
+            dirs.push(home.join(".local/bin"));
+            dirs.push(home.join(".local/flint/bin"));
+        }
+        dirs.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+        if let Some(prefix) = std::env::var_os("FLINT_HOME") {
+            let prefix = PathBuf::from(prefix);
+            dirs.push(prefix.join("bin"));
+            dirs.push(prefix);
         }
     }
-    // Ancestor walk: a server built inside a checkout (editors/vscode/bin/)
-    // finds the checkout's ./flintc a few levels up.
-    if let Ok(exe) = std::env::current_exe() {
-        let mut dir = exe.parent().map(|p| p.to_path_buf());
-        for _ in 0..4 {
-            match dir {
-                Some(d) => {
-                    let cand = d.join("flintc");
-                    if cand.exists() {
-                        return cand;
-                    }
-                    dir = d.parent().map(|p| p.to_path_buf());
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    find_compiler(&name, dirs)
+}
+
+fn find_compiler(name: &Path, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    dirs.into_iter()
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|path| {
+            let Ok(metadata) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    return false;
                 }
-                None => break,
             }
-        }
-    }
-    PathBuf::from("flintc")
+            metadata.is_file()
+        })
 }
 
 /// Cached workspace snapshot: rebuilding (and cloning every file text)
@@ -271,62 +305,6 @@ fn snapshot_cached(state: &ServerState) -> Arc<Vec<(String, String, Vec<analyzer
 
 /// Routes one message. Returns a reply for requests, `None` for
 /// notifications and for methods that reply some other way.
-/// Locates a `flintc` binary without relying on the server process's PATH
-/// (GUI-launched editors inherit a minimal PATH that rarely includes
-/// ~/.local/bin or Homebrew). Order: <root>/flintc, then any immediate
-/// subdirectory's flintc (workspace opened on a parent folder), then the
-/// well-known install spots.
-fn find_flintc_near(root: &std::path::Path) -> Option<PathBuf> {
-    let direct = root.join("flintc");
-    if direct.is_file() {
-        return Some(direct);
-    }
-    if let Ok(entries) = std::fs::read_dir(root) {
-        let mut subdirs: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        subdirs.sort();
-        for dir in subdirs {
-            let cand = dir.join("flintc");
-            if cand.is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let cand = PathBuf::from(home.as_str()).join(".local/bin/flintc");
-        if cand.is_file() {
-            return Some(cand);
-        }
-    }
-    for cand in ["/opt/homebrew/bin/flintc", "/usr/local/bin/flintc"] {
-        let p = PathBuf::from(cand);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    // Installed prefix (install.sh): ~/.local/flint, a ~/.local/bin symlink
-    // to it (canonicalize resolves the link), or $FLINT_HOME.
-    let mut extra: Vec<PathBuf> = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        extra.push(PathBuf::from(home.as_str()).join(".local/flint/bin/flintc"));
-        extra.push(PathBuf::from(home.as_str()).join(".local/bin/flintc"));
-    }
-    if let Ok(fh) = std::env::var("FLINT_HOME") {
-        if !fh.is_empty() {
-            extra.push(PathBuf::from(&fh).join("bin/flintc"));
-            extra.push(PathBuf::from(&fh).join("flintc"));
-        }
-    }
-    for cand in extra {
-        if cand.is_file() {
-            return Some(std::fs::canonicalize(&cand).unwrap_or(cand));
-        }
-    }
-    None
-}
 fn handle(state: &ServerState, msg: &Value) -> Option<Value> {
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let id = msg.get("id").cloned();
@@ -362,23 +340,6 @@ fn handle(state: &ServerState, msg: &Value) -> Option<Value> {
         "initialize" => {
             if let Some(root) = root_from_params(&params) {
                 *state.root_path.lock().unwrap() = Some(root);
-            }
-            {
-                // Re-resolve a bare/unfound compiler against the workspace
-                // root: GUI-launched servers rarely inherit a useful PATH.
-                let mut cur = state.flintc.lock().unwrap();
-                let bare = cur.parent().map(|p| p.as_os_str().is_empty()).unwrap_or(true);
-                if bare || !cur.exists() {
-                    let found = state
-                        .root_path
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .and_then(|r| find_flintc_near(r));
-                    if let Some(found) = found {
-                        *cur = found;
-                    }
-                }
             }
             {
                 // Build the workspace index once, then queue a compile for
@@ -1434,7 +1395,7 @@ fn diagnostics_worker(state: ServerState, rx: Receiver<CompileJob>) {
             }
             let flintc = state.flintc.lock().unwrap().clone();
             let diags = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                diagnostics::check(&flintc, &job.text)
+                diagnostics::check(flintc.as_deref(), &job.text)
             })) {
                 Ok(d) => d,
                 Err(_) => {
@@ -1651,7 +1612,7 @@ fn apply_config(state: &ServerState, params: &Value) {
                 Some(root) => p.replace("${workspaceFolder}", &root.to_string_lossy()),
                 None => p,
             };
-            *state.flintc.lock().unwrap() = PathBuf::from(expanded);
+            *state.flintc.lock().unwrap() = resolve_compiler(&expanded);
             let uris: Vec<String> = state.docs.lock().unwrap().keys().cloned().collect();
             for u in &uris {
                 schedule(state, u);
@@ -1741,7 +1702,7 @@ fn spawn_format_response(state: &ServerState, id: Value, mode: &str, text: Strin
         let result = if !enabled {
             json!([])
         } else {
-            let formatted = diagnostics::format_with_flint_fmt(&flintc, &text);
+            let formatted = diagnostics::format_with_flint_fmt(flintc.as_deref(), &text);
             match mode.as_str() {
                 "range" => range_format_edits(&text, &params, formatted.as_deref()),
                 "onType" => ontype_format_edits(&text, &params, formatted.as_deref()),
@@ -1967,7 +1928,7 @@ mod tests {
         std::mem::forget(rx);
         ServerState {
             docs: Arc::new(Mutex::new(HashMap::new())),
-            flintc: Arc::new(Mutex::new(PathBuf::from("flintc"))),
+            flintc: Arc::new(Mutex::new(None)),
             next_generation: Arc::new(Mutex::new(0)),
             root_path: Arc::new(Mutex::new(None)),
             index: Arc::new(Mutex::new(WorkspaceIndex::default())),
@@ -2482,15 +2443,53 @@ mod tests {
     }
 
     #[test]
-    fn find_flintc_near_checks_root_then_subdirs() {
-        let base = std::env::temp_dir().join(format!("flint-lsp-find-test-{}", std::process::id()));
-        let sub = base.join("Flint");
+    fn initialize_does_not_select_a_workspace_compiler() {
+        let base = diagnostics::unique_scratch_path();
+        let sub = base.join("project");
         std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(sub.join("flintc"), "").unwrap();
-        assert_eq!(find_flintc_near(&base), Some(sub.join("flintc")));
-        std::fs::write(base.join("flintc"), "").unwrap();
-        assert_eq!(find_flintc_near(&base), Some(base.join("flintc")));
-        let _ = std::fs::remove_dir_all(&base);
+
+        // Cover both a failed default lookup and an explicitly chosen path
+        // that does not exist yet. Neither should fall back to the workspace.
+        let missing = base.join("configured/flintc");
+        let explicit = resolve_compiler(missing.to_str().unwrap());
+        assert_eq!(explicit.as_ref(), Some(&missing));
+        // Check subdirectory discovery before introducing the root candidate.
+        for dir in [&sub, &base] {
+            std::fs::write(dir.join("flintc"), "").unwrap();
+            for selected in [None, explicit.clone()] {
+                let state = test_state();
+                *state.flintc.lock().unwrap() = selected.clone();
+                handle(
+                    &state,
+                    &json!({"id": 1, "method": "initialize", "params": {"rootPath": &base}}),
+                )
+                .unwrap();
+                assert_eq!(*state.flintc.lock().unwrap(), selected);
+            }
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn compiler_search_uses_absolute_directories() {
+        let scratch = diagnostics::unique_scratch_path();
+        let relative = PathBuf::from(scratch.file_name().unwrap());
+        let dir = std::env::current_dir().unwrap().join(&relative);
+        std::fs::create_dir(&dir).unwrap();
+        let name = if cfg!(windows) { "flintc.exe" } else { "flintc" };
+        let compiler = dir.join(name);
+        std::fs::write(&compiler, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&compiler, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let name = Path::new(name);
+        assert_eq!(find_compiler(name, [dir.clone()]), Some(compiler));
+
+        // The same executable must be rejected through a cwd-relative entry.
+        assert_eq!(find_compiler(name, [relative]), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2785,7 +2784,7 @@ mod tests {
                 generation: 1,
             },
         );
-        let diags = diagnostics::check(&flintc, broken);
+        let diags = diagnostics::check(Some(&flintc), broken);
         assert!(
             !diags.is_empty(),
             "undefined function must produce a diagnostic"
@@ -2799,7 +2798,7 @@ mod tests {
                 generation: 2,
             },
         );
-        let none = diagnostics::check(&flintc, clean);
+        let none = diagnostics::check(Some(&flintc), clean);
         assert!(
             none.is_empty(),
             "clean program must produce no diagnostics: {none:?}"
@@ -2809,7 +2808,7 @@ mod tests {
         // an all-clear: silently returning zero diagnostics is the worst
         // failure mode an editor can have.
         let missing =
-            diagnostics::check(std::path::Path::new("./definitely-not-a-compiler"), clean);
+            diagnostics::check(Some(Path::new("./definitely-not-a-compiler")), clean);
         assert_eq!(missing.len(), 1);
         assert!(
             missing[0].message.contains("compiler unavailable"),

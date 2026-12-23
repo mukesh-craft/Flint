@@ -22,9 +22,21 @@ bash tests/test_lsp.sh                                  # unit + protocol + drif
 | `FLINT_FMT` env | Formatter path override (else `flint-fmt` beside `flintc`, symlink-resolved) |
 | `FLINT_HOME` (compiler-side) | Install prefix the compiler searches for runtime/stdlib |
 
-Compiler discovery order: explicit argument/env → sibling of the server
-binary → workspace root/subdirs → `~/.local/flint`, `~/.local/bin`,
-Homebrew prefixes (symlinks canonicalized).
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:a46a4b9b33424b4983228b7410ed582f3b8bd0b935fdf73af5d15b59e10b2222 -->
+
+Select a compiler path with `--flintc <path>` or `FLINT_LSP_FLINTC`.
+A bare `flintc` is resolved beside the server binary, in known installation
+directories (including `~/.local/bin`, `~/.local/flint/bin`, Homebrew and
+`FLINT_HOME`), then in absolute directories on `PATH`. Other bare command
+names use absolute directories on `PATH`.
+
+The server does not search the opened workspace. To use a checkout build,
+explicitly configure a path to a compiler you trust. A missing explicit
+path does not fall back to another executable.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Operational limits (hardened)
 
