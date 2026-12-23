@@ -83,6 +83,7 @@ typedef struct {
     struct FAChunk* last;
 } FArena;
 
+// If initial allocation fails, farena_alloc returns NULL.
 void  farena_init(FArena* a, size_t initial_size);
 void  farena_destroy(FArena* a);
 void* farena_alloc(FArena* a, size_t size);
@@ -135,6 +136,7 @@ typedef struct {
 // =========================================================================
 // Tensor API (v2) — all allocations come from arena
 // =========================================================================
+// Creation returns NULL for an invalid shape or failed allocation.
 FATensor* fa_create(FArena* a, int64_t ndim, int64_t* shape);
 FATensor* fa_create_like(FArena* a, FATensor* t);
 void      fa_destroy(FATensor* t);
@@ -148,6 +150,7 @@ void      fa_set(FATensor* t, int64_t idx, double v);
 // =========================================================================
 // Fused Kernels
 // =========================================================================
+// These operations return NULL if output creation fails.
 // These are the core innovation. Each fused kernel performs multiple
 // operations in a single tiled pass, dramatically reducing memory bandwidth.
 // =========================================================================
@@ -197,7 +200,7 @@ FATensor* fa_squeeze(FATensor* t);
 // Unsqueeze: add a dim of size 1
 FATensor* fa_unsqueeze(FATensor* t, int64_t dim);
 
-// Materialize: if view, make contiguous copy (needed before matmul)
+// Materialize: if view, make contiguous copy (NULL if creation fails)
 FATensor* fa_contiguous(FArena* a, FATensor* t);
 
 // =========================================================================

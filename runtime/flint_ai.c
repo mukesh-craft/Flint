@@ -14,7 +14,7 @@ static int64_t _calc_size(int64_t ndim, int64_t* shape) {
 
 static int64_t* _shape_copy(FArena* a, int64_t ndim, int64_t* shape) {
     int64_t* s = farena_alloc(a, (size_t)ndim * sizeof(int64_t));
-    memcpy(s, shape, (size_t)ndim * sizeof(int64_t));
+    if (s && ndim > 0) memcpy(s, shape, (size_t)ndim * sizeof(int64_t));
     return s;
 }
 
@@ -31,7 +31,7 @@ static int64_t* _default_strides(int64_t ndim, int64_t* shape) {
 
 static int64_t* _contiguous_strides_arena(FArena* a, int64_t ndim, int64_t* shape) {
     int64_t* s = farena_alloc(a, (size_t)ndim * sizeof(int64_t));
-    if (ndim > 0) {
+    if (s && ndim > 0) {
         s[ndim - 1] = 1;
         for (int64_t d = ndim - 2; d >= 0; d--)
             s[d] = s[d + 1] * shape[d + 1];
@@ -61,6 +61,7 @@ typedef struct FAChunk {
 } FAChunk;
 
 static FAChunk* _chunk_alloc(size_t size) {
+    if (size > (size_t)PTRDIFF_MAX - sizeof(FAChunk)) return NULL;
     FAChunk* c = (FAChunk*)malloc(sizeof(FAChunk) + size);
     if (!c) return NULL;
     c->next = NULL;
@@ -73,9 +74,8 @@ void farena_init(FArena* a, size_t initial_size) {
     FAChunk* c = _chunk_alloc(initial_size);
     a->first = c;
     a->last = c;
-    a->base = c->data;
-    a->current = c->data;
-    a->remaining = initial_size;
+    a->base = a->current = c ? c->data : NULL;
+    a->remaining = c ? initial_size : 0;
     a->chunk_size = initial_size > 67108864 ? initial_size : 67108864; // 64 MB default
 }
 
@@ -92,8 +92,9 @@ void farena_destroy(FArena* a) {
 }
 
 void* farena_alloc(FArena* a, size_t size) {
+    if (!a || !a->last || size > SIZE_MAX - 15) return NULL;
     if (size == 0) size = 8; // minimum alignment chunk
-    size = (size + 15) & ~15; // align to 16 bytes
+    size = (size + 15) & ~(size_t)15; // align to 16 bytes
     if (size > a->remaining) {
         // Allocate new chunk
         size_t new_size = size > a->chunk_size ? size : a->chunk_size;
@@ -113,6 +114,7 @@ void* farena_alloc(FArena* a, size_t size) {
 
 void farena_reset(FArena* a) {
     // Keep first chunk, reset to its start
+    if (!a->first) return;
     a->current = a->first->data;
     a->remaining = a->first->size;
     a->base = a->first->data;
@@ -128,7 +130,7 @@ void farena_reset(FArena* a) {
 }
 
 size_t farena_used(FArena* a) {
-    return (size_t)(a->current - a->base);
+    return a->base ? (size_t)(a->current - a->base) : 0;
 }
 
 // =========================================================================
@@ -187,11 +189,33 @@ void fpool_free(FMemPool* p, void* ptr, size_t bytes) {
 // =========================================================================
 
 FATensor* fa_create(FArena* a, int64_t ndim, int64_t* shape) {
+    if (ndim < 0 || (uint64_t)ndim > PTRDIFF_MAX / sizeof(int64_t) ||
+        (ndim > 0 && !shape)) return NULL;
+
+    int64_t size = 1;
+    for (int64_t d = 0; d < ndim; d++) {
+        if (shape[d] < 0 || (shape[d] && size > INT64_MAX / shape[d]))
+            return NULL;
+        size *= shape[d];
+    }
+    if (size == 0) {
+        // A zero dimension can hide an overflowing suffix used as a stride.
+        int64_t suffix = 1;
+        for (int64_t d = ndim - 1; d > 0; d--) {
+            if (shape[d] && suffix > INT64_MAX / shape[d]) return NULL;
+            suffix *= shape[d];
+        }
+    }
+    if ((uint64_t)size > PTRDIFF_MAX / sizeof(double)) return NULL;
+
     FATensor* t = (FATensor*)farena_alloc(a, sizeof(FATensor));
+    if (!t) return NULL;
     t->ndim = ndim;
     t->shape = _shape_copy(a, ndim, shape);
+    if (!t->shape) return NULL;
     t->strides = _contiguous_strides_arena(a, ndim, shape);
-    t->size = _calc_size(ndim, shape);
+    if (!t->strides) return NULL;
+    t->size = size;
     t->offset = 0;
     t->owns_data = 1;
     t->is_contiguous = 1;
@@ -205,6 +229,7 @@ FATensor* fa_create(FArena* a, int64_t ndim, int64_t* shape) {
     t->data_bytes = (size_t)t->size * sizeof(double);
     // Allocate data from arena
     t->data = (double*)farena_alloc(a, t->data_bytes);
+    if (!t->data) return NULL;
     memset(t->data, 0, t->data_bytes);
     return t;
 }
@@ -273,6 +298,7 @@ FATensor* fa_matmul_bias_relu(FArena* a, FATensor* x, FATensor* w,
     assert(w->shape[0] == K);
     int64_t out_shape[2] = {M, N};
     FATensor* out = fa_create(a, 2, out_shape);
+    if (!out || out->size == 0) return out;
     double* A = x->data + x->offset;
     double* B = w->data + w->offset;
     double* bias_d = bias ? (bias->data + bias->offset) : NULL;
@@ -345,6 +371,7 @@ FATensor* fa_matmul_bias(FArena* a, FATensor* x, FATensor* w,
     assert(w->shape[0] == K);
     int64_t out_shape[2] = {M, N};
     FATensor* out = fa_create(a, 2, out_shape);
+    if (!out || out->size == 0) return out;
     double* A = x->data + x->offset;
     double* B = w->data + w->offset;
     double* bias_d = bias ? (bias->data + bias->offset) : NULL;
@@ -397,6 +424,7 @@ FATensor* fa_matmul(FArena* a, FATensor* x, FATensor* w) {
 
 FATensor* fa_relu(FArena* a, FATensor* x) {
     FATensor* out = fa_create_like(a, x);
+    if (!out) return NULL;
     if (x->is_contiguous) {
         for (int64_t i = 0; i < x->size; i++) {
             double v = x->data[x->offset + i];
@@ -413,6 +441,7 @@ FATensor* fa_relu(FArena* a, FATensor* x) {
 
 FATensor* fa_sigmoid(FArena* a, FATensor* x) {
     FATensor* out = fa_create_like(a, x);
+    if (!out) return NULL;
     for (int64_t i = 0; i < x->size; i++) {
         double v = x->data[_flat_idx(x, i)];
         out->data[_flat_idx(out, i)] = 1.0 / (1.0 + exp(-v));
@@ -423,6 +452,7 @@ FATensor* fa_sigmoid(FArena* a, FATensor* x) {
 FATensor* fa_add(FArena* a, FATensor* x, FATensor* y) {
     // Simple broadcast: assume compatible shapes
     FATensor* out = fa_create_like(a, x->size >= y->size ? x : y);
+    if (!out) return NULL;
     int64_t n = out->size;
     for (int64_t i = 0; i < n; i++) {
         double xv = x->data[_flat_idx(x, i % x->size)];
@@ -434,6 +464,7 @@ FATensor* fa_add(FArena* a, FATensor* x, FATensor* y) {
 
 FATensor* fa_mul(FArena* a, FATensor* x, FATensor* y) {
     FATensor* out = fa_create_like(a, x->size >= y->size ? x : y);
+    if (!out) return NULL;
     int64_t n = out->size;
     for (int64_t i = 0; i < n; i++) {
         out->data[_flat_idx(out, i)] =
@@ -603,6 +634,7 @@ FATensor* fa_unsqueeze(FATensor* t, int64_t dim) {
 FATensor* fa_contiguous(FArena* a, FATensor* t) {
     if (t->is_contiguous) return t;
     FATensor* out = fa_create(a, t->ndim, t->shape);
+    if (!out) return NULL;
     for (int64_t i = 0; i < t->size; i++)
         out->data[i] = t->data[_flat_idx(t, i)];
     return out;
