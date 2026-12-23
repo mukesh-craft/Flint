@@ -234,7 +234,16 @@ fn run_bounded(cmd: &mut Command, timeout: Duration) -> Option<(bool, Vec<u8>)> 
 
 /// Compiles `text` with the real compiler and returns its diagnostics.
 /// Returns an empty vector when the file compiles cleanly.
-pub fn check(flintc: &Path, text: &str) -> Vec<Diag> {
+pub fn check(flintc: Option<&Path>, text: &str) -> Vec<Diag> {
+    let Some(flintc) = flintc else {
+        return vec![Diag {
+            line: 0,
+            character: 0,
+            end_character: 1,
+            message: "compiler unavailable: install flintc or pass --flintc <path>".to_string(),
+            code: String::new(), severity: 1, related: Vec::new(),
+        }];
+    };
     let path = unique_scratch_path();
     let mut f = match std::fs::File::create(&path) {
         Ok(f) => f,
@@ -310,21 +319,23 @@ pub fn check(flintc: &Path, text: &str) -> Vec<Diag> {
 /// status line, so: write scratch, run it, read the scratch back. None
 /// when no formatter is available or it fails — callers leave the buffer
 /// alone rather than ever replacing it with garbage.
-pub fn format_with_flint_fmt(flintc: &Path, text: &str) -> Option<String> {
+pub fn format_with_flint_fmt(flintc: Option<&Path>, text: &str) -> Option<String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("FLINT_FMT") {
         if !p.is_empty() {
             candidates.push(PathBuf::from(p));
         }
     }
-    if let Some(dir) = std::fs::canonicalize(flintc)
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-    {
-        candidates.push(dir.join("flint-fmt"));
-    }
-    if let Some(dir) = flintc.parent() {
-        candidates.push(dir.join("flint-fmt"));
+    if let Some(flintc) = flintc {
+        if let Some(dir) = std::fs::canonicalize(flintc)
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        {
+            candidates.push(dir.join("flint-fmt"));
+        }
+        if let Some(dir) = flintc.parent() {
+            candidates.push(dir.join("flint-fmt"));
+        }
     }
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("flint-fmt"));
@@ -403,7 +414,7 @@ mod tests {
         // No flint-fmt next to a nonexistent compiler, none in the crate
         // dir: formatting must degrade to None (leave buffer alone).
         let out = format_with_flint_fmt(
-            Path::new("/nonexistent-flint-dir/flintc"),
+            Some(Path::new("/nonexistent-flint-dir/flintc")),
             "fn main() -> i64 {\nprint(1)\n0\n}\n",
         );
         assert!(out.is_none(), "no formatter found must yield None, got {out:?}");
