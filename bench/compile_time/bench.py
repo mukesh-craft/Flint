@@ -14,8 +14,9 @@ Method (the parts that make numbers comparable):
     produce a "fast" row — it produces status=fail and exit 1.
   * Environment (OS/arch/cores/toolchain versions/git HEAD+dirty,
     loadavg) is captured into `--json` output and the stderr banner.
-  * Self-hosted parse.0/emit.0 rows are optional: skipped with a note
-    when the bootstrap binaries are absent (build: tests/test_selfhost.sh A).
+  * Self-hosted parse.0/emit.0 rows require a trusted directory selected
+    via --selfhost-dir or SELF_DIR. If unset or the binaries are absent,
+    the rows are skipped with a note (build: tests/test_selfhost.sh A).
 
 Usage (CLI-compatible with the v1 bench.sh):
     bench.py [flintc] [reps] [--quick] [--json FILE] [--out FILE]
@@ -380,7 +381,8 @@ def main(argv=None):
     ap.add_argument("--quick", action="store_true", help="small corpus only (hello, lexer, runtime-clangO2)")
     ap.add_argument("--json", default="", help="write environment + rows JSON to this path")
     ap.add_argument("--out", default="", help="write CSV to this path instead of stdout")
-    ap.add_argument("--selfhost-dir", default="", help="dir containing parse.0/emit.0")
+    ap.add_argument("--selfhost-dir", default="",
+                    help="trusted dir containing parse.0/emit.0 (or set SELF_DIR)")
     ap.add_argument("--timeout", type=int, default=int(os.environ.get("BENCH_TIMEOUT", "600")))
     ap.add_argument("--no-warmup", action="store_true")
     ap.add_argument("--workloads", default="", help="comma list of workload ids (overrides --quick)")
@@ -414,13 +416,19 @@ def main(argv=None):
              env["flintc_version"], env["clang_version"], env["llvm_config"], env["git"]),
           file=sys.stderr)
 
-    selfhost_dir = Path(args.selfhost_dir) if args.selfhost_dir else \
-        Path(os.environ.get("SELF_DIR", Path(tempfile.gettempdir()) / "slipstream" / "self"))
-    parse0, emit0 = selfhost_dir / "parse.0", selfhost_dir / "emit.0"
-    have_selfhost = parse0.is_file() and emit0.is_file()
-    if not have_selfhost:
-        print("bench: selfhost binaries not found in %s — selfhost rows will SKIP "
-              "(build: bash tests/test_selfhost.sh A)" % selfhost_dir, file=sys.stderr)
+    configured_selfhost_dir = args.selfhost_dir or os.environ.get("SELF_DIR")
+    have_selfhost = False
+    if configured_selfhost_dir:
+        # Use the caller's directory even when subprocesses run with cwd=REPO.
+        selfhost_dir = Path(configured_selfhost_dir).absolute()
+        parse0, emit0 = selfhost_dir / "parse.0", selfhost_dir / "emit.0"
+        have_selfhost = parse0.is_file() and emit0.is_file()
+        if not have_selfhost:
+            print("bench: selfhost binaries not found in %s — selfhost rows will SKIP "
+                  "(build: bash tests/test_selfhost.sh A)" % selfhost_dir, file=sys.stderr)
+    else:
+        print("bench: selfhost rows will SKIP; set --selfhost-dir or SELF_DIR "
+              "to a trusted directory to enable them", file=sys.stderr)
 
     rows = []
     clang_ok = bool(shutil.which("clang++") or shutil.which("clang"))

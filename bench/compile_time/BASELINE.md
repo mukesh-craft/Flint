@@ -7,7 +7,8 @@ run verified (exit 0 + non-empty, well-formed artifact — a broken
 compiler fails loudly instead of posting a fast time). Full corpus:
 7 Flint workloads (`hello`, `lexer`, `parser`, `emitter`, `driver`,
 `dataframe`, `prism`), 3 clang controls, and optional self-hosted
-parse/emit rows when `parse.0`/`emit.0` exist (merged sexp, as in
+parse/emit rows when a trusted directory containing `parse.0`/`emit.0`
+is selected with `--selfhost-dir` or `SELF_DIR` (merged sexp, as in
 `tests/test_selfhost.sh` Phase B).
 
 ## Baselines (median of 3, this run)
@@ -36,7 +37,9 @@ Machine: Darwin 27.2.0 arm64, 10 cores, loadavg 2.25 at measurement,
 Python 3.9.6. Reproduce:
 
 ```bash
-bash bench/compile_time/bench.sh ./flintc 3 --out bench_result.csv --json bench_result.json
+selfhost_tmp="$(mktemp -d)" || exit 1
+TMPDIR="$selfhost_tmp" bash tests/test_selfhost.sh A &&
+  bash bench/compile_time/bench.sh ./flintc 3 --selfhost-dir "$selfhost_tmp/slipstream/self" --out bench_result.csv --json bench_result.json
 python3 bench/compile_time/perf_gate.py bench_result.csv
 ```
 
