@@ -79,6 +79,29 @@ set-text counter, conditional visibility, invalid-id rejection,
 same-value dedupe, string ownership, reentrant dispatch, capacity).
 Examples double as visual tests: `examples/flintui_*.fl`.
 
+## Security audit (M9, 2026-12-23)
+
+- **Shell surface**: the only shell-outs are `flint_command` /
+  `flint_command_output` in `runtime/runtime.c` (32 KiB command cap,
+  4 MiB output cap, documented never-pass-untrusted-input). The Prism
+  browser UI sanitizes addresses (`url_ok` rejects quotes, `$`, `;`,
+  `|`, `&`, `<`, `>`, backslash, newline) and single-quote-wraps the
+  target before interpolation.
+- **SQL**: the Cill backend KV store escapes single quotes by doubling
+  (`db_escape`) before building statements; the Rust sqlite layer uses
+  prepared statements internally.
+- **WebView trust boundary**: pages can only reach Flint through the
+  `cillBridge` handler, which allowlists `ping` / `counter` / `upper`
+  and rejects everything else (unknown commands return nil, tested).
+  Navigation policy allows http/https/about/data/file only.
+- **Network (Prism backend)**: 15 s timeouts, HTTPS certificate
+  verification, 5-redirect cap, 8 MiB body cap, in-memory cache capped
+  at 1 MiB/entry and 16 MiB total.
+- **Memory**: bridge harness runs clean under AddressSanitizer
+  (44/44, detect_leaks=0); associated-object keys are exported
+  `const char*` variables (not literals) after ASan exposed that
+  literal keys do not merge across translation units under ASan.
+
 ## Known limitations / roadmap
 
 - No reconciliation or virtualized lists; no navigation stacks/routing.

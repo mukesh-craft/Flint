@@ -94,6 +94,9 @@ extern int64_t fui_perform_key(const char* key, int64_t modifiers);
 
 // Minimal redeclaration so the harness can read list data sources
 // (same class the bridge uses; selectors are what matter at runtime).
+extern const char* kFuiSvKey;
+extern const char* kFuiDsKey;
+extern const char* kFuiTvKey;
 @interface FuiListDS : NSObject
 @property (nonatomic, retain) NSArray* items;
 - (BOOL)tableView:(NSTableView*)tv shouldEditTableColumn:(NSTableColumn*)col row:(NSInteger)row;
@@ -166,8 +169,8 @@ int main(void) {
     fui_search_list_add(list, "Ada - Active");
     fui_search_list_add(list, "Grace - Away");
     fui_search_list_add(list, "Alan - Active");
-    NSScrollView* sv = objc_getAssociatedObject(list, "fui.sv");
-    FuiListDS* ds = objc_getAssociatedObject(sv, "fui.ds");
+    NSScrollView* sv = objc_getAssociatedObject(list, kFuiSvKey);
+    FuiListDS* ds = objc_getAssociatedObject(sv, kFuiDsKey);
     CHECK([[ds items] count] == 4, "search list initial items");
     NSSearchField* field = (NSSearchField*)fui_search_field(list);
     [field setStringValue:@"da"];
@@ -258,7 +261,7 @@ int main(void) {
 
     // --- editable text view get/set + change dispatch ---
     void* ed = fui_text_view_editable(content, 55);
-    NSTextView* etv = objc_getAssociatedObject(ed, "fui.tv");
+    NSTextView* etv = objc_getAssociatedObject(ed, kFuiTvKey);
     CHECK(etv != nil && [etv isEditable], "editable text view");
     fui_set_text(ed, "hello harness");
     CHECK(strcmp(fui_get_text(ed), "hello harness") == 0, "editor get/set text");

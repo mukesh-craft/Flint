@@ -1,14 +1,17 @@
 # Cill -- Swift frontend. Flint backend. Native everywhere.
 
-Status: **Milestones 1-6 + 8 done; M7 adapters proven at the C layer;
-M9 in progress.** M4 shipped the native component system, M5 async
-services, M6 the optional WebView subsystem, M8 the Cill CLI.
-M7: Linux GTK4/WebKitGTK adapter built and run-verified in a Debian
-container under Xvfb (button click into the Flint backend);
-Windows Win32/WebView2-detection adapter cross-compiled with
-MinGW-w64 to a PE32+ executable (runtime still needs a real
-Windows/Wine host). Swift frontends over the Win/Linux adapters
-remain future work.
+Status: **Milestones 1-8 done; M9 audits done; Cill 1.0 pending a
+Windows host for the Swift-on-Windows compile.** M7: Linux
+GTK4/WebKitGTK adapter + Swift frontend built and run-verified in
+a Debian container under Xvfb (Swift self-test: button click into
+the Flint backend, Count: 1, WebKitGTK present). Windows
+Win32/WebView2-detection adapter cross-compiled with MinGW-w64
+and run-verified under Wine 11 (both the WinMain GUI path and the
+Swift-API self-test path: Count: 1, exit 0; WebView2 correctly
+reported absent in the Wine prefix). The Windows SwiftPM package
+is authored for a Windows host with the Swift Windows SDK; its C
+API surface is the Wine-verified one, but compiling Swift for
+Windows still needs a real Windows machine.
 Flint UI work is paused; Cill is the active framework direction.
 TypeScript is not part of the Cill roadmap. Web content is an optional
 embedded subsystem (platform WebView), never the main interface.
@@ -87,9 +90,9 @@ commands only; remote pages never get raw backend access).
 4. Native component system (lists/tables/menus/toolbar/a11y) -- **done** (M4: ListNode/TableNode bound to Observable state with selection callbacks, NavigationStackNode push/pop, ToolbarController with search field, MenuController with key equivalents, makeAlert/runAlert dialogs, accessibility labels on nodes)
 5. Concurrency and services (async Flint calls, cancellation, I/O) -- **done** (M5: Flint-thread task system with poll/cancel proven headlessly, file + HTTP + SQLite KV services, notifications wrapper)
 6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security) -- **macOS done, Linux proven** (M6: WebViewNode, scheme allowlist policy, restricted JS bridge; WebKitGTK present in the Linux adapter verification)
-7. Windows (Win32/WebView2) and Linux (GTK4/WebKitGTK) adapters -- **C layer proven** (Linux run-verified in container; Windows cross-compiled, runtime pending a real host; Swift bindings pending)
+7. Windows (Win32/WebView2) and Linux (GTK4/WebKitGTK) adapters -- **done** (Linux: GTK4/WebKitGTK C adapter + Swift frontend run-verified in container under Xvfb, `cill/platform/linux/build.sh`; Windows: Win32 C adapter run-verified under Wine 11 via `cill/platform/windows/build.sh`, SwiftPM package authored for a Windows Swift SDK host)
 8. Developer experience (Cill CLI, hot reload, inspector, profiler) -- **CLI done** (cill/Tools/cill: doctor/build/run/test/bench/package/watch; watch = rebuild+relaunch on change, package = signed .app)
-9. Production readiness (audits, benchmarks, API stability, Cill 1.0) -- **in progress** (bench command measures startup/RSS/backend-call latency; harness + self-tests gate regressions; full audits pending)
+9. Production readiness (audits, benchmarks, API stability, Cill 1.0) -- **audits done** (ASan-clean bridge harness 44/44 after symbolizing associated-object keys; security inventory in docs/FLINTUI.md: shell/SQL/WebView/network surfaces. Remaining for 1.0: Swift-on-Windows compile on a real Windows host, API freeze review)
 
 Frozen decisions: name Cill; Swift-only frontend; Flint backend;
 generated C ABI; AppKit/Win32/GTK4 rendering; optional platform

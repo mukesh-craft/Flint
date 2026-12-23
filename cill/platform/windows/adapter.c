@@ -38,6 +38,55 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     return DefWindowProcA(h, msg, w, l);
 }
 
+
+// Swift-consumable API (same shape as the Linux adapter).
+int cill_platform_webview_available(void) { return cill_platform_webview2_available(); }
+
+static HWND cill_make_window(HINSTANCE hi, int* out_button) {
+    WNDCLASSA wc = {0};
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hi;
+    wc.lpszClassName = "CillWindow";
+    RegisterClassA(&wc);
+    HWND win = CreateWindowExA(0, "CillWindow", "Cill Prototype (Win32)",
+        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 480, 300,
+        NULL, NULL, hi, NULL);
+    g_label = CreateWindowExA(0, "STATIC", cill_greeting(),
+        WS_CHILD | WS_VISIBLE, 20, 20, 440, 24, win, NULL, hi, NULL);
+    HWND btn = CreateWindowExA(0, "BUTTON", "Increment (Flint backend)",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 20, 60, 260, 32,
+        win, (HMENU)(UINT_PTR)1, hi, NULL);
+    if (out_button) *out_button = 1;
+    return win;
+}
+
+int cill_platform_run(void) {
+    HINSTANCE hi = GetModuleHandleA(NULL);
+    HWND win = cill_make_window(hi, NULL);
+    ShowWindow(win, SW_SHOW);
+    MSG msg;
+    while (GetMessageA(&msg, NULL, 0, 0)) {
+        TranslateMessage(&msg);
+        DispatchMessageA(&msg);
+    }
+    return 0;
+}
+
+int cill_platform_selftest(void) {
+    HINSTANCE hi = GetModuleHandleA(NULL);
+    HWND win = cill_make_window(hi, NULL);
+    SendMessageA(win, WM_COMMAND, MAKEWPARAM(1, BN_CLICKED), 0);
+    char buf[64];
+    GetWindowTextA(g_label, buf, sizeof buf);
+    printf("win32_click_label=%s\n", buf);
+    printf("webview2=%d\n", cill_platform_webview2_available());
+    int ok = strcmp(buf, "Count: 1") == 0;
+    printf(ok ? "selftest ok\n" : "selftest FAILED\n");
+    DestroyWindow(win);
+    return ok ? 0 : 1;
+}
+
+#ifndef CILL_ADAPTER_NO_MAIN
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE prev, LPSTR cmd, int show) {
     (void)prev;
     WNDCLASSA wc = {0};
@@ -88,3 +137,4 @@ void curl_easy_cleanup(void* h) { (void)h; }
 int curl_easy_setopt(void* h, int opt, ...) { (void)h; (void)opt; return 0; }
 int curl_easy_getinfo(void* h, int info, ...) { (void)h; (void)info; return 0; }
 #endif
+#endif // CILL_ADAPTER_NO_MAIN

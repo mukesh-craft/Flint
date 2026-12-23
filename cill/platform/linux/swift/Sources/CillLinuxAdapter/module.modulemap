@@ -1,0 +1,4 @@
+module CillLinuxAdapter {
+    header "adapter.h"
+    export *
+}

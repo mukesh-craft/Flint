@@ -17,6 +17,29 @@
 #import <QuartzCore/QuartzCore.h>
 #import <ImageIO/ImageIO.h>
 #import <objc/runtime.h>
+const char* kFuiCbKey = "fui.cb";
+const char* kFuiAllitemsKey = "fui.allitems";
+const char* kFuiArgKey = "fui.arg";
+const char* kFuiDragendcbKey = "fui.dragendcb";
+const char* kFuiDragtextKey = "fui.dragtext";
+const char* kFuiDroppedKey = "fui.dropped";
+const char* kFuiDsKey = "fui.ds";
+const char* kFuiEditableKey = "fui.editable";
+const char* kFuiFieldKey = "fui.field";
+const char* kFuiFilterKey = "fui.filter";
+const char* kFuiGdsKey = "fui.gds";
+const char* kFuiGradKey = "fui.grad";
+const char* kFuiPadconsKey = "fui.padcons";
+const char* kFuiRootKey = "fui.root";
+const char* kFuiStackalignKey = "fui.stackalign";
+const char* kFuiSvKey = "fui.sv";
+const char* kFuiTbidsKey = "fui.tbids";
+const char* kFuiTbitemsKey = "fui.tbitems";
+const char* kFuiTbwinKey = "fui.tbwin";
+const char* kFuiTdsKey = "fui.tds";
+const char* kFuiTvKey = "fui.tv";
+const char* kFuiVcKey = "fui.vc";
+
 
 // Flint-side dispatcher (defined in std/flintui.fl). Callbacks cross the
 // bridge by integer id, never as raw function pointers: a Flint fn value
@@ -45,7 +68,7 @@ extern void fui_dispatch_arg(int64_t id, int64_t arg);
 
 @implementation FuiDragView
 - (void)mouseDown:(NSEvent*)event {
-    NSString* payload = objc_getAssociatedObject(self, "fui.dragtext");
+    NSString* payload = objc_getAssociatedObject(self, kFuiDragtextKey);
     if (![payload length]) {
         [super mouseDown:event];
         return;
@@ -64,7 +87,7 @@ extern void fui_dispatch_arg(int64_t id, int64_t arg);
 - (void)draggingSession:(NSDraggingSession*)session
     endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)op {
     (void)session; (void)screenPoint; (void)op;
-    int64_t cb = (int64_t)objc_getAssociatedObject(self, "fui.dragendcb");
+    int64_t cb = (int64_t)objc_getAssociatedObject(self, kFuiDragendcbKey);
     if (cb) fui_dispatch_arg(cb, 0);
 }
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
@@ -77,9 +100,9 @@ extern void fui_dispatch_arg(int64_t id, int64_t arg);
 }
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     NSString* s = [[sender draggingPasteboard] stringForType:NSPasteboardTypeString];
-    objc_setAssociatedObject(self, "fui.dropped",
+    objc_setAssociatedObject(self, kFuiDroppedKey,
         s ? s : @"", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    int64_t cb = (int64_t)objc_getAssociatedObject(self, "fui.cb");
+    int64_t cb = (int64_t)objc_getAssociatedObject(self, kFuiCbKey);
     if (cb) fui_dispatch_arg(cb, 0);
     return YES;
 }
@@ -89,12 +112,11 @@ extern void fui_dispatch_arg(int64_t id, int64_t arg);
 - (void)onClick:(id)sender;
 @end
 
-static const char* kFuiCbKey = "fui.cb";
 
 @implementation FuiTarget
 - (void)onClick:(id)sender {
     int64_t cbId = (int64_t)objc_getAssociatedObject(sender, kFuiCbKey);
-    int64_t arg = (int64_t)objc_getAssociatedObject(sender, "fui.arg");
+    int64_t arg = (int64_t)objc_getAssociatedObject(sender, kFuiArgKey);
     // Segmented controls report the live selection as the argument.
     if ([sender isKindOfClass:[NSSegmentedControl class]])
         arg = (int64_t)[(NSSegmentedControl*)sender selectedSegment];
@@ -119,7 +141,7 @@ static void fui_apply_cross_fill(NSStackView* s, NSView* child);
 static void fui_add_to_parent(NSView* parent, NSView* child) {
     if ([parent isKindOfClass:[NSStackView class]]) {
         [(NSStackView*)parent addArrangedSubview:child];
-        NSNumber* want = objc_getAssociatedObject(parent, "fui.stackalign");
+        NSNumber* want = objc_getAssociatedObject(parent, kFuiStackalignKey);
         if (want && [want integerValue] == 3) {
             [(NSStackView*)parent setAlignment:[(NSStackView*)parent orientation] == NSUserInterfaceLayoutOrientationVertical ? NSLayoutAttributeWidth : NSLayoutAttributeHeight];
             fui_apply_cross_fill((NSStackView*)parent, child);
@@ -143,7 +165,7 @@ static void fui_add_to_parent(NSView* parent, NSView* child) {
             [child.rightAnchor constraintEqualToAnchor:parent.rightAnchor],
         ];
         [NSLayoutConstraint activateConstraints:cons];
-        objc_setAssociatedObject(child, "fui.padcons", cons, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(child, kFuiPadconsKey, cons, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } else {
         [child setFrame:NSMakeRect(20, 20, 240, 28)];
         [parent addSubview:child];
@@ -214,7 +236,7 @@ void* fui_button(void* parent, const char* title, int64_t cbId, int64_t arg) {
         target:fuiSharedTarget() action:@selector(onClick:)];
     [b setBezelStyle:NSBezelStyleRounded];
     objc_setAssociatedObject(b, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(b, "fui.arg", (id)(uintptr_t)arg, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(b, kFuiArgKey, (id)(uintptr_t)arg, OBJC_ASSOCIATION_ASSIGN);
     fui_add_to_parent((NSView*)parent, b);
     return (void*)b;
 }
@@ -242,11 +264,11 @@ static BOOL fuiSuppressTextChange = NO;
     if (fuiSuppressTextChange) return;
     id field = [n object];
     // Searchable list: filter the associated list before dispatching.
-    NSScrollView* filterScroll = objc_getAssociatedObject(field, "fui.filter");
+    NSScrollView* filterScroll = objc_getAssociatedObject(field, kFuiFilterKey);
     if (filterScroll) {
         NSString* q = [[field stringValue] lowercaseString];
-        NSMutableArray* all = objc_getAssociatedObject(filterScroll, "fui.allitems");
-        id ds = objc_getAssociatedObject(filterScroll, "fui.ds"); // FuiListDS defined below
+        NSMutableArray* all = objc_getAssociatedObject(filterScroll, kFuiAllitemsKey);
+        id ds = objc_getAssociatedObject(filterScroll, kFuiDsKey); // FuiListDS defined below
         NSMutableArray* shown = [NSMutableArray array];
         for (NSString* item in all) {
             if ([q length] == 0 ||
@@ -256,7 +278,7 @@ static BOOL fuiSuppressTextChange = NO;
         [ds setItems:shown];
         [[filterScroll documentView] reloadData];
     }
-    int64_t cbId = (int64_t)objc_getAssociatedObject(field, "fui.cb");
+    int64_t cbId = (int64_t)objc_getAssociatedObject(field, kFuiCbKey);
     if (cbId) fui_dispatch_arg(cbId, 0);
 }
 @end
@@ -278,7 +300,7 @@ void* fui_text_view(void* parent) {
     [sv setDocumentView:tv];
     [sv setHasVerticalScroller:YES];
     [sv setBorderType:NSLineBorder];
-    objc_setAssociatedObject(sv, "fui.tv", tv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sv, kFuiTvKey, tv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fui_add_to_parent((NSView*)parent, sv);
     [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
     [[sv.widthAnchor constraintEqualToConstant:480.0] setActive:YES];
@@ -295,12 +317,12 @@ void* fui_text_view_editable(void* parent, int64_t cbId) {
     [tv setSelectable:YES];
     [tv setRichText:NO];
     [tv setDelegate:fuiTextDelegate()];
-    objc_setAssociatedObject(tv, "fui.cb", (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(tv, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
     NSScrollView* sv = [[NSScrollView alloc] init];
     [sv setDocumentView:tv];
     [sv setHasVerticalScroller:YES];
     [sv setBorderType:NSLineBorder];
-    objc_setAssociatedObject(sv, "fui.tv", tv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sv, kFuiTvKey, tv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fui_add_to_parent((NSView*)parent, sv);
     [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
     [[sv.widthAnchor constraintEqualToConstant:480.0] setActive:YES];
@@ -314,7 +336,7 @@ int64_t fui_debug_set_text_count(void) { return gSetTextCount; }
 void fui_set_text(void* view, const char* text) {
     gSetTextCount++;
     NSString* s = text ? [NSString stringWithUTF8String:text] : @"";
-    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    NSTextView* tv = objc_getAssociatedObject(view, kFuiTvKey);
     if (tv) {
         fuiSuppressTextChange = YES;
         [tv setString:s];
@@ -380,7 +402,7 @@ void* fui_progress(void* parent) {
 }
 
 const char* fui_get_text(void* view) {
-    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    NSTextView* tv = objc_getAssociatedObject(view, kFuiTvKey);
     if (tv) return [[tv string] UTF8String];
     if ([(id)view isKindOfClass:[NSTextView class]])
         return [[(NSTextView*)view string] UTF8String];
@@ -533,7 +555,7 @@ void fui_set_font(void* view, double size, int64_t weight) {
     NSFont* f = weight == 4
         ? [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightRegular]
         : [NSFont systemFontOfSize:size weight:w];
-    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    NSTextView* tv = objc_getAssociatedObject(view, kFuiTvKey);
     if (tv) {
         [tv setFont:f];
         if ([[tv string] length] > 0)
@@ -594,7 +616,7 @@ void fui_set_accent(void* view) {
 }
 
 void fui_set_padding(void* view, double inset) {
-    NSArray* cons = objc_getAssociatedObject(view, "fui.padcons");
+    NSArray* cons = objc_getAssociatedObject(view, kFuiPadconsKey);
     if (!cons || [cons count] < 4) return;
     [(NSLayoutConstraint*)cons[0] setConstant:inset];       // top
     [(NSLayoutConstraint*)cons[1] setConstant:-inset];      // bottom
@@ -633,7 +655,7 @@ extern void fui_dispatch_arg(int64_t id, int64_t arg);
 - (BOOL)tableView:(NSTableView*)tv shouldEditTableColumn:(NSTableColumn*)col row:(NSInteger)row {
     (void)tv; (void)col; (void)row;
     // Cells are read-only unless the app opted in (ui_set_list_editable).
-    return objc_getAssociatedObject(self, "fui.editable") ? YES : NO;
+    return objc_getAssociatedObject(self, kFuiEditableKey) ? YES : NO;
 }
 @end
 
@@ -656,7 +678,7 @@ void* fui_list_new(void* parent, int64_t cbId) {
     [sv setHasVerticalScroller:YES];
     [sv setBorderType:NSNoBorder];
     [sv setFocusRingType:NSFocusRingTypeNone];
-    objc_setAssociatedObject(sv, "fui.ds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sv, kFuiDsKey, ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fui_add_to_parent((NSView*)parent, sv);
     // Fixed sidebar-friendly width (the scroll view otherwise hugs to a
     // sliver inside the stack).
@@ -666,14 +688,14 @@ void* fui_list_new(void* parent, int64_t cbId) {
 }
 
 void fui_list_clear(void* scrollView) {
-    FuiListDS* ds = objc_getAssociatedObject(scrollView, "fui.ds");
+    FuiListDS* ds = objc_getAssociatedObject(scrollView, kFuiDsKey);
     if (!ds) return;
     [ds setItems:[NSArray array]];
     [[(NSScrollView*)scrollView documentView] reloadData];
 }
 
 void fui_list_append(void* scrollView, const char* text) {
-    FuiListDS* ds = objc_getAssociatedObject(scrollView, "fui.ds");
+    FuiListDS* ds = objc_getAssociatedObject(scrollView, kFuiDsKey);
     if (!ds) return;
     NSMutableArray* next = [NSMutableArray arrayWithArray:[ds items]];
     [next addObject:text ? [NSString stringWithUTF8String:text] : @""];
@@ -903,7 +925,7 @@ void fui_set_shadow(void* view, double opacity, double radius, double dy) {
 
 void fui_set_text_color(void* view, double r, double g, double b) {
     NSColor* c = [NSColor colorWithRed:r green:g blue:b alpha:1.0];
-    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    NSTextView* tv = objc_getAssociatedObject(view, kFuiTvKey);
     if (tv) {
         [tv setTextColor:c];
         if ([[tv string] length] > 0)
@@ -944,7 +966,7 @@ void fui_set_font_name(void* view, const char* name, double size) {
     NSString* n = name ? [NSString stringWithUTF8String:name] : @"";
     NSFont* f = [NSFont fontWithName:n size:size];
     if (!f) f = [NSFont systemFontOfSize:size];
-    NSTextView* tv = objc_getAssociatedObject(view, "fui.tv");
+    NSTextView* tv = objc_getAssociatedObject(view, kFuiTvKey);
     if (tv) {
         [tv setFont:f];
         if ([[tv string] length] > 0)
@@ -1021,7 +1043,7 @@ void fui_menu_item(void* menu, const char* title, const char* key,
     if (modifiers != 0)
         [it setKeyEquivalentModifierMask:(NSEventModifierFlags)modifiers];
     objc_setAssociatedObject(it, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(it, "fui.arg", (id)(uintptr_t)arg, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(it, kFuiArgKey, (id)(uintptr_t)arg, OBJC_ASSOCIATION_ASSIGN);
     [(NSMenu*)menu addItem:it];
 }
 
@@ -1082,11 +1104,11 @@ int64_t fui_perform_key(const char* key, int64_t modifiers) {
 void* fui_draggable(void* parent, const char* text, int64_t dropCbId, int64_t dragEndCbId) {
     FuiDragView* v = [[FuiDragView alloc] initWithFrame:NSMakeRect(0, 0, 170, 44)];
     [v registerForDraggedTypes:@[NSPasteboardTypeString]];
-    objc_setAssociatedObject(v, "fui.dragtext",
+    objc_setAssociatedObject(v, kFuiDragtextKey,
         text ? [NSString stringWithUTF8String:text] : @"",
         OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(v, "fui.cb", (id)(uintptr_t)dropCbId, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(v, "fui.dragendcb", (id)(uintptr_t)dragEndCbId, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(v, kFuiCbKey, (id)(uintptr_t)dropCbId, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(v, kFuiDragendcbKey, (id)(uintptr_t)dragEndCbId, OBJC_ASSOCIATION_ASSIGN);
     NSString* label = text ? [NSString stringWithUTF8String:text] : @"";
     NSTextField* t = [NSTextField labelWithString:label];
     [t setAlignment:NSTextAlignmentCenter];
@@ -1101,7 +1123,7 @@ void* fui_draggable(void* parent, const char* text, int64_t dropCbId, int64_t dr
 }
 
 const char* fui_drop_get(void* view) {
-    NSString* s = objc_getAssociatedObject(view, "fui.dropped");
+    NSString* s = objc_getAssociatedObject(view, kFuiDroppedKey);
     return s ? [s UTF8String] : "";
 }
 
@@ -1308,7 +1330,7 @@ void* fui_search_list_new(void* parent, const char* placeholder, int64_t cbId) {
     [sf setPlaceholderString:
         placeholder ? [NSString stringWithUTF8String:placeholder] : @"Search"];
     [sf setDelegate:fuiTextDelegate()];
-    objc_setAssociatedObject(sf, "fui.cb", (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(sf, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
     [sf setTranslatesAutoresizingMaskIntoConstraints:NO];
     [[sf.widthAnchor constraintEqualToConstant:320.0] setActive:YES];
     // List identical to fui_list_new, but owned by this stack.
@@ -1328,31 +1350,31 @@ void* fui_search_list_new(void* parent, const char* placeholder, int64_t cbId) {
     [sv setHasVerticalScroller:YES];
     [sv setBorderType:NSNoBorder];
     [sv setFocusRingType:NSFocusRingTypeNone];
-    objc_setAssociatedObject(sv, "fui.ds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(sv, "fui.allitems",
+    objc_setAssociatedObject(sv, kFuiDsKey, ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sv, kFuiAllitemsKey,
         [NSMutableArray array], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(sf, "fui.filter", sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sf, kFuiFilterKey, sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
     [[sv.widthAnchor constraintEqualToConstant:320.0] setActive:YES];
     [[sv.heightAnchor constraintEqualToConstant:220.0] setActive:YES];
     [stack addArrangedSubview:sf];
     [stack addArrangedSubview:sv];
-    objc_setAssociatedObject(stack, "fui.field", sf, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(stack, "fui.sv", sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(stack, kFuiFieldKey, sf, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(stack, kFuiSvKey, sv, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fui_add_to_parent((NSView*)parent, stack);
     return (void*)stack;
 }
 
 void* fui_search_field(void* stack) {
-    return objc_getAssociatedObject(stack, "fui.field");
+    return objc_getAssociatedObject(stack, kFuiFieldKey);
 }
 
 void fui_search_list_add(void* stack, const char* text) {
-    NSScrollView* sv = objc_getAssociatedObject(stack, "fui.sv");
+    NSScrollView* sv = objc_getAssociatedObject(stack, kFuiSvKey);
     if (!sv) return;
-    NSMutableArray* all = objc_getAssociatedObject(sv, "fui.allitems");
+    NSMutableArray* all = objc_getAssociatedObject(sv, kFuiAllitemsKey);
     [all addObject:text ? [NSString stringWithUTF8String:text] : @""];
-    id ds = objc_getAssociatedObject(sv, "fui.ds");
+    id ds = objc_getAssociatedObject(sv, kFuiDsKey);
     [ds setItems:[NSArray arrayWithArray:all]];
     [[sv documentView] reloadData];
 }
@@ -1360,12 +1382,12 @@ void fui_search_list_add(void* stack, const char* text) {
 // Re-apply the current search text as the filter (e.g. after a
 // programmatic ui_set_text on the search field).
 void fui_search_apply(void* stack) {
-    NSScrollView* sv = objc_getAssociatedObject(stack, "fui.sv");
-    NSSearchField* sf = objc_getAssociatedObject(stack, "fui.field");
+    NSScrollView* sv = objc_getAssociatedObject(stack, kFuiSvKey);
+    NSSearchField* sf = objc_getAssociatedObject(stack, kFuiFieldKey);
     if (!sv || !sf) return;
     NSString* q = [[sf stringValue] lowercaseString];
-    NSMutableArray* all = objc_getAssociatedObject(sv, "fui.allitems");
-    FuiListDS* ds = objc_getAssociatedObject(sv, "fui.ds");
+    NSMutableArray* all = objc_getAssociatedObject(sv, kFuiAllitemsKey);
+    FuiListDS* ds = objc_getAssociatedObject(sv, kFuiDsKey);
     NSMutableArray* shown = [NSMutableArray array];
     for (NSString* item in all) {
         if ([q length] == 0 ||
@@ -1493,7 +1515,7 @@ void* fui_grid_new(void* parent, int64_t cbId) {
     [sv setDrawsBackground:NO];
     [sv setFocusRingType:NSFocusRingTypeNone];
     [cv setFocusRingType:NSFocusRingTypeNone];
-    objc_setAssociatedObject(sv, "fui.gds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sv, kFuiGdsKey, ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fui_add_to_parent((NSView*)parent, sv);
     [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
     [[sv.widthAnchor constraintEqualToConstant:560.0] setActive:YES];
@@ -1503,7 +1525,7 @@ void* fui_grid_new(void* parent, int64_t cbId) {
 
 // icon: "symbol:<name>" for SF Symbols, otherwise a file path.
 void fui_grid_add_item(void* scrollView, const char* icon, const char* title) {
-    FuiGridDS* ds = objc_getAssociatedObject(scrollView, "fui.gds");
+    FuiGridDS* ds = objc_getAssociatedObject(scrollView, kFuiGdsKey);
     if (!ds) return;
     [[ds icons] addObject:icon ? [NSString stringWithUTF8String:icon] : @""];
     [[ds titles] addObject:title ? [NSString stringWithUTF8String:title] : @""];
@@ -1511,7 +1533,7 @@ void fui_grid_add_item(void* scrollView, const char* icon, const char* title) {
 }
 
 void fui_grid_clear(void* scrollView) {
-    FuiGridDS* ds = objc_getAssociatedObject(scrollView, "fui.gds");
+    FuiGridDS* ds = objc_getAssociatedObject(scrollView, kFuiGdsKey);
     if (!ds) return;
     [[ds icons] removeAllObjects];
     [[ds titles] removeAllObjects];
@@ -1555,7 +1577,7 @@ void fui_set_stack_alignment(void* stack, int64_t align) {
     // empty stack; fui_add_to_parent re-applies it once views arrive.
     // Fill also needs arranged views to surrender their required
     // cross-axis hugging, or intrinsic sizes win over the fill size.
-    objc_setAssociatedObject(s, "fui.stackalign", @(align), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(s, kFuiStackalignKey, @(align), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (align == 3) {
         for (NSView* child in [s arrangedSubviews])
             fui_apply_cross_fill(s, child);
@@ -1607,10 +1629,10 @@ void fui_set_field_action(void* view, int64_t cbId) {
 }
 
 void fui_set_list_editable(void* scroll, int64_t editable) {
-    id ds = objc_getAssociatedObject(scroll, "fui.ds");
-    if (!ds) ds = objc_getAssociatedObject(scroll, "fui.tds");
+    id ds = objc_getAssociatedObject(scroll, kFuiDsKey);
+    if (!ds) ds = objc_getAssociatedObject(scroll, kFuiTdsKey);
     if (ds)
-        objc_setAssociatedObject(ds, "fui.editable",
+        objc_setAssociatedObject(ds, kFuiEditableKey,
             editable ? (id)YES : nil, OBJC_ASSOCIATION_ASSIGN);
 }
 
@@ -1637,9 +1659,9 @@ void fui_set_tint(void* view, double r, double g, double b) {
 }
 
 void fui_clear_gradient(void* view) {
-    CALayer* old = objc_getAssociatedObject(view, "fui.grad");
+    CALayer* old = objc_getAssociatedObject(view, kFuiGradKey);
     if (old) [old removeFromSuperlayer];
-    objc_setAssociatedObject(view, "fui.grad", nil, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(view, kFuiGradKey, nil, OBJC_ASSOCIATION_ASSIGN);
 }
 
 // Accessibility: VoiceOver label + help hint for any view.
@@ -1701,7 +1723,7 @@ void fui_set_window_size(void* win, double w, double h) {
 - (BOOL)tableView:(NSTableView*)tv shouldEditTableColumn:(NSTableColumn*)col row:(NSInteger)row {
     (void)tv; (void)col; (void)row;
     // Cells are read-only unless the app opted in (ui_set_list_editable).
-    return objc_getAssociatedObject(self, "fui.editable") ? YES : NO;
+    return objc_getAssociatedObject(self, kFuiEditableKey) ? YES : NO;
 }
 @end
 
@@ -1720,7 +1742,7 @@ void* fui_table_new(void* parent, int64_t cbId) {
     [sv setHasHorizontalScroller:YES];
     [sv setBorderType:NSLineBorder];
     [sv setFocusRingType:NSFocusRingTypeNone];
-    objc_setAssociatedObject(sv, "fui.tds", ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sv, kFuiTdsKey, ds, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     fui_add_to_parent((NSView*)parent, sv);
     [sv setTranslatesAutoresizingMaskIntoConstraints:NO];
     [[sv.widthAnchor constraintEqualToConstant:560.0] setActive:YES];
@@ -1742,7 +1764,7 @@ void fui_table_add_column(void* scrollView, const char* title, double width) {
 
 // One row per call; cells are separated by "|" in the Flint string.
 void fui_table_add_row(void* scrollView, const char* text) {
-    FuiTableDS* ds = objc_getAssociatedObject(scrollView, "fui.tds");
+    FuiTableDS* ds = objc_getAssociatedObject(scrollView, kFuiTdsKey);
     if (!ds) return;
     NSString* s = text ? [NSString stringWithUTF8String:text] : @"";
     NSArray* cells = [s componentsSeparatedByString:@"|"];
@@ -1751,7 +1773,7 @@ void fui_table_add_row(void* scrollView, const char* text) {
 }
 
 void fui_table_clear(void* scrollView) {
-    FuiTableDS* ds = objc_getAssociatedObject(scrollView, "fui.tds");
+    FuiTableDS* ds = objc_getAssociatedObject(scrollView, kFuiTdsKey);
     if (!ds) return;
     [[ds rows] removeAllObjects];
     [[(NSScrollView*)scrollView documentView] reloadData];
@@ -1768,7 +1790,7 @@ void fui_table_clear(void* scrollView) {
 }
 - (void)popoverWillClose:(NSNotification*)n {
     NSPopover* pop = [n object];
-    int64_t cbId = (int64_t)objc_getAssociatedObject(pop, "fui.cb");
+    int64_t cbId = (int64_t)objc_getAssociatedObject(pop, kFuiCbKey);
     if (cbId) fui_dispatch_arg(cbId, 0);
 }
 @end
@@ -1783,7 +1805,7 @@ void* fui_popover_new(int64_t cbId) {
     NSPopover* pop = [[NSPopover alloc] init];
     [pop setBehavior:NSPopoverBehaviorTransient];
     [pop setDelegate:fuiPopoverDelegate()];
-    objc_setAssociatedObject(pop, "fui.cb", (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(pop, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
     NSViewController* vc = [[NSViewController alloc] init];
     NSStackView* stack = [[NSStackView alloc] init];
     [stack setOrientation:NSUserInterfaceLayoutOrientationVertical];
@@ -1792,13 +1814,13 @@ void* fui_popover_new(int64_t cbId) {
     [vc setView:stack];
     [vc setPreferredContentSize:NSMakeSize(340.0, 240.0)];
     [pop setContentViewController:vc];
-    objc_setAssociatedObject(pop, "fui.vc", vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(pop, "fui.root", stack, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(pop, kFuiVcKey, vc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(pop, kFuiRootKey, stack, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return (void*)pop;
 }
 
 void* fui_popover_content(void* pop) {
-    return objc_getAssociatedObject(pop, "fui.root");
+    return objc_getAssociatedObject(pop, kFuiRootKey);
 }
 
 void fui_popover_show(void* pop, void* anchorView) {
@@ -1827,14 +1849,14 @@ void fui_popover_close(void* pop) {
     itemForItemIdentifier:(NSString*)identifier
     willBeInsertedIntoToolbar:(BOOL)flag {
     (void)flag;
-    NSDictionary* items = objc_getAssociatedObject(tb, "fui.tbitems");
+    NSDictionary* items = objc_getAssociatedObject(tb, kFuiTbitemsKey);
     return items[identifier];
 }
 - (NSArray*)toolbarDefaultItemIdentifiers:(NSToolbar*)tb {
-    return [objc_getAssociatedObject(tb, "fui.tbids") copy];
+    return [objc_getAssociatedObject(tb, kFuiTbidsKey) copy];
 }
 - (NSArray*)toolbarAllowedItemIdentifiers:(NSToolbar*)tb {
-    return [objc_getAssociatedObject(tb, "fui.tbids") copy];
+    return [objc_getAssociatedObject(tb, kFuiTbidsKey) copy];
 }
 - (NSArray*)toolbarSelectableItemIdentifiers:(NSToolbar*)tb {
     (void)tb;
@@ -1855,9 +1877,9 @@ static NSToolbarItem* fui_toolbar_add(void* tb, NSString* ident,
     [it setPaletteLabel:label];
     [it setToolTip:label];
     [it setView:view];
-    NSMutableDictionary* items = objc_getAssociatedObject(tb, "fui.tbitems");
+    NSMutableDictionary* items = objc_getAssociatedObject(tb, kFuiTbitemsKey);
     items[ident] = it;
-    NSMutableArray* ids = objc_getAssociatedObject(tb, "fui.tbids");
+    NSMutableArray* ids = objc_getAssociatedObject(tb, kFuiTbidsKey);
     [ids addObject:ident];
     return it;
 }
@@ -1868,18 +1890,18 @@ void* fui_toolbar_new(void* win) {
     [tb setAllowsUserCustomization:NO];
     [tb setDisplayMode:NSToolbarDisplayModeIconAndLabel];
     [tb setVisible:YES];
-    objc_setAssociatedObject(tb, "fui.tbitems",
+    objc_setAssociatedObject(tb, kFuiTbitemsKey,
         [NSMutableDictionary dictionary], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(tb, "fui.tbids",
+    objc_setAssociatedObject(tb, kFuiTbidsKey,
         [NSMutableArray array], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(tb, "fui.tbwin", (NSWindow*)win, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(tb, kFuiTbwinKey, (NSWindow*)win, OBJC_ASSOCIATION_ASSIGN);
     return (void*)tb;
 }
 
 // Attach after all items are added: AppKit reads the identifier list
 // once at attach time, so attaching early hides later items.
 void fui_toolbar_attach(void* tb) {
-    NSWindow* w = objc_getAssociatedObject(tb, "fui.tbwin");
+    NSWindow* w = objc_getAssociatedObject(tb, kFuiTbwinKey);
     if (!w) return;
     [w setToolbar:(NSToolbar*)tb];
     if (@available(macOS 11.0, *)) [w setToolbarStyle:NSWindowToolbarStyleUnified];
@@ -1900,7 +1922,7 @@ void* fui_toolbar_button(void* tb, const char* label, const char* symbol,
         }
     }
     objc_setAssociatedObject(b, kFuiCbKey, (id)(uintptr_t)cbId, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(b, "fui.arg", (id)(uintptr_t)arg, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(b, kFuiArgKey, (id)(uintptr_t)arg, OBJC_ASSOCIATION_ASSIGN);
     NSString* ident = [NSString stringWithFormat:@"flint.btn.%p", b];
     fui_toolbar_add(tb, ident, b, t);
     return (void*)b;
@@ -2022,10 +2044,10 @@ void fui_set_gradient(void* view, double r1, double g1, double b1,
     }
     g.frame = [v bounds];
     g.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-    CALayer* old = objc_getAssociatedObject(v, "fui.grad");
+    CALayer* old = objc_getAssociatedObject(v, kFuiGradKey);
     if (old) [old removeFromSuperlayer];
     [[v layer] insertSublayer:g atIndex:0];
-    objc_setAssociatedObject(v, "fui.grad", g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v, kFuiGradKey, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 

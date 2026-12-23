@@ -1,0 +1,4 @@
+module CillWindowsAdapter {
+    header "adapter.h"
+    export *
+}
