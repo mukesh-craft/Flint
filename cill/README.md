@@ -1,0 +1,68 @@
+# Cill -- Swift frontend. Flint backend. Native everywhere.
+
+Status: **Milestone 1 prototype** (Swift -> C ABI -> Flint, in-process).
+Flint UI work is paused; Cill is the active framework direction.
+TypeScript is not part of the Cill roadmap. Web content is an optional
+embedded subsystem (platform WebView), never the main interface.
+
+## Architecture (this prototype, macOS)
+
+```
+Swift app (AppKit window/button/label)
+  -> generated C ABI (cill/ABI/cill_abi.h, imported via bridging header)
+  -> Flint backend compiled to a native object (flintc -o backend.o)
+  -> Flint runtime objects (runtime.o, flint_aegis.o, flint_util.o)
+```
+
+Function names in Flint become C symbols verbatim (`cill_add`,
+`cill_counter_next`, ...). No IPC, no JSON, no HTTP, no process spawn:
+a Swift call is a direct in-process C call. UI state stays in Swift;
+the backend is invoked only for real work (button -> counter).
+
+## Ownership contract (ABI v1)
+
+- Scalars: by value, no transfer.
+- `cill_greeting()`: borrowed pointer to backend-owned storage,
+  valid until process exit; caller must not free.
+- Future buffer APIs must document borrow vs owned per function and
+  provide explicit release entry points.
+
+## Build and run
+
+```sh
+bash cill/Tools/build.sh        # builds /tmp/cill_app
+CILL_SELFTEST=1 /tmp/cill_app   # headless backend proof, exits 0
+/tmp/cill_app                   # GUI: button increments via Flint
+```
+
+Requires: Swift toolchain (verified Swift 6.4.2, arm64 macOS),
+Flint `flintc`, and the repo runtime objects (build.sh rebuilds
+`runtime.o` if missing; `flint_aegis.o`/`flint_util.o` come from
+`bash build.sh` at the repo root).
+
+## Measured (this machine, self-test incl. window construction)
+
+- Real time: ~0.11 s (3 runs: 0.12 / 0.11 / 0.12)
+- Max RSS: ~43 MB (includes AppKit + Swift runtime + dyld shared libs)
+- Binary size: ~109 KB
+- Cold GUI start to first window: same self-test path (window is
+  built before the self-test branch), i.e. ~0.1 s class.
+
+These are measurements, not claims: re-measure with
+`/usr/bin/time -l env CILL_SELFTEST=1 /tmp/cill_app`.
+
+## Roadmap (from the Cill specification)
+
+1. Swift-Flint integration prototype -- **this directory**
+2. Native application foundation (lifecycle, windows, core controls)
+3. Declarative Swift system (composition, state, identity, layout)
+4. Native component system (lists/tables/menus/toolbar/a11y)
+5. Concurrency and services (async Flint calls, cancellation, I/O)
+6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security)
+7. Windows (Win32/WebView2) and Linux (GTK4/WebKitGTK) adapters
+8. Developer experience (Cill CLI, hot reload, inspector, profiler)
+9. Production readiness (audits, benchmarks, API stability, Cill 1.0)
+
+Frozen decisions: name Cill; Swift-only frontend; Flint backend;
+generated C ABI; AppKit/Win32/GTK4 rendering; optional platform
+WebView; no TypeScript/Chromium/Node in the core.
