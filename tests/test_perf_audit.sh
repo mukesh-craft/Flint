@@ -25,15 +25,15 @@ UPDATE=0
 if [ "${1:-}" = "--update" ]; then UPDATE=1; FLINTC="./flintc"; else FLINTC="${1:-./flintc}"; fi
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 _TMPBASE="${TMPDIR:-/tmp}"
-T="$_TMPBASE/slipstream/perf-audit"
-mkdir -p "$T/data"
+# Keep executable and data files in a private workspace for this run.
+T="$(mktemp -d "$_TMPBASE/flint-perf-audit.XXXXXX")" || exit 1
+trap 'rm -rf -- "$T"' EXIT
+mkdir -- "$T/data" || exit 1
 BASELINE="$REPO/tests/perf_baseline.txt"
 
 python3 "$REPO/benchmarks/gen_df_data.py" 2000 "$T/data/df" || { echo "FAIL: data generation"; exit 1; }
-if [ ! -x "$T/perf_audit" ] || [ "$REPO/tools/perf_audit.fl" -nt "$T/perf_audit" ]; then
-  with_timeout 600 "$FLINTC" --lib-path "$REPO" "$REPO/tools/perf_audit.fl" --no-run -o "$T/perf_audit" > "$T/build.log" 2>&1 \
-    || { echo "FAIL: perf_audit build"; tail -5 "$T/build.log"; exit 1; }
-fi
+with_timeout 600 "$FLINTC" --lib-path "$REPO" "$REPO/tools/perf_audit.fl" --no-run -o "$T/perf_audit" > "$T/build.log" 2>&1 \
+  || { echo "FAIL: perf_audit build"; tail -5 "$T/build.log"; exit 1; }
 with_timeout 300 "$T/perf_audit" "$T/data/df_sales.csv" "$T/data/df_users.csv" "$T/data/df_targets.csv" > "$T/out.txt" 2>&1 \
   || { echo "FAIL: perf_audit run"; cat "$T/out.txt"; exit 1; }
 
