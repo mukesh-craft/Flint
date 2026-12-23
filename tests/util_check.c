@@ -128,6 +128,28 @@ int main(void) {
     int same = 1;
     for (int i = 0; i < 8; i++) if (flint_rng_below(s1, 100000) != flint_rng_below(s2, 100000)) same = 0;
     ck("fixed seed is reproducible", same);
+
+    const struct { const char* name; int64_t lo, hi; } ranges[] = {
+        {"rng samples the nonnegative half of i64", 0, INT64_MAX},
+        {"rng samples a wide range across zero", INT64_MIN / 2, INT64_MAX},
+        {"rng samples the largest non-full span", INT64_MIN, INT64_MAX - 1},
+        {"rng samples the full signed domain", INT64_MIN, INT64_MAX},
+    };
+    int reversed_matches = 1;
+    for (size_t j = 0; j < sizeof ranges / sizeof ranges[0]; j++) {
+        int64_t low = ranges[j].lo, high = ranges[j].hi;
+        int valid = 1, lower_half = 0, upper_half = 0;
+        int64_t split = low == 0 ? INT64_MAX / 2 : 0;
+        for (int i = 0; i < 64; i++) {
+            int64_t sample = flint_rng_i64_range(s1, low, high);
+            if (sample != flint_rng_i64_range(s2, high, low)) reversed_matches = 0;
+            if (sample < low || sample > high) valid = 0;
+            if (sample < split) lower_half = 1;
+            else upper_half = 1;
+        }
+        ck(ranges[j].name, valid && lower_half && upper_half);
+    }
+    ck("rng accepts reversed endpoints with the same seeded results", reversed_matches);
     flint_rng_free(s1); flint_rng_free(s2);
 
     // ---- CLI parsing
