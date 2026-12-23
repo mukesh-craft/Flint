@@ -1,12 +1,14 @@
 # Cill -- Swift frontend. Flint backend. Native everywhere.
 
-Status: **Milestone 4** (native component system in Swift: lists, tables,
-menus/shortcuts, toolbar, dialogs, navigation stack, accessibility).
-M3 shipped the declarative layer (Observable state, identity-keyed
-reconciliation, two-way binding, lifecycle teardown).
-M2 shipped the application foundation; its dead-button bug (discarded
-controller released by ARC, weak button target) is fixed by holding
-a strong controller for the app lifetime.
+Status: **Milestones 1-6 + 8 done; M7 adapters proven at the C layer;
+M9 in progress.** M4 shipped the native component system, M5 async
+services, M6 the optional WebView subsystem, M8 the Cill CLI.
+M7: Linux GTK4/WebKitGTK adapter built and run-verified in a Debian
+container under Xvfb (button click into the Flint backend);
+Windows Win32/WebView2-detection adapter cross-compiled with
+MinGW-w64 to a PE32+ executable (runtime still needs a real
+Windows/Wine host). Swift frontends over the Win/Linux adapters
+remain future work.
 Flint UI work is paused; Cill is the active framework direction.
 TypeScript is not part of the Cill roadmap. Web content is an optional
 embedded subsystem (platform WebView), never the main interface.
@@ -84,8 +86,8 @@ commands only; remote pages never get raw backend access).
 3. Declarative Swift system (composition, state, identity, layout) -- **done** (M3: CillNode tree, RenderContext identity registry, Observable cells, StackNode reconciliation reusing same-key nodes, TextField two-way binding, teardown unsubscribes)
 4. Native component system (lists/tables/menus/toolbar/a11y) -- **done** (M4: ListNode/TableNode bound to Observable state with selection callbacks, NavigationStackNode push/pop, ToolbarController with search field, MenuController with key equivalents, makeAlert/runAlert dialogs, accessibility labels on nodes)
 5. Concurrency and services (async Flint calls, cancellation, I/O) -- **done** (M5: Flint-thread task system with poll/cancel proven headlessly, file + HTTP + SQLite KV services, notifications wrapper)
-6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security) -- **macOS done** (M6: WebViewNode, scheme allowlist policy, restricted JS bridge with allowlisted commands; WebView2/WebKitGTK pending M7)
-7. Windows (Win32/WebView2) and Linux (GTK4/WebKitGTK) adapters
+6. Optional WebView subsystem (WKWebView/WebView2/WebKitGTK + bridge security) -- **macOS done, Linux proven** (M6: WebViewNode, scheme allowlist policy, restricted JS bridge; WebKitGTK present in the Linux adapter verification)
+7. Windows (Win32/WebView2) and Linux (GTK4/WebKitGTK) adapters -- **C layer proven** (Linux run-verified in container; Windows cross-compiled, runtime pending a real host; Swift bindings pending)
 8. Developer experience (Cill CLI, hot reload, inspector, profiler) -- **CLI done** (cill/Tools/cill: doctor/build/run/test/bench/package/watch; watch = rebuild+relaunch on change, package = signed .app)
 9. Production readiness (audits, benchmarks, API stability, Cill 1.0) -- **in progress** (bench command measures startup/RSS/backend-call latency; harness + self-tests gate regressions; full audits pending)
 
