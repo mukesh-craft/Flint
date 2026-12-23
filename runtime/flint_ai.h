@@ -194,7 +194,7 @@ FATensor* fa_slice(FATensor* t, int64_t dim, int64_t start, int64_t end);
 // Squeeze: remove dims of size 1
 FATensor* fa_squeeze(FATensor* t);
 
-// Unsqueeze: add a dim of size 1
+// Unsqueeze: add a dim of size 1; returns NULL unless 0 <= dim <= t->ndim
 FATensor* fa_unsqueeze(FATensor* t, int64_t dim);
 
 // Materialize: if view, make contiguous copy (needed before matmul)

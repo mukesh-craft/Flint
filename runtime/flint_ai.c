@@ -570,6 +570,8 @@ FATensor* fa_squeeze(FATensor* t) {
 }
 
 FATensor* fa_unsqueeze(FATensor* t, int64_t dim) {
+    if (dim < 0 || dim > t->ndim) return NULL;
+
     int64_t new_ndim = t->ndim + 1;
     int64_t* new_shape = farena_alloc(t->arena, (size_t)new_ndim * sizeof(int64_t));
     int64_t* new_strides = farena_alloc(t->arena, (size_t)new_ndim * sizeof(int64_t));
