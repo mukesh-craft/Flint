@@ -1,0 +1,32 @@
+# keryx/api/infer.fl - Keryx inference API helpers (Batch 7).
+#
+# Import as: import "keryx.api.infer"
+#
+# The heavy lifting is runtime/flint_infer.c (loader, KV cache, sampler,
+# HTTP serve) over runtime/flint_formats.c (safetensors/GGUF/KXCF). These
+# Flint wrappers are the stable surface (spec section 2/7D):
+#
+#   m = kx_load("models/model", "none")     # or "int8" / "int4"
+#   text = kx_generate(m, "Explain ...", 200)
+#   logits = kx_logits(m, "prompt")         # next-token logits tensor
+#   emb = kx_embed(m, "text")               # pooled embedding tensor
+#   print(kx_info(m))
+#   print(kx_memory(m))
+#   print(kx_profile(m))
+#   kx_serve(m, 18741)                      # POST /generate JSON server
+#
+# Load failures return 0 with the reason in kx_last_error() - in
+# particular, unsupported architectures and missing weight mappings are
+# loud errors, never silent partial loads.
+
+fn kx_load_auto(path: str) -> ptr {
+    kx_load(path, "none")
+}
+
+fn kx_load_int8(path: str) -> ptr {
+    kx_load(path, "int8")
+}
+
+fn kx_load_int4(path: str) -> ptr {
+    kx_load(path, "int4")
+}

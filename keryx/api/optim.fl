@@ -1,0 +1,65 @@
+# keryx/api/optim.fl - Keryx optimizers, schedules, loss scaling (Batch 5).
+#
+# Import as: import "keryx.api.optim"
+#
+# Optimizer state lives in the runtime (adamw_create / sgd_create); this
+# module adds AdamW construction, learning-rate schedules as pure
+# functions of the step (apply with adam_set_lr), and a minimal loss
+# scaler for mixed-precision loops (scale gradients by 1/scale before
+# the step via ag_grad_scale, then update with kx_scaler_update).
+
+fn kx_adamw(lr: f64, weight_decay: f64) -> ptr {
+    adamw_create(lr, weight_decay)
+}
+
+fn kx_adam(lr: f64) -> ptr {
+    adam_create(lr)
+}
+
+fn kx_sgd(lr: f64, momentum: f64) -> ptr {
+    sgd_create(lr, momentum)
+}
+
+# Cosine decay to 0 over total steps: lr(step) for step in [0, total].
+fn kx_cosine_lr(base: f64, step: i64, total: i64) -> f64 {
+    if total <= 0 {
+        return base
+    }
+    mut p: f64 = step * 1.0 / (total * 1.0)
+    if p > 1.0 {
+        p = 1.0
+    }
+    base * 0.5 * (1.0 + cos(3.14159265358979 * p))
+}
+
+# Step decay: multiply by drop every "every" steps.
+fn kx_step_lr(base: f64, step: i64, drop: f64, every: i64) -> f64 {
+    if every <= 0 {
+        return base
+    }
+    mut lr: f64 = base
+    mut k: i64 = step / every
+    while k > 0 {
+        lr = lr * drop
+        k = k - 1
+    }
+    lr
+}
+
+# Exponential decay: base * exp(-decay * step).
+fn kx_exp_lr(base: f64, step: i64, decay: f64) -> f64 {
+    base * exp(0.0 - decay * (step * 1.0))
+}
+
+# Loss-scaler update policy: on inf/nan gradients halve the scale,
+# otherwise grow it (bounded), ready for the next step.
+fn kx_scaler_update(scale: f64, found_inf: i64) -> f64 {
+    if found_inf != 0 {
+        return scale * 0.5
+    }
+    s = scale * 2.0
+    if s > 65536.0 {
+        return 65536.0
+    }
+    s
+}

@@ -11,6 +11,6 @@ fn main() -> i64 {
         print("that was not a whole number")
         return 2
     }
-    print(n * 2)
+    print(n*2)
     0
 }

@@ -1,0 +1,107 @@
+# metal_classifier.fl - Keryx Batch 5 end-to-end training proof.
+#
+# A 2-layer MLP (8 -> 16 GELU -> 2 cross-entropy) trained in explicit
+# Flint on a deterministic synthetic binary dataset (256 samples).
+# Run: ./flintc keryx/examples/metal_classifier.fl
+# Gate (tests/test_metal_train.sh) checks: loss decreases and at least
+# 240/256 samples are classified correctly after 300 epochs.
+
+import "keryx.api.nn"
+import "keryx.api.optim"
+import "keryx.api.train"
+
+fn fill_pattern(t: ptr, seed: i64, scale: f64) -> i64 {
+    mut i: i64 = 0
+    while i < flt_size(t) {
+        v = ((i * 7 + seed) % 13) - 6
+        flt_set(t, i, v * 1.0 * scale)
+        i = i + 1
+    }
+    0
+}
+
+fn main() -> i64 {
+    flt_srand(42)
+
+    # ---- deterministic dataset: class means at +/-1 (even features),
+    #      +/-0.3 (odd features), plus small patterned noise.
+    x = flt_create_f32_2d(256, 8)
+    y = flt_create_f32_2d(256, 2)
+    mut i: i64 = 0
+    while i < 256 {
+        c = i % 2
+        mut j: i64 = 0
+        while j < 8 {
+            mut mag: f64 = 0.3
+            if j % 2 == 0 {
+                mag = 1.0
+            }
+            mut sign: f64 = 0.0 - 1.0
+            if c == 1 {
+                sign = 1.0
+            }
+            noise = (((i * 7 + j * 13) % 5) - 2) * 1.0 * 0.05
+            flt_set(x, i * 8 + j, sign * mag + noise)
+            j = j + 1
+        }
+        flt_set(y, i * 2 + c, 1.0)
+        i = i + 1
+    }
+
+    # ---- parameters (explicit tensors, tape-tracked)
+    w1 = flt_create_f32_2d(8, 16)
+    fill_pattern(w1, 3, 0.08)
+    b1 = flt_create_f32_2d(1, 16)
+    w2 = flt_create_f32_2d(16, 2)
+    fill_pattern(w2, 11, 0.08)
+    b2 = flt_create_f32_2d(1, 2)
+
+    w1id = ag_track_tensor(w1)
+    b1id = ag_track_tensor(b1)
+    w2id = ag_track_tensor(w2)
+    b2id = ag_track_tensor(b2)
+
+    opt = kx_adamw(0.05, 0.001)
+    adam_add_param(opt, w1id, 128)
+    adam_add_param(opt, b1id, 16)
+    adam_add_param(opt, w2id, 32)
+    adam_add_param(opt, b2id, 2)
+
+    # ---- train: full-batch cross-entropy, 300 epochs
+    mut epoch: i64 = 0
+    while epoch < 300 {
+        kx_zero_grads4(w1, b1, w2, b2)
+        logits = kx_mlp2(x, w1, b1, w2, b2)
+        loss = kx_cross_entropy(logits, y)
+        if epoch % 100 == 0 {
+            print(flt_get(loss, 0))
+        }
+        ag_backward(ag_grad_id(loss))
+        kx_clip_grad_norm4(w1, b1, w2, b2, 5.0)
+        adam_step(opt)
+        epoch = epoch + 1
+    }
+
+    # ---- final loss + accuracy
+    logits = kx_mlp2(x, w1, b1, w2, b2)
+    loss = kx_cross_entropy(logits, y)
+    print(flt_get(loss, 0))
+    mut correct: i64 = 0
+    mut r: i64 = 0
+    while r < 256 {
+        mut pred: i64 = 0
+        if flt_get(logits, r * 2 + 1) > flt_get(logits, r * 2) {
+            pred = 1
+        }
+        if pred == r % 2 {
+            correct = correct + 1
+        }
+        r = r + 1
+    }
+    println("correct")
+    print(correct)
+    println("bwdcalls")
+    print(metal_bwd_calls())
+    ag_cleanup()
+    0
+}

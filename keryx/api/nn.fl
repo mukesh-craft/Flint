@@ -1,0 +1,83 @@
+# keryx/api/nn.fl - Keryx neural-network layers over the Flint tape (Batch 5).
+#
+# Import as: import "keryx.api.nn"
+#
+# Convention (matches every Flint example): parameters are explicit f32 (or
+# f64) tensors the caller creates, tracks with ag_track_tensor, and registers
+# with an optimizer. A layer maps tensors to tensors through ag_* ops, so
+# backward runs through the tape - on Metal for f32 (Batch 4), CPU otherwise.
+#
+# Layouts: Linear weight w is (in, out) row-major: y = x @ w + b, with b a
+# (1, out) bias row (broadcast handled by the tape, gradient reduced
+# correctly). LayerNorm/RMSNorm operate per row over the last dimension and
+# require 2D inputs. Softmax is per row over the last dimension.
+# Embedding indices are a tensor of integral values (f32 or f64 storage).
+
+fn kx_linear(x: ptr, w: ptr, b: ptr) -> ptr {
+    ag_add(ag_matmul(x, w), b)
+}
+
+fn kx_linear_nb(x: ptr, w: ptr) -> ptr {
+    ag_matmul(x, w)
+}
+
+fn kx_relu(x: ptr) -> ptr {
+    ag_relu(x)
+}
+
+fn kx_gelu(x: ptr) -> ptr {
+    ag_gelu(x)
+}
+
+fn kx_silu(x: ptr) -> ptr {
+    ag_silu(x)
+}
+
+fn kx_sigmoid(x: ptr) -> ptr {
+    ag_sigmoid(x)
+}
+
+fn kx_tanh(x: ptr) -> ptr {
+    ag_tanh(x)
+}
+
+fn kx_softmax(x: ptr) -> ptr {
+    ag_softmax(x)
+}
+
+fn kx_layernorm(x: ptr, gain: ptr, bias: ptr) -> ptr {
+    ag_layernorm(x, gain, bias, 0.00001)
+}
+
+fn kx_rmsnorm(x: ptr, gain: ptr) -> ptr {
+    ag_rmsnorm(x, gain, 0.00001)
+}
+
+fn kx_embedding(table: ptr, idx: ptr) -> ptr {
+    ag_embedding(table, idx)
+}
+
+fn kx_cross_entropy(logits: ptr, target: ptr) -> ptr {
+    ag_cross_entropy(logits, target)
+}
+
+fn kx_bce(pred: ptr, target: ptr) -> ptr {
+    ag_bce(pred, target)
+}
+
+# Two-layer MLP block: gelu(x @ w1 + b1) @ w2 + b2.
+fn kx_mlp2(x: ptr, w1: ptr, b1: ptr, w2: ptr, b2: ptr) -> ptr {
+    h = ag_gelu(ag_add(ag_matmul(x, w1), b1))
+    ag_add(ag_matmul(h, w2), b2)
+}
+
+# Parameter helpers (f32, matching the Metal fast paths):
+fn kx_gain_ones(n: i64) -> ptr {
+    g = flt_create_f32_1d(n)
+    flt_fill(g, 1.0)
+    g
+}
+
+fn kx_bias_zeros(n: i64) -> ptr {
+    flt_create_f32_1d(n)
+}

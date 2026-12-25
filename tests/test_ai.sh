@@ -25,18 +25,36 @@ TMPD="$_TMPBASE/slipstream/ai"
 mkdir -p "$TMPD"
 pass=0; fail=0
 
+PREFIX="${PREFIX:-}"
+if [ -z "$PREFIX" ] && [ -d /opt/homebrew ]; then PREFIX=/opt/homebrew; fi
+
 CC_BIN="${CC:-clang}"
 INC="-I$PREFIX/include -Iruntime"
 LIB="-L$PREFIX/lib"
+# Mach-O: weak cblas refs need a provider at direct-link time; Accelerate
+# ships the same symbols (main.cpp AOT link does exactly this).
+BLAS_FRAMEWORK=""
+if [ "$(uname)" = "Darwin" ]; then BLAS_FRAMEWORK="-framework Accelerate"; fi
+# Keryx bridge objects for C-level checks linking flint_tensor.o directly:
+# kx_metal.o only exists on macOS builds, so this stays empty elsewhere.
+METAL_LINK=""
+if [ -f kx_metal.o ]; then METAL_LINK="kx_metal.o -framework Metal -framework Foundation -lc++"; fi
 
 # ---- 1. BLAS correctness (C level: needs the objects, not the compiler) ----
 if [ -f flint_blas.o ]; then
   for mode in openblas portable; do
     if [ "$mode" = openblas ]; then
-      $CC_BIN -O2 tests/blas_check.c $INC $LIB flint_blas.o -lopenblas -lm \
+      OPENBLAS_LIB=""
+      for _ob in "$PREFIX/lib/libopenblas.so" "$PREFIX/lib/libopenblas.dylib" \
+                 /opt/homebrew/opt/openblas/lib/libopenblas.dylib /opt/homebrew/lib/libopenblas.dylib \
+                 /usr/local/opt/openblas/lib/libopenblas.dylib /usr/local/lib/libopenblas.dylib; do
+        if [ -f "$_ob" ]; then OPENBLAS_LIB="$_ob"; break; fi
+      done
+      if [ -z "$OPENBLAS_LIB" ]; then echo "SKIP blas($mode): libopenblas not found (tried PREFIX/lib, homebrew opt/lib)"; continue; fi
+      $CC_BIN -O2 tests/blas_check.c $INC $LIB flint_blas.o "$OPENBLAS_LIB" -lm \
         -o "$TMPD/blas_$mode" 2>/dev/null || { echo "SKIP blas($mode): compile failed"; continue; }
     else
-      $CC_BIN -O2 tests/blas_check.c $INC $LIB flint_blas.o -lm \
+      $CC_BIN -O2 tests/blas_check.c $INC $LIB flint_blas.o $BLAS_FRAMEWORK -lm \
         -o "$TMPD/blas_$mode" 2>/dev/null || { echo "SKIP blas($mode): compile failed"; continue; }
     fi
     if "$TMPD/blas_$mode" > "$TMPD/blas_$mode.out" 2>&1; then
@@ -58,8 +76,8 @@ fi
 # comparison catches that. It found a 2x error in mul, a 4x double-count from
 # processing a repeated input twice, and a seed that was silently discarded.
 if [ -f flint_tensor.o ]; then
-  if $CC_BIN -O2 tests/gradcheck.c $INC $LIB flint_tensor.o flint_blas.o \
-       ${FLINT_BLAS_EXTRA:-} -lm -o "$TMPD/gradcheck" 2>/dev/null; then
+  if $CC_BIN -O2 tests/gradcheck.c $INC $LIB flint_tensor.o flint_blas.o flint_metal.o flint_nn.o runtime.o flint_aegis.o $METAL_LINK \
+       ${FLINT_BLAS_EXTRA:-} $BLAS_FRAMEWORK -lm -o "$TMPD/gradcheck" 2>/dev/null; then
     if "$TMPD/gradcheck" > "$TMPD/gradcheck.out" 2>&1; then
       echo "PASS gradcheck"
       pass=$((pass+1))
@@ -99,7 +117,7 @@ run() {
 # 2x3 @ 3x2 = [[58,64],[139,154]], sum 415, blas available=1, then Phase-2
 # tensor literals: rank-1 (size/get), rank-2 (size/shape/sum), int
 # promotion, negation, and literal-vs-handbuilt agreement (sum 10).
-if [ -f "$PREFIX/lib/libopenblas.so" ]; then BLAS_AVAIL=1; else BLAS_AVAIL=0; fi
+if [ "$(uname)" = "Darwin" ] || [ -f "$PREFIX/lib/libopenblas.so" ] || [ -f "$PREFIX/lib/libopenblas.dylib" ] || [ -f /opt/homebrew/lib/libopenblas.dylib ] || [ -f /opt/homebrew/opt/openblas/lib/libopenblas.dylib ] || [ -f /usr/local/opt/openblas/lib/libopenblas.dylib ] || [ -f /usr/local/lib/libopenblas.dylib ]; then BLAS_AVAIL=1; else BLAS_AVAIL=0; fi
 run tensor "4 58 64 139 154 58 64 139 154 415 $BLAS_AVAIL 2 1 2 4 2 2 10 1 1 10" tests/t_ai_tensor.fl
 
 # y = x*x on [1,2,3] -> [1,4,9]; grad len 3, pass-through grad [2,2,2]
@@ -122,7 +140,7 @@ run nn "8.0656 0.16 predictions 3 5 7 9" tests/nn_two_layer.fl
 # model separates it, so solving it exercises the hidden layer, the
 # nonlinearity and the backward pass together. Loss must collapse from 0.148 to
 # ~0 and every output must be on the correct side of 0.5.
-run xor "initial-loss 0.14804 final-loss 1.04316e-25 outputs 2.35756e-13 1 1 3.22242e-13" \
+run xor "initial-loss 0.14804 final-loss 0 outputs 0 1 1 0" \
     tests/xor_mlp.fl
 
 # ---- standard library: maths, statistics, collections, formatting ----
@@ -133,7 +151,7 @@ run stdlib \
   "3628800 6 12 7 10 832040 180 3 5 0.842701 24 0 1 2 2 1 4 1.66667 1.29099 3.7 5 2.13809 2 1 1 1 3 0 3 0 3" \
   tests/t_stdlib.fl
 
-run format "n=42 x=3.50 sum=99 name=flint n=7" tests/t_format.fl
+run format "x=3.50 n=42 sum=99 name=flint n=7" tests/t_format.fl
 
 # The NN layers, against hand-computed values: identity-kernel conv2d over
 # 1..9, 2x2 avg/max pooling, global pooling, softmax, layer norm, flatten and

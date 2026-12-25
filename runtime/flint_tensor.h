@@ -14,7 +14,8 @@ extern "C" {
 // =========================================================================
 // Tensor struct
 // =========================================================================
-typedef enum { DEVICE_CPU = 0, DEVICE_CUDA = 1, DEVICE_ROCM = 2 } DeviceType;
+typedef enum { DEVICE_CPU = 0, DEVICE_CUDA = 1, DEVICE_ROCM = 2,
+               DEVICE_METAL = 3, DEVICE_AUTO = 4 } DeviceType;
 
 // Element type. FLT_F64 is the default and keeps every existing program
 // working unchanged; FLT_F32 halves memory and halves the bytes moved by
@@ -51,7 +52,9 @@ typedef enum {
     AG_RELU, AG_SIGMOID, AG_TANH,
     AG_SUM, AG_MEAN,
     AG_RESHAPE, AG_TRANSPOSE,
-    AG_EMPTY  // marker
+    AG_EMPTY,  // marker (value preserved; new ops append after it)
+    AG_GELU, AG_SILU, AG_SOFTMAX, AG_LAYERNORM, AG_RMSNORM,
+    AG_CROSS_ENTROPY, AG_BCE, AG_EMBEDDING
 } AGOpType;
 
 // =========================================================================
@@ -71,6 +74,8 @@ typedef struct AGNode {
     // n_inputs tensors laid out contiguously (each with its own shape), so the
     // shapes are recorded alongside in value_ndims.
     double* values;
+    int64_t* value_offsets; // NULL normally; per-operand offsets when checkpoint-dropped (-1 = dropped)
+    uint8_t* dropped;       // per-operand dropped flags (checkpointing), NULL normally
     int64_t* value_ndims;
     int64_t* value_shapes; // n_inputs * value_ndims[i] entries
     struct AGNode* next;   // linked list
@@ -94,6 +99,11 @@ void*  flt_create_f32_4d(int64_t n0, int64_t n1, int64_t n2, int64_t n3);
 void*  flt_zeros_like_f32(void* t);      // same shape and dtype, zeroed
 void*  flt_clone_f32(void* t);           // same shape and dtype, copied
 int64_t flt_is_f32(void* t);             // 1 for f32, 0 for f64
+// Device preference (Batch 3): tensors default to DEVICE_AUTO (Metal when
+// available and the matmul is large enough, else CPU). flt_to_metal pins a
+// tensor to Metal (and returns it for chaining); flt_device reads the pref.
+void*   flt_to_metal(void* t);
+int64_t flt_device(void* t);
 float*  flt_data_f32(void* t);           // backing buffer; NULL if the tensor is f64
 int64_t flt_bytes(void* t);              // payload size, for comparing footprint
 
@@ -133,6 +143,10 @@ void* flt_log(void* a);
 void* flt_sqrt(void* a);
 void* flt_pow(void* a, double e);
 void* flt_relu(void* a);
+void* flt_gelu(void* a);
+void* flt_silu(void* a);
+void  flt_srand(int64_t seed);
+int64_t flt_rename(const char* old_path, const char* new_path);
 void* flt_sigmoid(void* a);
 void* flt_tanh(void* a);
 void* flt_add_tt(void* a, void* b);
@@ -197,6 +211,36 @@ void* ag_sigmoid(void* a);
 void* ag_tanh(void* a);
 void* ag_log(void* a);
 void* ag_exp(void* a);
+void* ag_div(void* a, void* b);
+void* ag_sqrt(void* a);
+void* ag_pow(void* a, double e);
+void* ag_transpose(void* a);
+void* ag_reshape2d(void* a, int64_t n0, int64_t n1);
+void* ag_gelu(void* a);
+void* ag_silu(void* a);
+void* ag_softmax(void* a);
+void* ag_layernorm(void* x, void* gain, void* bias, double eps);
+void* ag_rmsnorm(void* x, void* gain, double eps);
+void* ag_cross_entropy(void* logits, void* target);
+void* ag_bce(void* pred, void* target);
+void* ag_embedding(void* table, void* idx);
+// Batch 6: shared forward dispatch over tape ops (inputs are tensors,
+// extra is the op's recorded extra: exponent/eps/shape). Returns a new
+// tensor or NULL for unsupported ops. Used by checkpoint restore and
+// the graph compiler's constant folder.
+void* ag_forward_node(int op, void** inputs, int64_t n_inputs, void* extra);
+// Activation checkpointing: drop snapshots of segment-internal edges
+// (all ancestors of output_id), recomputed in ag_backward before use.
+// Returns 1 if dropped, 0 if unsupported (nothing dropped).
+int ag_checkpoint_segment(int64_t output_id);
+// Total live snapshot bytes across the tape (profiler / tests).
+int64_t ag_snapshot_bytes(void);
+// Broadcast elementwise into a preallocated output (graph executor).
+// op: 0 add, 1 sub, 2 mul, 3 div. out shape must be the broadcast shape.
+void flt_elem_bin_into(void* a, void* b, void* out, int64_t op);
+// Batch 6 graph compiler accessors (registry/node lookup by grad_id).
+void* ag_tensor_of(int64_t grad_id);
+void* ag_find_node(int64_t output_id);
 void* ag_log(void* a);
 void* ag_neg(void* a);
 void* ag_sub(void* a, void* b);
@@ -211,6 +255,7 @@ typedef struct {
     double lr;
     double beta1, beta2;
     double eps;
+    double weight_decay; // AdamW decoupled decay; 0 for plain Adam
     int t;
     // Per-parameter state stored as parallel arrays indexed by grad_id
     double* m;       // first moment
@@ -222,6 +267,13 @@ typedef struct {
 } AdamState;
 
 AdamState* adam_create(double lr);
+AdamState* adamw_create(double lr, double weight_decay);
+void adam_set_lr(AdamState* s, double lr);
+double adam_get_lr(AdamState* s);
+// Gradient clipping helpers (operate on the tensor's grad buffer):
+// norm of the accumulated gradient, and in-place scaling by a factor.
+double ag_grad_norm(void* tensor);
+void ag_grad_scale(void* tensor, double scale);
 void adam_add_param(AdamState* s, int64_t grad_id, int64_t size);
 void adam_step(AdamState* s);
 void adam_destroy(AdamState* s);

@@ -4,7 +4,7 @@
 # The scratch file lives in the device tmpdir, never in the repo.
 
 fn main() -> i64 {
-    sav = "/data/data/com.termux/files/usr/tmp/flint_chkpt_test.chk"
+    sav = temp_dir() + "/flint_chkpt_test.chk"
 
     # two f64 records, saved fresh then appended
     w = [[1.5, -2.25], [3.0, 0.75]]

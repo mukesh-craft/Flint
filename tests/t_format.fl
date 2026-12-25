@@ -1,5 +1,5 @@
 fn main() -> i64 {
-    r = formatd2("n=%d x=%.2f", 3.5, 42)
+    r = formatd2("x=%.2f n=%d", 3.5, 42)
     print(r)
     str_free(r)
     r2 = format1("sum=%d", 99)

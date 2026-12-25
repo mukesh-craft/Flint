@@ -358,6 +358,338 @@ static int run_unary(int kind, const char* name, int is_f32, double h, double to
     return failures;
 }
 
+// ---------------------------------------------------------------------------
+// Batch 5 widened coverage: div/sqrt/pow/gelu/silu/softmax/transpose/reshape
+// (generic sum(op(w) * C) chain), layernorm/rmsnorm (incl. gain/bias grads),
+// cross-entropy, BCE-through-sigmoid, and embedding scatter-add. f64 only
+// at tight tolerance; the f32 Metal backward paths are gated by
+// bench_metal (kx level) and tests/test_metal_autograd.sh (tape level).
+// ---------------------------------------------------------------------------
+
+static const double GW0[6] = {0.5, 1.0, 2.0, 3.0, 0.7, 1.5};
+static const double GC6[6] = {1.0, -0.5, 2.0, 0.3, 1.0, -1.0};
+static const double GB6[6] = {2.0, 0.5, 1.0, 4.0, 2.0, 1.0};
+
+typedef double (*LossFn6)(const double* w);
+
+static double loss_div(const double* w) { double s=0; for(int i=0;i<6;i++) s += (w[i]/GB6[i])*GC6[i]; return s; }
+static double loss_sqrt(const double* w) { double s=0; for(int i=0;i<6;i++) s += sqrt(w[i])*GC6[i]; return s; }
+static double loss_pow(const double* w) { double s=0; for(int i=0;i<6;i++) s += pow(w[i],2.5)*GC6[i]; return s; }
+static double loss_gelu(const double* w) { double s=0; for(int i=0;i<6;i++){ double x=w[i]; s += 0.5*x*(1.0+erf(x*0.70710678118654752))*GC6[i]; } return s; }
+static double loss_silu(const double* w) { double s=0; for(int i=0;i<6;i++){ double x=w[i]; s += (x/(1.0+exp(-x)))*GC6[i]; } return s; }
+static double loss_softmax(const double* w) {
+    double s=0;
+    for (int r=0;r<2;r++){
+        double mx=w[r*3]; for(int j=1;j<3;j++) mx=fmax(mx,w[r*3+j]);
+        double se=0; for(int j=0;j<3;j++) se+=exp(w[r*3+j]-mx);
+        for(int j=0;j<3;j++) s += (exp(w[r*3+j]-mx)/se)*GC6[r*3+j];
+    }
+    return s;
+}
+static double loss_transpose(const double* w) { double s=0; for(int i=0;i<3;i++) for(int j=0;j<2;j++) s += w[j*3+i]*GC6[i*2+j]; return s; }
+static double loss_reshape(const double* w) { double s=0; for(int i=0;i<6;i++) s += w[i]*GC6[i]; return s; }
+
+static void* mk_d(const double* v, int64_t n, int64_t r, int64_t c_) {
+    void* t = (r > 0) ? flt_create_2d(r, c_) : flt_create_1d(n);
+    for (int64_t i = 0; i < n; i++) flt_set(t, i, v[i]);
+    return t;
+}
+
+static void tape_kind_grads(int kind, double* dw) {
+    ag_init();
+    void* w = mk_d(GW0, 6, 2, 3);
+    void* ct = (kind == 6 || kind == 7) ? mk_d(GC6, 6, 3, 2) : mk_d(GC6, 6, 2, 3);
+    void* extra = NULL;
+    void* out = NULL;
+    int64_t wid = ag_track_tensor(w);
+    switch (kind) {
+        case 0: extra = mk_d(GB6, 6, 2, 3); out = ag_div(w, extra); break;
+        case 1: out = ag_sqrt(w); break;
+        case 2: out = ag_pow(w, 2.5); break;
+        case 3: out = ag_gelu(w); break;
+        case 4: out = ag_silu(w); break;
+        case 5: out = ag_softmax(w); break;
+        case 6: out = ag_transpose(w); break;
+        case 7: out = ag_reshape2d(w, 3, 2); break;
+        default: out = w; break;
+    }
+    void* m = ag_mul(out, ct);
+    void* t = ag_sum(m);
+    ag_seed_scalar(ag_grad_id(t), 1.0);
+    ag_backward(ag_grad_id(t));
+    for (int i = 0; i < 6; i++) dw[i] = ag_grad_at(wid, i);
+    ag_cleanup();
+    flt_destroy(w); flt_destroy(ct); flt_destroy(m); flt_destroy(t);
+    if (out && out != w) flt_destroy(out);
+    if (extra) flt_destroy(extra);
+}
+
+static void run_generic(const char* name, int kind, LossFn6 fn) {
+    double dw[6];
+    tape_kind_grads(kind, dw);
+    for (int i = 0; i < 6; i++) {
+        double wp[6], wm[6];
+        memcpy(wp, GW0, sizeof wp); memcpy(wm, GW0, sizeof wm);
+        wp[i] += 1e-6; wm[i] -= 1e-6;
+        char lbl[40];
+        snprintf(lbl, sizeof lbl, "%s dw[%d]", name, i);
+        compare(lbl, dw[i], (fn(wp) - fn(wm)) / 2e-6, 1e-5);
+    }
+}
+
+static double loss_ln(const double* w, const double* g, const double* b) {
+    double s = 0.0;
+    for (int r = 0; r < 2; r++) {
+        double mean = 0.0, var = 0.0;
+        for (int j = 0; j < 3; j++) mean += w[r*3+j];
+        mean /= 3.0;
+        for (int j = 0; j < 3; j++) { double d = w[r*3+j]-mean; var += d*d; }
+        var /= 3.0;
+        double inv = 1.0 / sqrt(var + 1e-5);
+        for (int j = 0; j < 3; j++)
+            s += ((w[r*3+j]-mean)*inv*g[j] + b[j]) * GC6[r*3+j];
+    }
+    return s;
+}
+static double loss_rms(const double* w, const double* g) {
+    double s = 0.0;
+    for (int r = 0; r < 2; r++) {
+        double ms = 0.0;
+        for (int j = 0; j < 3; j++) ms += w[r*3+j]*w[r*3+j];
+        ms /= 3.0;
+        double inv = 1.0 / sqrt(ms + 1e-5);
+        for (int j = 0; j < 3; j++) s += (w[r*3+j]*inv*g[j]) * GC6[r*3+j];
+    }
+    return s;
+}
+static double loss_ce(const double* w) {
+    static const double Y[6] = {0,1,0, 0,0,1};
+    double total = 0.0;
+    for (int r = 0; r < 2; r++) {
+        double mx = w[r*3]; for(int j=1;j<3;j++) mx=fmax(mx,w[r*3+j]);
+        double se = 0; for(int j=0;j<3;j++) se += exp(w[r*3+j]-mx);
+        double lse = mx + log(se);
+        for (int j = 0; j < 3; j++) total += Y[r*3+j]*(lse-w[r*3+j]);
+    }
+    return total / 2.0;
+}
+static double loss_bce_full(const double* w) {
+    static const double Y[6] = {1,0,1,0,1,0};
+    double s = 0.0;
+    for (int i = 0; i < 6; i++) {
+        double p = 1.0/(1.0+exp(-w[i]));
+        double pc = p < 1e-7 ? 1e-7 : (p > 1.0-1e-7 ? 1.0-1e-7 : p);
+        s += -(Y[i]*log(pc) + (1.0-Y[i])*log(1.0-pc));
+    }
+    return s / 6.0;
+}
+static const double EMB_T[8] = {0.5,-1.0, 2.0,0.3, 0.7,1.5, -0.4,0.9};
+static const int EMB_I[4] = {0,2,2,1};
+static const double EMB_C[8] = {1.0,-0.5,0.3,2.0, -1.0,0.7,0.5,1.2};
+static double loss_emb(const double* t) {
+    double s = 0.0;
+    for (int k = 0; k < 4; k++)
+        for (int d = 0; d < 2; d++) s += t[EMB_I[k]*2+d] * EMB_C[k*2+d];
+    return s;
+}
+
+
+static double loss_ckpt(const double* w) {
+    static const double C2[2] = {1.0, -0.5};
+    double s = 0.0;
+    for (int i = 0; i < 2; i++) {
+        double out = 0.0;
+        for (int j = 0; j < 2; j++) {
+            double acc = 0.0;
+            for (int k = 0; k < 2; k++) acc += w[i*2+k] * X2[k*2+j];
+            double hv = acc > 0.0 ? acc : 0.0;
+            out += hv * C2[j];
+        }
+        s += out;
+    }
+    return s;
+}
+
+static void run_batch5(void) {
+    run_generic("b5 div", 0, loss_div);
+    run_generic("b5 sqrt", 1, loss_sqrt);
+    run_generic("b5 pow", 2, loss_pow);
+    run_generic("b5 gelu", 3, loss_gelu);
+    run_generic("b5 silu", 4, loss_silu);
+    run_generic("b5 softmax", 5, loss_softmax);
+    run_generic("b5 transpose", 6, loss_transpose);
+    run_generic("b5 reshape", 7, loss_reshape);
+
+    const double h = 1e-6;
+    {   // layernorm: dw, dgain, dbias
+        double gain[3] = {1.1, 0.9, 1.2}, bias[3] = {0.1, -0.2, 0.05};
+        double dw[6], dg[3], db[3];
+        ag_init();
+        void* w = mk_d(GW0, 6, 2, 3);
+        void* gt = mk_d(gain, 3, 0, 0);
+        void* bt = mk_d(bias, 3, 0, 0);
+        void* ct = mk_d(GC6, 6, 2, 3);
+        int64_t wid = ag_track_tensor(w), gid = ag_track_tensor(gt), bid = ag_track_tensor(bt);
+        void* y = ag_layernorm(w, gt, bt, 1e-5);
+        void* m = ag_mul(y, ct);
+        void* t = ag_sum(m);
+        ag_seed_scalar(ag_grad_id(t), 1.0);
+        ag_backward(ag_grad_id(t));
+        for (int i = 0; i < 6; i++) dw[i] = ag_grad_at(wid, i);
+        for (int i = 0; i < 3; i++) { dg[i] = ag_grad_at(gid, i); db[i] = ag_grad_at(bid, i); }
+        ag_cleanup();
+        flt_destroy(w); flt_destroy(gt); flt_destroy(bt); flt_destroy(ct);
+        flt_destroy(y); flt_destroy(m); flt_destroy(t);
+        for (int i = 0; i < 6; i++) {
+            double wp[6], wm[6]; memcpy(wp, GW0, sizeof wp); memcpy(wm, GW0, sizeof wm);
+            wp[i] += h; wm[i] -= h;
+            char lbl[32]; snprintf(lbl, sizeof lbl, "b5 ln dw[%d]", i);
+            compare(lbl, dw[i], (loss_ln(wp, gain, bias) - loss_ln(wm, gain, bias)) / (2*h), 1e-5);
+        }
+        for (int i = 0; i < 3; i++) {
+            double gp[3], gm[3]; memcpy(gp, gain, sizeof gp); memcpy(gm, gain, sizeof gm);
+            gp[i] += h; gm[i] -= h;
+            char lbl[32]; snprintf(lbl, sizeof lbl, "b5 ln dg[%d]", i);
+            compare(lbl, dg[i], (loss_ln(GW0, gp, bias) - loss_ln(GW0, gm, bias)) / (2*h), 1e-5);
+            double bp[3], bm[3]; memcpy(bp, bias, sizeof bp); memcpy(bm, bias, sizeof bm);
+            bp[i] += h; bm[i] -= h;
+            snprintf(lbl, sizeof lbl, "b5 ln db[%d]", i);
+            compare(lbl, db[i], (loss_ln(GW0, gain, bp) - loss_ln(GW0, gain, bm)) / (2*h), 1e-5);
+        }
+    }
+    {   // rmsnorm: dw, dgain
+        double gain[3] = {1.1, 0.9, 1.2};
+        double dw[6], dg[3];
+        ag_init();
+        void* w = mk_d(GW0, 6, 2, 3);
+        void* gt = mk_d(gain, 3, 0, 0);
+        void* ct = mk_d(GC6, 6, 2, 3);
+        int64_t wid = ag_track_tensor(w), gid = ag_track_tensor(gt);
+        void* y = ag_rmsnorm(w, gt, 1e-5);
+        void* m = ag_mul(y, ct);
+        void* t = ag_sum(m);
+        ag_seed_scalar(ag_grad_id(t), 1.0);
+        ag_backward(ag_grad_id(t));
+        for (int i = 0; i < 6; i++) dw[i] = ag_grad_at(wid, i);
+        for (int i = 0; i < 3; i++) dg[i] = ag_grad_at(gid, i);
+        ag_cleanup();
+        flt_destroy(w); flt_destroy(gt); flt_destroy(ct); flt_destroy(y); flt_destroy(m); flt_destroy(t);
+        for (int i = 0; i < 6; i++) {
+            double wp[6], wm[6]; memcpy(wp, GW0, sizeof wp); memcpy(wm, GW0, sizeof wm);
+            wp[i] += h; wm[i] -= h;
+            char lbl[32]; snprintf(lbl, sizeof lbl, "b5 rms dw[%d]", i);
+            compare(lbl, dw[i], (loss_rms(wp, gain) - loss_rms(wm, gain)) / (2*h), 1e-5);
+        }
+        for (int i = 0; i < 3; i++) {
+            double gp[3], gm[3]; memcpy(gp, gain, sizeof gp); memcpy(gm, gain, sizeof gm);
+            gp[i] += h; gm[i] -= h;
+            char lbl[32]; snprintf(lbl, sizeof lbl, "b5 rms dg[%d]", i);
+            compare(lbl, dg[i], (loss_rms(GW0, gp) - loss_rms(GW0, gm)) / (2*h), 1e-5);
+        }
+    }
+    {   // cross-entropy dw (GW0 used as 2x3 logits: values 0.5..3.0 fine)
+        double dw[6];
+        static const double Y[6] = {0,1,0, 0,0,1};
+        ag_init();
+        void* w = mk_d(GW0, 6, 2, 3);
+        void* yt = mk_d(Y, 6, 2, 3);
+        int64_t wid = ag_track_tensor(w);
+        void* loss = ag_cross_entropy(w, yt);
+        ag_seed_scalar(ag_grad_id(loss), 1.0);
+        ag_backward(ag_grad_id(loss));
+        for (int i = 0; i < 6; i++) dw[i] = ag_grad_at(wid, i);
+        ag_cleanup();
+        flt_destroy(w); flt_destroy(yt); flt_destroy(loss);
+        for (int i = 0; i < 6; i++) {
+            double wp[6], wm[6]; memcpy(wp, GW0, sizeof wp); memcpy(wm, GW0, sizeof wm);
+            wp[i] += h; wm[i] -= h;
+            char lbl[32]; snprintf(lbl, sizeof lbl, "b5 ce dw[%d]", i);
+            compare(lbl, dw[i], (loss_ce(wp) - loss_ce(wm)) / (2*h), 1e-5);
+        }
+    }
+    {   // BCE through sigmoid dw
+        double dw[6];
+        static const double Y[6] = {1,0,1,0,1,0};
+        ag_init();
+        void* w = mk_d(GW0, 6, 2, 3);
+        void* yt = mk_d(Y, 6, 2, 3);
+        int64_t wid = ag_track_tensor(w);
+        void* p = ag_sigmoid(w);
+        void* loss = ag_bce(p, yt);
+        ag_seed_scalar(ag_grad_id(loss), 1.0);
+        ag_backward(ag_grad_id(loss));
+        for (int i = 0; i < 6; i++) dw[i] = ag_grad_at(wid, i);
+        ag_cleanup();
+        flt_destroy(w); flt_destroy(yt); flt_destroy(p); flt_destroy(loss);
+        for (int i = 0; i < 6; i++) {
+            double wp[6], wm[6]; memcpy(wp, GW0, sizeof wp); memcpy(wm, GW0, sizeof wm);
+            wp[i] += h; wm[i] -= h;
+            char lbl[32]; snprintf(lbl, sizeof lbl, "b5 bce dw[%d]", i);
+            compare(lbl, dw[i], (loss_bce_full(wp) - loss_bce_full(wm)) / (2*h), 1e-5);
+        }
+    }
+    {   // embedding dtable (scatter-add; row 2 hit twice)
+        double dt[8];
+        ag_init();
+        void* tt = mk_d(EMB_T, 8, 4, 2);
+        double idxv[4] = {0, 2, 2, 1};
+        void* it = mk_d(idxv, 4, 0, 0);
+        void* ct = mk_d(EMB_C, 8, 4, 2);
+        int64_t tid = ag_track_tensor(tt);
+        void* e = ag_embedding(tt, it);
+        void* m = ag_mul(e, ct);
+        void* t = ag_sum(m);
+        ag_seed_scalar(ag_grad_id(t), 1.0);
+        ag_backward(ag_grad_id(t));
+        for (int i = 0; i < 8; i++) dt[i] = ag_grad_at(tid, i);
+        ag_cleanup();
+        flt_destroy(tt); flt_destroy(it); flt_destroy(ct); flt_destroy(e); flt_destroy(m); flt_destroy(t);
+        for (int i = 0; i < 8; i++) {
+            double tp[8], tm[8]; memcpy(tp, EMB_T, sizeof tp); memcpy(tm, EMB_T, sizeof tm);
+            tp[i] += h; tm[i] -= h;
+            char lbl[32]; snprintf(lbl, sizeof lbl, "b5 emb dt[%d]", i);
+            compare(lbl, dt[i], (loss_emb(tp) - loss_emb(tm)) / (2*h), 1e-5);
+        }
+    }
+    {   // activation checkpointing: drop segment snapshots, recompute at backward
+        double dw[4];
+        static const double C2v[2] = {1.0, -0.5};
+        ag_init();
+        void* w = mk_d(W2, 4, 2, 2);
+        void* xt = mk_d(X2, 4, 2, 2);
+        void* ct = mk_d(C2v, 2, 2, 1);
+        int64_t wid = ag_track_tensor(w);
+        void* m = ag_matmul(w, xt);
+        void* hv = ag_relu(m);
+        int64_t before = ag_snapshot_bytes();
+        int dropped = ag_checkpoint_segment(ag_grad_id(hv));
+        int64_t after = ag_snapshot_bytes();
+        checks++;
+        if (!dropped || !(after < before)) {
+            printf("FAIL b5 ckpt drop dropped=%d bytes %lld -> %lld\n", dropped,
+                   (long long)before, (long long)after);
+            failures++;
+        } else {
+            printf("PASS b5 ckpt snapshot drop %lld -> %lld bytes\n",
+                   (long long)before, (long long)after);
+        }
+        void* y = ag_matmul(hv, ct);
+        void* t = ag_sum(y);
+        ag_seed_scalar(ag_grad_id(t), 1.0);
+        ag_backward(ag_grad_id(t));
+        for (int i = 0; i < 4; i++) dw[i] = ag_grad_at(wid, i);
+        ag_cleanup();
+        flt_destroy(w); flt_destroy(xt); flt_destroy(ct);
+        flt_destroy(m); flt_destroy(hv); flt_destroy(y); flt_destroy(t);
+        for (int i = 0; i < 4; i++) {
+            double wp[4], wm[4]; memcpy(wp, W2, sizeof wp); memcpy(wm, W2, sizeof wm);
+            wp[i] += h; wm[i] -= h;
+            char lbl[32]; snprintf(lbl, sizeof lbl, "b5 ckpt dw[%d]", i);
+            compare(lbl, dw[i], (loss_ckpt(wp) - loss_ckpt(wm)) / (2*h), 1e-5);
+        }
+    }
+}
+
 int main(void) {
     // f64: h well inside double precision, tight tolerance.
     run_pass("f64", 0, 1e-6, 1e-5);
@@ -386,6 +718,7 @@ int main(void) {
     // numeric reference modeled above.
     run_unary(0, "f32 sigmoid", 1, 1e-2, 2e-3, -0.2, 1);
 
+    run_batch5();
     printf("gradcheck: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

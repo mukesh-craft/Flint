@@ -1,0 +1,50 @@
+# metal_autograd.fl - Keryx Batch 4 gate: f32 autograd backward on Metal.
+#
+# Run twice by tests/test_metal_autograd.sh with FLINT_METAL_AUTOGRAD=0
+# and =1 (default). The gradient samples must agree (f32 vs f64 compute)
+# and the Metal run must report backward dispatches > 0.
+#
+# Chain: y = relu(A @ B) * S, seed = ones (ag_backward default).
+# Backend counts print on the first and last lines; gradients between.
+
+fn fill_pattern(t: ptr, seed: i64) -> i64 {
+    mut i: i64 = 0
+    while i < flt_size(t) {
+        v = ((i * 7 + seed) % 13) - 6
+        flt_set(t, i, v * 1.0 * 0.25)
+        i = i + 1
+    }
+    0
+}
+
+fn main() -> i64 {
+    print(metal_bwd_calls())
+
+    a = flt_create_f32_2d(256, 256)
+    b = flt_create_f32_2d(256, 256)
+    fill_pattern(a, 1)
+    fill_pattern(b, 5)
+    aid = ag_track_tensor(a)
+    bid = ag_track_tensor(b)
+
+    c = ag_matmul(a, b)
+    h = ag_relu(c)
+
+    s = flt_create_f32_2d(256, 256)
+    flt_fill(s, 0.5)
+    sid = ag_track_tensor(s)
+
+    y = ag_mul(h, s)
+    ag_backward(ag_grad_id(y))
+
+    print(ag_grad_at(aid, 0))
+    print(ag_grad_at(aid, 12345))
+    print(ag_grad_at(aid, 65535))
+    print(ag_grad_at(bid, 0))
+    print(ag_grad_at(bid, 4242))
+    print(ag_grad_at(sid, 0))
+    print(ag_grad_at(sid, 777))
+
+    print(metal_bwd_calls())
+    0
+}

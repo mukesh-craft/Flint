@@ -785,7 +785,7 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
 
     // The standard-library objects that may be linked in. Declared first:
     // the native-library decisions below inspect their symbol tables.
-    const char* stdLibs[] = {"flint_tensor.o", "flint_blas.o", "flint_ai.o",
+    const char* stdLibs[] = {"flint_tensor.o", "flint_blas.o", "flint_metal.o", "flint_graph.o", "flint_json.o", "flint_data.o", "flint_media.o", "flint_parquet.o", "flint_bpe.o", "flint_sched.o", "flint_models.o", "flint_formats.o", "flint_infer.o", "flint_ai.o",
                              "flint_ai_opt.o", "flint_math.o", "flint_fmt.o",
                              "flint_coll.o", "flint_nn.o", "flint_util.o",
                              "flint_value.o", "flint_toml.o", "flint_yaml.o", "flint_time.o",
@@ -896,6 +896,22 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
         }
     }
 
+#if defined(__APPLE__)
+    // Keryx Metal backend (Batch 3): link kx_metal.o + frameworks only when
+    // the program uses the tensor path and the object was built. Absent
+    // object -> weak kx_* symbols stay NULL -> CPU fallback, like BLAS.
+    {
+        bool needsMetal = objectNeedsSymbols(objPath, {"flt_", "flint_metal", "kx_metal"});
+        std::string kxObj = rtObj("kx_metal.o");
+        if (needsMetal && stat(kxObj.c_str(), &st) == 0) {
+            args.push_back(kxObj);
+            gLastLinkObjects.push_back(kxObj);
+            args.push_back("-framework"); args.push_back("Metal");
+            args.push_back("-framework"); args.push_back("Foundation");
+            args.push_back("-lc++"); // kx_metal.o is C++ (ObjC++ host)
+        }
+    }
+#endif
     for (const auto& libArg : pendingLibs) args.push_back(libArg);
 
     // OpenBLAS, when it is installed. flint_blas.o references cblas_dgemm
@@ -924,11 +940,15 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
                 return stat(cand.c_str(), &st) == 0;
             };
             if (const char* p = getenv("PREFIX")) {
-                std::string cand = std::string(p) + "/lib/libopenblas.so";
-                if (blasProbe(cand)) blasLib = cand;
+                for (const char* suf : {"/lib/libopenblas.so", "/lib/libopenblas.dylib"}) {
+                    std::string cand = std::string(p) + suf;
+                    if (blasProbe(cand)) { blasLib = cand; break; }
+                }
             }
             if (blasLib.empty()) {
-                for (const char* cand : {"/opt/homebrew/lib/libopenblas.dylib",
+                for (const char* cand : {"/opt/homebrew/opt/openblas/lib/libopenblas.dylib",
+                                         "/usr/local/opt/openblas/lib/libopenblas.dylib",
+                                         "/opt/homebrew/lib/libopenblas.dylib",
                                          "/usr/local/lib/libopenblas.dylib",
                                          "/opt/homebrew/lib/libopenblas.so",
                                          "/usr/local/lib/libopenblas.so"}) {
@@ -1446,13 +1466,24 @@ static bool loadJITObjects(llvm::orc::LLJIT& JIT, const std::vector<std::string>
     {
         const char* blasLib = nullptr;
         char cand[512];
+        char cand2[512];
         const char* pfx = getenv("PREFIX");
         if (pfx) {
             snprintf(cand, sizeof cand, "%s/lib/libopenblas.so", pfx);
+            snprintf(cand2, sizeof cand2, "%s/lib/libopenblas.dylib", pfx);
             if (stat(cand, &st) == 0) blasLib = cand;
+            else if (stat(cand2, &st) == 0) blasLib = cand2;
         }
         if (!blasLib) {
-            const char* named[] = { "libopenblas.so", "libopenblas.so.0", nullptr };
+            // Homebrew installs openblas keg-only: the library lives under
+            // opt/openblas/lib, not the prefix lib dir the probes above
+            // check. Without these paths macOS JIT silently ran portable.
+            const char* named[] = { "/opt/homebrew/opt/openblas/lib/libopenblas.dylib",
+                                    "/usr/local/opt/openblas/lib/libopenblas.dylib",
+                                    "/opt/homebrew/lib/libopenblas.dylib",
+                                    "/usr/local/lib/libopenblas.dylib",
+                                    "libopenblas.so", "libopenblas.so.0",
+                                    "libopenblas.dylib", nullptr };
             for (int i = 0; named[i] && !blasLib; i++)
                 if (stat(named[i], &st) == 0) blasLib = named[i];
         }
@@ -1464,7 +1495,19 @@ static bool loadJITObjects(llvm::orc::LLJIT& JIT, const std::vector<std::string>
             (void)h;   // non-fatal: matmul falls back to the portable loop
         }
     }
-    const char* aiObjs[] = {"flint_tensor.o", "flint_blas.o", "flint_ai.o", "flint_ai_opt.o"};
+    #if defined(__APPLE__)
+    // Keryx Metal for the JIT path (Batch 3): load the dylib so
+    // flint_metal.o's weak kx_* references resolve. Non-fatal when absent:
+    // matmul falls back to BLAS/portable, exactly like the OpenBLAS probe.
+    {
+        std::string kxLib = rtObj("libkx_metal.dylib");
+        if (stat(kxLib.c_str(), &st) == 0) {
+            void* h = dlopen(kxLib.c_str(), RTLD_LAZY | RTLD_GLOBAL);
+            (void)h;
+        }
+    }
+#endif
+    const char* aiObjs[] = {"flint_tensor.o", "flint_blas.o", "flint_metal.o", "flint_graph.o", "flint_json.o", "flint_data.o", "flint_media.o", "flint_parquet.o", "flint_bpe.o", "flint_sched.o", "flint_models.o", "flint_formats.o", "flint_infer.o", "flint_ai.o", "flint_ai_opt.o"};
     const char* libObjs[] = {"flint_math.o", "flint_fmt.o", "flint_coll.o",
                             "flint_nn.o", "flint_util.o", "flint_time.o",
                             "flint_value.o", "flint_toml.o", "flint_yaml.o"};
@@ -1727,7 +1770,7 @@ static std::string cacheSalt(llvm::CodeGenOptLevel ol, bool releaseMode,
     // stale entry still linked the pre-fix flint_aegis.o.
     uint64_t rt = 0;
     static const char* kRuntimeObjs[] = {
-        "flint_aegis.o", "flint_chan.o", "flint_tensor.o", "flint_serial.o",
+        "flint_aegis.o", "flint_chan.o", "flint_tensor.o", "flint_metal.o", "flint_graph.o", "flint_json.o", "flint_data.o", "flint_media.o", "flint_parquet.o", "flint_bpe.o", "flint_sched.o", "flint_models.o", "flint_formats.o", "flint_infer.o", "flint_serial.o",
         "flint_crypto.o", "flint_net.o", "flint_ai.o", "flint_ai_opt.o", "runtime.o",
         "flint_value.o", "flint_toml.o", "flint_yaml.o",
     };
@@ -2412,6 +2455,36 @@ static const std::unordered_map<std::string, std::string>& flintBuiltinAliases()
         {"blas_available", "flint_blas_available"},
         {"blas_backend", "flint_blas_backend"},
         {"blas_calls", "flint_blas_calls"},
+        {"metal_available", "flint_metal_available"},
+        {"metal_backend", "flint_metal_backend"},
+        {"metal_calls", "flint_metal_calls"},
+        {"metal_fallbacks", "flint_metal_fallbacks"},
+        {"metal_gpu_ms", "flint_metal_gpu_ms"},
+        {"metal_pool_bytes", "flint_metal_pool_bytes"},
+        {"metal_bwd_calls", "flint_metal_bwd_calls"},
+        {"kx_compile", "flint_graph_compile_tensor"},
+        {"kx_graph_run", "flint_graph_run"},
+        {"kx_graph_free", "flint_graph_free"},
+        {"kx_graph_runs", "flint_graph_run_count"},
+        {"kx_graph_compiled", "flint_graph_compiled_count"},
+        {"kx_graph_hits", "flint_graph_cache_hits"},
+        {"kx_graph_guards", "flint_graph_guard_failures"},
+        {"kx_graph_peak", "flint_graph_peak_bytes"},
+        {"kx_graph_fused", "flint_graph_fused_count"},
+        {"kx_graph_folded", "flint_graph_folded_count"},
+        {"kx_graph_nodes", "flint_graph_node_count"},
+        {"kx_load", "flint_kx_load"},
+        {"kx_load_budget", "flint_kx_load_budget"},
+        {"kx_generate", "flint_kx_generate"},
+        {"kx_logits", "flint_kx_logits"},
+        {"kx_embed", "flint_kx_embed"},
+        {"kx_free_model", "kx_model_free"},
+        {"kx_onnx_run", "flint_kx_onnx_run"},
+        {"kx_encode", "flint_kx_encode"},
+        {"kx_info", "kx_model_info"},
+        {"kx_profile", "kx_model_profile"},
+        {"kx_memory", "kx_model_memory_bytes"},
+        {"kx_serve", "kx_model_serve"},
         {"bounds_check", "flint_bounds_check"},
         {"brotli_decompress", "flint_brotli_decompress"},
         {"brotli_error", "flint_brotli_error"},
@@ -9649,6 +9722,8 @@ public:
         add("flt_div_tt",   tPtr, {tPtr, tPtr}, false);
         add("flt_matmul",   tPtr, {tPtr, tPtr}, false);
         add("flt_matmul_blas", tPtr, {tPtr, tPtr}, false);
+        add("flt_to_metal",  tPtr, {tPtr}, false);
+        add("flt_device",    i64Ty, {tPtr}, false);
         add("flt_weights_save",  i64Ty, {i8PtrTy, tPtr, i64Ty}, false);
         add("flt_weights_load",  tPtr,  {i8PtrTy, i64Ty}, false);
         add("flt_weights_count", i64Ty, {i8PtrTy}, false);
@@ -9686,9 +9761,33 @@ public:
         add("ag_exp",         tPtr, {tPtr}, false);
         add("ag_log",         tPtr, {tPtr}, false);
         add("ag_neg",         tPtr, {tPtr}, false);
+        // Batch 5: extended tape ops (div/sqrt/pow/shape/activations/
+        // normalisation/losses/embedding) with correct backward rules.
+        add("ag_div",         tPtr, {tPtr, tPtr}, false);
+        add("ag_sqrt",        tPtr, {tPtr}, false);
+        add("ag_pow",         tPtr, {tPtr, f64Ty}, false);
+        add("ag_transpose",   tPtr, {tPtr}, false);
+        add("ag_reshape2d",   tPtr, {tPtr, i64Ty, i64Ty}, false);
+        add("ag_gelu",        tPtr, {tPtr}, false);
+        add("ag_silu",        tPtr, {tPtr}, false);
+        add("ag_softmax",     tPtr, {tPtr}, false);
+        add("ag_layernorm",   tPtr, {tPtr, tPtr, tPtr, f64Ty}, false);
+        add("ag_rmsnorm",     tPtr, {tPtr, tPtr, f64Ty}, false);
+        add("ag_cross_entropy", tPtr, {tPtr, tPtr}, false);
+        add("ag_bce",         tPtr, {tPtr, tPtr}, false);
+        add("ag_embedding",   tPtr, {tPtr, tPtr}, false);
+        add("flt_gelu",       tPtr, {tPtr}, false);
+        add("flt_silu",       tPtr, {tPtr}, false);
+        add("flt_srand",      voidTy, {i64Ty}, false);
+        add("flt_rename",     i64Ty, {i8PtrTy, i8PtrTy}, false);
+        add("ag_grad_norm",   f64Ty, {tPtr}, false);
+        add("ag_grad_scale",  voidTy, {tPtr, f64Ty}, false);
 
         // Optimizers (AdamState / SGDState are opaque)
         add("adam_create",     tPtr, {f64Ty}, false);
+        add("adamw_create",    tPtr, {f64Ty, f64Ty}, false);
+        add("adam_set_lr",     voidTy, {tPtr, f64Ty}, false);
+        add("adam_get_lr",     f64Ty, {tPtr}, false);
         add("adam_add_param",  voidTy, {tPtr, i64Ty, i64Ty}, false);
         add("adam_step",       voidTy, {tPtr}, false);
         add("adam_destroy",    voidTy, {tPtr}, false);
@@ -10026,6 +10125,102 @@ public:
         add("flint_blas_available", i64Ty, {}, false);
         add("flint_blas_backend",   i8PtrTy, {}, false);
         add("flint_blas_calls",     i64Ty, {}, false);
+        // Keryx Metal backend introspection (Batch 3): which matmul path is
+        // live (Metal vs CPU) is build-dependent, like BLAS above.
+        add("flint_metal_available",  i64Ty, {}, false);
+        add("flint_metal_backend",    i8PtrTy, {}, false);
+        add("flint_metal_calls",      i64Ty, {}, false);
+        add("flint_metal_fallbacks",  i64Ty, {}, false);
+        add("flint_metal_gpu_ms",     f64Ty, {}, false);
+        add("flint_metal_pool_bytes", i64Ty, {}, false);
+        add("flint_metal_bwd_calls",  i64Ty, {}, false);
+        // Batch 6 graph compiler (Flint names via alias table above).
+        add("flint_graph_compile_tensor", tPtr, {tPtr}, false);
+        add("flint_graph_run",            tPtr, {tPtr}, false);
+        add("flint_graph_free",           voidTy, {tPtr}, false);
+        add("flint_graph_run_count",      i64Ty, {}, false);
+        add("flint_graph_compiled_count", i64Ty, {}, false);
+        add("flint_graph_cache_hits",     i64Ty, {}, false);
+        add("flint_graph_guard_failures", i64Ty, {}, false);
+        add("flint_graph_peak_bytes",     i64Ty, {tPtr}, false);
+        add("flint_graph_fused_count",    i64Ty, {tPtr}, false);
+        add("flint_graph_folded_count",   i64Ty, {tPtr}, false);
+        add("flint_graph_node_count",     i64Ty, {tPtr}, false);
+        // Batch 7 inference engine (Flint names via alias table above).
+        add("flint_kx_load",     tPtr, {i8PtrTy, i8PtrTy}, false);
+        add("flint_kx_load_budget", tPtr, {i8PtrTy, i8PtrTy, i64Ty}, false);
+        add("flint_kx_generate", i8PtrTy, {tPtr, i8PtrTy, i64Ty}, false);
+        add("flint_kx_logits",   tPtr, {tPtr, i8PtrTy}, false);
+        add("flint_kx_embed",    tPtr, {tPtr, i8PtrTy}, false);
+        add("flint_kx_onnx_run", tPtr, {tPtr, tPtr}, false);
+        add("flint_kx_encode",   tPtr, {tPtr, i8PtrTy}, false);
+        add("kx_model_info",     i8PtrTy, {tPtr}, false);
+        add("kx_model_profile",  i8PtrTy, {tPtr}, false);
+        add("kx_model_memory_bytes", i64Ty, {tPtr}, false);
+        add("kx_model_free",     voidTy, {tPtr}, false);
+        add("kx_model_serve",    i64Ty, {tPtr, i64Ty}, false);
+        add("kx_last_error",     i8PtrTy, {}, false);
+        add("kx_str_free",       voidTy, {i8PtrTy}, false);
+        add("kx_onnx_load",      tPtr, {i8PtrTy}, false);
+        add("kx_onnx_free",      voidTy, {tPtr}, false);
+        // Batch 8 data pipelines (runtime/flint_data.c + flint_media.c).
+        // Flint name == runtime symbol, so no alias-table entry is needed.
+        add("kx_open_csv",          tPtr, {i8PtrTy, i64Ty}, false);
+        add("kx_open_jsonl",        tPtr, {i8PtrTy, i64Ty}, false);
+        add("kx_open_text",         tPtr, {i8PtrTy}, false);
+        add("kx_open_parquet",      tPtr, {i8PtrTy, i64Ty}, false);
+        add("kx_close_reader",      voidTy, {tPtr}, false);
+        add("kx_read_next",         i64Ty, {tPtr}, false);
+        add("kx_record_f64",        f64Ty, {tPtr, i64Ty}, false);
+        add("kx_record_i64",        i64Ty, {tPtr, i64Ty}, false);
+        add("kx_record_str",        i8PtrTy, {tPtr, i64Ty}, false);
+        add("kx_reader_ncols",      i64Ty, {tPtr}, false);
+        add("kx_reader_bad",        i64Ty, {tPtr}, false);
+        add("kx_read_batch",        tPtr, {tPtr, i64Ty, i64Ty}, false);
+        add("kx_reader_shuffle_wrap", tPtr, {tPtr, i64Ty, i64Ty}, false);
+        add("kx_data_last_error",   i8PtrTy, {}, false);
+        add("kx_pad_ids",           tPtr, {tPtr, i64Ty, i64Ty}, false);
+        add("kx_attention_mask",    tPtr, {tPtr, i64Ty}, false);
+        add("kx_tensor_rows",       tPtr, {tPtr, i64Ty, i64Ty}, false);
+        add("kx_load_image",        tPtr, {i8PtrTy}, false);
+        add("kx_resize_image",      tPtr, {tPtr, i64Ty, i64Ty}, false);
+        add("kx_crop_image",        tPtr, {tPtr, i64Ty, i64Ty, i64Ty, i64Ty}, false);
+        add("kx_normalize_image",   tPtr, {tPtr, f64Ty, f64Ty}, false);
+        add("kx_flip_image_h",      tPtr, {tPtr}, false);
+        add("kx_load_wav_tensor",   tPtr, {i8PtrTy}, false);
+        add("kx_resample_audio",    tPtr, {tPtr, i64Ty, i64Ty}, false);
+        add("kx_mel_spectrogram",   tPtr, {tPtr, i64Ty, i64Ty, i64Ty, i64Ty}, false);
+        add("kx_load_video_frames", tPtr, {i8PtrTy, i64Ty, i64Ty, i64Ty, i64Ty}, false);
+        add("kx_flip_image_v",      tPtr, {tPtr}, false);
+        add("kx_rotate_image_90",   tPtr, {tPtr, i64Ty}, false);
+        add("kx_brightness_image",  tPtr, {tPtr, f64Ty}, false);
+        add("kx_contrast_image",    tPtr, {tPtr, f64Ty}, false);
+        add("kx_random_crop_image", tPtr, {tPtr, i64Ty, i64Ty, i64Ty}, false);
+        add("kx_random_flip_image_h", tPtr, {tPtr, i64Ty, f64Ty}, false);
+        add("kx_gain_audio",        tPtr, {tPtr, f64Ty}, false);
+        add("kx_reader_prefetch_wrap", tPtr, {tPtr, i64Ty}, false);
+        add("kx_bpe_train",         i64Ty, {i8PtrTy, i8PtrTy, i8PtrTy, i64Ty, i64Ty}, false);
+        add("kx_scheduler_create",  tPtr, {i64Ty, i64Ty, f64Ty, f64Ty, i64Ty, i64Ty, f64Ty, i64Ty, i64Ty}, false);
+        add("kx_scheduler_free",    voidTy, {tPtr}, false);
+        add("kx_scheduler_step",    tPtr, {tPtr, i64Ty, tPtr, tPtr, tPtr}, false);
+        add("kx_scheduler_timestep", i64Ty, {tPtr, i64Ty}, false);
+        add("kx_scheduler_num_steps", i64Ty, {tPtr}, false);
+        add("kx_scheduler_alpha_cumprod", f64Ty, {tPtr, i64Ty}, false);
+        add("kx_sha256_file_hex",   i8PtrTy, {i8PtrTy}, false);
+        add("kx_verify_sha256_file", i64Ty, {i8PtrTy, i8PtrTy}, false);
+        add("kx_models_last_error", i8PtrTy, {}, false);
+        add("kx_vit_load",          tPtr, {i8PtrTy}, false);
+        add("kx_vit_free",          voidTy, {tPtr}, false);
+        add("kx_vit_classify",      tPtr, {tPtr, tPtr}, false);
+        add("kx_vit_cls_embedding", tPtr, {tPtr, tPtr}, false);
+        add("kx_whisper_load",      tPtr, {i8PtrTy}, false);
+        add("kx_whisper_free",      voidTy, {tPtr}, false);
+        add("kx_whisper_encode",    tPtr, {tPtr, tPtr}, false);
+        add("kx_whisper_generate_ids", tPtr, {tPtr, tPtr, i64Ty}, false);
+        add("kx_whisper_transcribe", i8PtrTy, {tPtr, tPtr, i64Ty}, false);
+        add("kx_unet_load",         tPtr, {i8PtrTy}, false);
+        add("kx_unet_free",         voidTy, {tPtr}, false);
+        add("kx_unet_forward",      tPtr, {tPtr, tPtr, i64Ty, tPtr}, false);
     }
 
     void declareGlobals(ProgramAST& prog) {
@@ -17866,6 +18061,22 @@ static bool fetchRegistryDeps(const std::string& inputPath, std::vector<std::str
     for (auto& dep : deps) {
         const std::string& name = dep.first;
         const std::string& url = dep.second;
+        // Supply-chain validation BEFORE any filesystem use of the
+        // manifest-controlled name/URL (Batch 9): the name becomes a
+        // path component under the cache (and an `rm -rf` target), so
+        // separators/traversal are rejected outright; a leading '-'
+        // URL would be parsed as a git option.
+        {
+            bool badName = name.empty() || name == "." || name == ".." ||
+                           name.find('/') != std::string::npos ||
+                           name.find('\\') != std::string::npos ||
+                           name.find("..") != std::string::npos;
+            bool badUrl = url.empty() || url[0] == '-';
+            if (badName || badUrl) {
+                std::cerr << "error: invalid package name or URL in flint.toml deps\n";
+                return false;
+            }
+        }
         std::string pkgDir = cacheRoot + "/" + name;
         bool cached = pkgHasSources(pkgDir);
         if (offline) {
@@ -17917,7 +18128,7 @@ static bool fetchRegistryDeps(const std::string& inputPath, std::vector<std::str
                 return false;
             }
             if (cached) runProcess({"rm", "-rf", pkgDir});
-            if (runProcess({"git", "clone", "--depth", "1", url, pkgDir}) != 0) {
+            if (runProcess({"git", "clone", "--depth", "1", "--", url, pkgDir}) != 0) {
                 std::cerr << "error: cannot fetch '" << url << "'\n";
                 return false;
             }

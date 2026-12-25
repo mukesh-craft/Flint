@@ -340,3 +340,82 @@ char* flint_sha256(const char* data, int64_t len) {
 char* flint_sha256_str(const char* s) {
     return flint_sha256(s, -1);
 }
+
+// ---- incremental SHA-256 (streaming file hashing, Batch 9) -------------------
+// Opaque context so callers (flint_data.c file verification) can hash
+// arbitrarily large files in fixed memory. Not thread-safe per ctx
+// (one ctx per hash), deterministic, no allocation after creation
+// except the hex string returned by _hex (freed with free()).
+
+typedef struct {
+    uint32_t state[8];
+    uint64_t total;
+    uint8_t block[64];
+    size_t block_len;
+} FlintSha256Ctx;
+
+void* flint_sha256_ctx_new(void) {
+    FlintSha256Ctx* c = (FlintSha256Ctx*)malloc(sizeof(FlintSha256Ctx));
+    if (!c) return NULL;
+    c->state[0] = 0x6a09e667; c->state[1] = 0xbb67ae85;
+    c->state[2] = 0x3c6ef372; c->state[3] = 0xa54ff53a;
+    c->state[4] = 0x510e527f; c->state[5] = 0x9b05688c;
+    c->state[6] = 0x1f83d9ab; c->state[7] = 0x5be0cd19;
+    c->total = 0;
+    c->block_len = 0;
+    return (void*)c;
+}
+
+void flint_sha256_ctx_update(void* ctx_, const void* data_, size_t len) {
+    FlintSha256Ctx* c = (FlintSha256Ctx*)ctx_;
+    if (!c || !data_) return;
+    const uint8_t* p = (const uint8_t*)data_;
+    c->total += (uint64_t)len;
+    while (len > 0) {
+        size_t take = 64 - c->block_len;
+        if (take > len) take = len;
+        memcpy(c->block + c->block_len, p, take);
+        c->block_len += take;
+        p += take;
+        len -= take;
+        if (c->block_len == 64) {
+            sha256_transform(c->state, c->block);
+            c->block_len = 0;
+        }
+    }
+}
+
+char* flint_sha256_ctx_hex(void* ctx_) {
+    FlintSha256Ctx* c = (FlintSha256Ctx*)ctx_;
+    if (!c) return NULL;
+    uint64_t bitlen = c->total * 8;
+    uint8_t digest[32];
+    uint8_t tail[128];
+    memset(tail, 0, sizeof(tail));
+    memcpy(tail, c->block, c->block_len);
+    tail[c->block_len] = 0x80;
+    size_t rem = c->block_len;
+    if (rem < 56) {
+        for (int i = 0; i < 8; i++) tail[56 + i] = (uint8_t)((bitlen >> (56 - i * 8)) & 0xFF);
+        sha256_transform(c->state, tail);
+    } else {
+        sha256_transform(c->state, tail);
+        memset(tail, 0, sizeof(tail));
+        for (int i = 0; i < 8; i++) tail[56 + i] = (uint8_t)((bitlen >> (56 - i * 8)) & 0xFF);
+        sha256_transform(c->state, tail);
+    }
+    for (int i = 0; i < 8; i++) {
+        digest[i*4]   = (uint8_t)((c->state[i] >> 24) & 0xFF);
+        digest[i*4+1] = (uint8_t)((c->state[i] >> 16) & 0xFF);
+        digest[i*4+2] = (uint8_t)((c->state[i] >> 8)  & 0xFF);
+        digest[i*4+3] = (uint8_t)( c->state[i]        & 0xFF);
+    }
+    char* hex = sha256_hex(digest);
+    free(c);
+    return hex;
+}
+
+void flint_sha256_ctx_free(void* ctx_) {
+    free((FlintSha256Ctx*)ctx_);
+}
+

@@ -1,0 +1,98 @@
+# simple_nn.fl - a tiny 2-layer neural network in Flint.
+#
+#     y = W2 @ relu(W1 @ x + b1) + b2
+#
+# Learns f(x) = 2x + 1 for x in {1, 2, 3, 4}. After training the
+# predictions should read approximately 3, 5, 7, 9.
+#
+# Run:  ./flintc keryx/examples/simple_nn.fl
+#
+# Uses the Flint tensor/autograd/optimizer runtime (flt_*, ag_*, adam_*).
+# After Keryx Batch 3 this identical code executes on the Metal backend;
+# the public Flint API does not change when the backend changes.
+
+fn forward(x: ptr, w1: ptr, b1: ptr, w2: ptr, b2: ptr) -> ptr {
+    h1 = ag_matmul(w1, x)     # (4x4) @ (4x1) -> (4x1)
+    h2 = ag_add(h1, b1)       # add hidden bias
+    h3 = ag_relu(h2)          # nonlinearity
+    o1 = ag_matmul(w2, h3)    # (1x4) @ (4x1) -> (1x1)
+    ag_add(o1, b2)            # add output bias
+}
+
+fn main() -> i64 {
+    H = 4
+
+    # ---- parameters
+    w1 = flt_create_2d(H, H)
+    b1 = flt_create_2d(H, 1)
+    w2 = flt_create_2d(1, H)
+    b2 = flt_create_2d(1, 1)
+    flt_fill(w1, 0.20)
+    flt_fill(b1, 0.0)
+    flt_fill(w2, 0.20)
+    flt_fill(b2, 0.0)
+
+    # ---- register parameters with autograd + Adam
+    w1id = ag_track_tensor(w1)
+    b1id = ag_track_tensor(b1)
+    w2id = ag_track_tensor(w2)
+    b2id = ag_track_tensor(b2)
+
+    opt = adam_create(0.05)
+    adam_add_param(opt, w1id, H * H)
+    adam_add_param(opt, b1id, H)
+    adam_add_param(opt, w2id, H)
+    adam_add_param(opt, b2id, 1)
+
+    # ---- loss before training (x = 1, target = 3)
+    x1 = flt_create_2d(H, 1)
+    flt_set(x1, 0, 1.0)
+    t1 = flt_create_2d(1, 1)
+    flt_set(t1, 0, 3.0)
+    p0 = forward(x1, w1, b1, w2, b2)
+    println("loss before training:")
+    print(mse_loss(p0, t1))
+
+    # ---- train: 500 epochs over the 4 samples
+    mut epoch: i64 = 0
+    while epoch < 500 {
+        mut i: i64 = 1
+        while i <= 4 {
+            xv = i * 1.0
+            tv = 2.0 * xv + 1.0
+
+            xin = flt_create_2d(H, 1)
+            flt_set(xin, 0, xv)
+            tgt = flt_create_2d(1, 1)
+            flt_set(tgt, 0, tv)
+
+            ag_zero_grad(w1id)
+            ag_zero_grad(b1id)
+            ag_zero_grad(w2id)
+            ag_zero_grad(b2id)
+
+            yp = forward(xin, w1, b1, w2, b2)
+            gl = mse_loss_grad(yp, tgt)
+            ag_seed(gl)
+            ag_backward(ag_grad_id(yp))
+            adam_step(opt)
+
+            i = i + 1
+        }
+        epoch = epoch + 1
+    }
+
+    # ---- evaluate: expected approx 3, 5, 7, 9
+    println("predictions for x = 1, 2, 3, 4 (expect ~3, ~5, ~7, ~9):")
+    mut i: i64 = 1
+    while i <= 4 {
+        xq = flt_create_2d(H, 1)
+        flt_set(xq, 0, i * 1.0)
+        pq = forward(xq, w1, b1, w2, b2)
+        print(flt_get(pq, 0))
+        i = i + 1
+    }
+
+    ag_cleanup()
+    0
+}

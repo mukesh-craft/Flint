@@ -3,6 +3,7 @@
 // Assertions are on the parsed tree, not on incidental representation, so a
 // correct document is not failed by a detail that does not change meaning.
 #include "flint_value.h"
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <math.h>

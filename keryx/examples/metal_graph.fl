@@ -1,0 +1,79 @@
+# metal_graph.fl - Keryx Batch 6 gate: compiled graph vs eager forward.
+#
+# Builds the tape once (kx_mlp2), compiles it with kx_compile (CSE +
+# fusion + memory planning), drops the tape with ag_cleanup, then times
+# eager flt_* forward loops against compiled-graph runs on identical
+# inputs. The graph must agree numerically (f32 tolerance in the gate
+# script), must report fused nodes, and must not be slower.
+# Run: ./flintc keryx/examples/metal_graph.fl
+
+import "keryx.api.nn"
+
+fn fill_pattern(t: ptr, seed: i64, scale: f64) -> i64 {
+    mut i: i64 = 0
+    while i < flt_size(t) {
+        v = ((i * 7 + seed) % 13) - 6
+        flt_set(t, i, v * 1.0 * scale)
+        i = i + 1
+    }
+    0
+}
+
+fn main() -> i64 {
+    flt_srand(42)
+    x = flt_create_f32_2d(512, 1024)
+    fill_pattern(x, 1, 0.05)
+    w1 = flt_create_f32_2d(1024, 1024)
+    fill_pattern(w1, 3, 0.05)
+    b1 = flt_create_f32_2d(1, 1024)
+    w2 = flt_create_f32_2d(1024, 256)
+    fill_pattern(w2, 11, 0.05)
+    b2 = flt_create_f32_2d(1, 256)
+
+    # ---- eager forward timing (flt_* ops, no tape)
+    mut t0: i64 = time_ns_monotonic()
+    mut it: i64 = 0
+    mut y: ptr = flt_create_f32_2d(1, 1)
+    while it < 10 {
+        mut h: ptr = flt_gelu(flt_add_tt(flt_matmul(x, w1), b1))
+        y = flt_add_tt(flt_matmul(h, w2), b2)
+        it = it + 1
+    }
+    mut t1: i64 = time_ns_monotonic()
+    println("eager_ms")
+    print((t1 - t0) / 1000000)
+    println("eager_sum")
+    print(flt_sum(y))
+
+    # ---- compiled graph (tape captured once, then dropped)
+    ag_track_tensor(w1)
+    ag_track_tensor(b1)
+    ag_track_tensor(w2)
+    ag_track_tensor(b2)
+    logits = kx_mlp2(x, w1, b1, w2, b2)
+    g = kx_compile(logits)
+    println("fused")
+    print(kx_graph_fused(g))
+    println("nodes")
+    print(kx_graph_nodes(g))
+    println("peak")
+    print(kx_graph_peak(g))
+    ag_cleanup()
+
+    t0 = time_ns_monotonic()
+    mut it2: i64 = 0
+    mut out: ptr = flt_create_f32_2d(1, 1)
+    while it2 < 10 {
+        out = kx_graph_run(g)
+        it2 = it2 + 1
+    }
+    t1 = time_ns_monotonic()
+    println("graph_ms")
+    print((t1 - t0) / 1000000)
+    println("graph_sum")
+    print(flt_sum(out))
+    println("runs")
+    print(kx_graph_runs())
+    kx_graph_free(g)
+    0
+}

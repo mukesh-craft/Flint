@@ -1,0 +1,29 @@
+# metal_infer_demo.fl - Keryx Batch 7 gate demo (safetensors path).
+# Run: ./flintc keryx/examples/metal_infer_demo.fl
+# (regenerate fixtures first: python3 tests/fixtures/gen_infer_fixtures.py tests/fixtures)
+
+fn main() -> i64 {
+    m = kx_load("tests/fixtures/tiny_llama", "none")
+    if m == 0 {
+        println("load failed")
+        println(kx_last_error())
+        return 1
+    }
+    println(kx_info(m))
+    lg = kx_logits(m, "A")
+    println("logits")
+    print(flt_get(lg, 0))
+    print(flt_get(lg, 1))
+    print(flt_get(lg, 2))
+    txt = kx_generate(m, "A", 4)
+    println("gen")
+    print(txt)
+    println("profile")
+    print(kx_profile(m))
+    println("mem")
+    print(kx_memory(m))
+    kx_str_free(txt)
+    flt_destroy(lg)
+    kx_model_free(m)
+    0
+}

@@ -1,0 +1,35 @@
+# keryx/api/tensor.fl - Keryx tensor API helpers (Batch 3).
+#
+# Import as: import "keryx.api.tensor"   (module-style, like std.json)
+# Prefix kx_ follows the std module convention so this can be imported
+# alongside std.* without name collisions.
+#
+# The heavy lifting is the runtime bridge (runtime/flint_metal.c): f32
+# matmul dispatches to Metal when a tensor is pinned with flt_to_metal
+# or when an AUTO matmul is large enough. These helpers are the stable
+# Flint-level surface over that dispatch (spec section 2: the public
+# API does not change when the backend changes).
+
+# Pin both operands to Metal and multiply. Returns a fresh f32 tensor.
+fn kx_gpu_matmul(a: ptr, b: ptr) -> ptr {
+    flt_to_metal(a)
+    flt_to_metal(b)
+    flt_matmul(a, b)
+}
+
+# Plain matmul with AUTO device selection (Metal above the size
+# threshold, CPU below it - decided by the runtime bridge).
+fn kx_matmul(a: ptr, b: ptr) -> ptr {
+    flt_matmul(a, b)
+}
+
+# Mark a tensor for Metal execution. Returns the tensor for chaining:
+#   w = kx_on_metal(flt_create_f32_2d(128, 64))
+fn kx_on_metal(t: ptr) -> ptr {
+    flt_to_metal(t)
+}
+
+# 1 when the Metal backend is live in this process.
+fn kx_metal_live() -> i64 {
+    metal_available()
+}

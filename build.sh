@@ -196,6 +196,23 @@ if [ "$OS" = "Darwin" ]; then
     echo "  flintui bridge: ./flintui_bridge.o"
 fi
 
+echo "=== Building Keryx Metal backend (macOS) ==="
+if [ "$OS" = "Darwin" ]; then
+    # Batch 3: dylib for the JIT path (dlopen), object for AOT linking.
+    # flint_metal.c probes kx_* weakly, so a machine where this fails still
+    # builds and runs everything on CPU.
+    if needs_rebuild kx_metal.o keryx/backends/metal/kx_metal.mm; then
+        clang++ -O3 -std=c++17 -c keryx/backends/metal/kx_metal.mm -o kx_metal.o 2>/dev/null \
+            && echo "  kx_metal.o:     ./kx_metal.o" || echo "  kx_metal.o:     skipped (Metal backend unavailable)"
+    fi
+    if needs_rebuild libkx_metal.dylib keryx/backends/metal/kx_metal.mm; then
+        clang++ -O3 -std=c++17 -dynamiclib keryx/backends/metal/kx_metal.mm \
+            -framework Metal -framework Foundation -o libkx_metal.dylib 2>/dev/null \
+            && echo "  libkx_metal:    ./libkx_metal.dylib" || echo "  libkx_metal:    skipped"
+    fi
+    cmp -s keryx/backends/metal/kernels.metal ./kernels.metal 2>/dev/null || cp keryx/backends/metal/kernels.metal ./kernels.metal 2>/dev/null || true
+fi
+
 echo "=== Building Flint tensor runtime (parallel) ==="
 # OpenBLAS is optional. flint_blas.c probes cblas_dgemm with a weak symbol, so
 # linking -lopenblas turns the accelerated matmul on and omitting it leaves the
@@ -203,12 +220,29 @@ echo "=== Building Flint tensor runtime (parallel) ==="
 # Override with FLINT_NO_BLAS=1 to force portable (used by the test gate to
 # check both paths agree).
 FLINT_BLAS_LDLIB=""
-if [ "${FLINT_NO_BLAS:-}" != "1" ] && [ -f "$PREFIX/lib/libopenblas.so" ]; then
-    FLINT_BLAS_LDLIB="-lopenblas"
+if [ "${FLINT_NO_BLAS:-}" != "1" ]; then
+    # Homebrew openblas is keg-only (opt/openblas/lib, .dylib) - probe the
+    # same candidate paths src/main.cpp uses, or the log lies "portable".
+    for _ob in "$PREFIX/lib/libopenblas.so" "$PREFIX/lib/libopenblas.dylib" \
+               /opt/homebrew/opt/openblas/lib/libopenblas.dylib /opt/homebrew/lib/libopenblas.dylib \
+               /usr/local/opt/openblas/lib/libopenblas.dylib /usr/local/lib/libopenblas.dylib; do
+        if [ -f "$_ob" ]; then FLINT_BLAS_LDLIB="$_ob"; break; fi
+    done
 fi
 echo "  blas:         ${FLINT_BLAS_LDLIB:-portable (no OpenBLAS)}"
 ( needs_rebuild flint_tensor.o runtime/flint_tensor.c && $CC -c $CFLAGS_RT runtime/flint_tensor.c -o flint_tensor.o ) &
 ( needs_rebuild flint_blas.o runtime/flint_blas.c && $CC -c $CFLAGS_RT runtime/flint_blas.c -o flint_blas.o ) &
+( needs_rebuild flint_metal.o runtime/flint_metal.c && $CC -c $CFLAGS_RT runtime/flint_metal.c -o flint_metal.o ) &
+( needs_rebuild flint_graph.o runtime/flint_graph.c && $CC -c $CFLAGS_RT runtime/flint_graph.c -o flint_graph.o ) &
+( needs_rebuild flint_json.o runtime/flint_json.c && $CC -c $CFLAGS_RT runtime/flint_json.c -o flint_json.o ) &
+( needs_rebuild flint_data.o runtime/flint_data.c && $CC -c $CFLAGS_RT runtime/flint_data.c -o flint_data.o ) &
+( needs_rebuild flint_media.o runtime/flint_media.c && $CC -c $CFLAGS_RT runtime/flint_media.c -o flint_media.o ) &
+( needs_rebuild flint_parquet.o runtime/flint_parquet.c && $CC -c $CFLAGS_RT runtime/flint_parquet.c -o flint_parquet.o ) &
+( needs_rebuild flint_bpe.o runtime/flint_bpe.c && $CC -c $CFLAGS_RT runtime/flint_bpe.c -o flint_bpe.o ) &
+( needs_rebuild flint_sched.o runtime/flint_sched.c && $CC -c $CFLAGS_RT runtime/flint_sched.c -o flint_sched.o ) &
+( needs_rebuild flint_models.o runtime/flint_models.c -Iruntime && $CC -c $CFLAGS_RT -Iruntime runtime/flint_models.c -o flint_models.o ) &
+( needs_rebuild flint_formats.o runtime/flint_formats.c -I. && $CC -c $CFLAGS_RT -Iruntime runtime/flint_formats.c -o flint_formats.o ) &
+( needs_rebuild flint_infer.o runtime/flint_infer.c && $CC -c $CFLAGS_RT -Iruntime runtime/flint_infer.c -o flint_infer.o ) &
 ( needs_rebuild flint_ai.o runtime/flint_ai.c && $CC -c $CFLAGS_RT runtime/flint_ai.c -o flint_ai.o ) &
 ( needs_rebuild flint_ai_opt.o runtime/flint_ai_opt.c && $CC -c $CFLAGS_RT runtime/flint_ai_opt.c -o flint_ai_opt.o ) &
 wait

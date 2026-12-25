@@ -1,0 +1,90 @@
+# keryx/api/train.fl - Keryx training-loop helpers (Batch 5).
+#
+# Import as: import "keryx.api.train"
+#
+# The training loop itself stays explicit Flint code (zero grads, forward,
+# loss, ag_backward, clip, step) - the same shape as every Flint example -
+# with these helpers for the repetitive parameter-list plumbing. Parameter
+# lists are fixed-arity (Flint has no variadic tensor lists); pass 0 for
+# unused slots. Checkpoints use the FLWT weight format (flt_weights_*):
+# save writes path.tmp then renames atomically; resume loads by index.
+# Optimizer moments are NOT part of a checkpoint (weights-only resume);
+# fresh optimizer state on resume is the documented behaviour.
+
+fn kx_zero_grads4(p1: ptr, p2: ptr, p3: ptr, p4: ptr) -> i64 {
+    if p1 != 0 {
+        ag_zero_grad(ag_grad_id(p1))
+    }
+    if p2 != 0 {
+        ag_zero_grad(ag_grad_id(p2))
+    }
+    if p3 != 0 {
+        ag_zero_grad(ag_grad_id(p3))
+    }
+    if p4 != 0 {
+        ag_zero_grad(ag_grad_id(p4))
+    }
+    0
+}
+
+# Global-norm clipping over up to 4 parameter tensors. Returns the
+# pre-clip total norm. Gradients are scaled in place when above max_norm.
+fn kx_clip_grad_norm4(p1: ptr, p2: ptr, p3: ptr, p4: ptr, max_norm: f64) -> f64 {
+    mut total: f64 = 0.0
+    if p1 != 0 {
+        n = ag_grad_norm(p1)
+        total = total + n * n
+    }
+    if p2 != 0 {
+        n = ag_grad_norm(p2)
+        total = total + n * n
+    }
+    if p3 != 0 {
+        n = ag_grad_norm(p3)
+        total = total + n * n
+    }
+    if p4 != 0 {
+        n = ag_grad_norm(p4)
+        total = total + n * n
+    }
+    total = sqrt(total)
+    if total > max_norm {
+        s = max_norm / total
+        if p1 != 0 {
+            ag_grad_scale(p1, s)
+        }
+        if p2 != 0 {
+            ag_grad_scale(p2, s)
+        }
+        if p3 != 0 {
+            ag_grad_scale(p3, s)
+        }
+        if p4 != 0 {
+            ag_grad_scale(p4, s)
+        }
+        return total
+    }
+    total
+}
+
+# Atomic checkpoint save of exactly 4 tensors. Returns 1 if every record
+# saved and the rename succeeded, else 0.
+fn kx_checkpoint_save4(path: str, a: ptr, b: ptr, c: ptr, d: ptr) -> i64 {
+    tmp = path + ".tmp"
+    mut ok: i64 = flt_weights_save(tmp, a, 0)
+    ok = ok * flt_weights_save(tmp, b, 1)
+    ok = ok * flt_weights_save(tmp, c, 1)
+    ok = ok * flt_weights_save(tmp, d, 1)
+    if ok != 1 {
+        return 0
+    }
+    flt_rename(tmp, path)
+}
+
+fn kx_checkpoint_load(path: str, index: i64) -> ptr {
+    flt_weights_load(path, index)
+}
+
+fn kx_checkpoint_count(path: str) -> i64 {
+    flt_weights_count(path)
+}

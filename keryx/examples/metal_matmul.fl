@@ -1,0 +1,73 @@
+# metal_matmul.fl - Keryx Batch 3 gate: Flint tensors on the Metal backend.
+#
+# Run: ./flintc keryx/examples/metal_matmul.fl
+# (needs libkx_metal.dylib + flint_metal.o from bash build.sh; without them
+# metal_available() prints 0 and every matmul takes the CPU path.)
+#
+# Verifies, in order:
+#   1. Metal backend is live and named
+#   2. small AUTO matmul stays on CPU (below the FLOP threshold)
+#   3. explicit flt_to_metal matmul is served by Metal, exactly
+#   4. host mutation (flt_fill) invalidates the resident handle
+#   5. large AUTO matmul (512^3) crosses the threshold onto Metal
+#   6. Metal result matches the deterministic CPU oracle exactly here
+#      (integer-valued inputs are exact in f32 either way)
+
+fn main() -> i64 {
+    print(metal_available())
+    println(metal_backend())
+
+    # ---- small AUTO matmul: CPU fallback expected
+    a = flt_create_f32_2d(128, 128)
+    b = flt_create_f32_2d(128, 128)
+    flt_fill(a, 1.0)
+    flt_fill(b, 1.0)
+    before = metal_calls()
+    c0 = flt_matmul(a, b)
+    print(flt_get(c0, 0))
+    print(metal_calls() - before)
+
+    # ---- explicit Metal: served, exact (128 ones summed)
+    flt_to_metal(a)
+    flt_to_metal(b)
+    c = flt_matmul(a, b)
+    print(flt_get(c, 0))
+    print(flt_get(c, 16383))
+    print(metal_calls() - before)
+
+    # ---- mutation invalidates the cached upload (2.0 * 128 = 256)
+    flt_fill(a, 2.0)
+    c2 = flt_matmul(a, b)
+    print(flt_get(c2, 0))
+    print(metal_calls() - before)
+
+    # ---- oracle agreement on the mutated operands
+    d = flt_matmul_blas(a, b)
+    mut diff: f64 = 0.0
+    mut i: i64 = 0
+    while i < flt_size(c2) {
+        dv = flt_get(c2, i) - flt_get(d, i)
+        if dv < 0.0 {
+            diff = diff - dv
+        } else {
+            diff = diff + dv
+        }
+        i = i + 1
+    }
+    print(diff)
+
+    # ---- large AUTO matmul crosses threshold onto Metal (2048^3)
+    big1 = flt_create_f32_2d(2048, 2048)
+    big2 = flt_create_f32_2d(2048, 2048)
+    flt_fill(big1, 1.0)
+    flt_fill(big2, 1.0)
+    beforeBig = metal_calls()
+    big = flt_matmul(big1, big2)
+    print(flt_get(big, 0))
+    print(metal_calls() - beforeBig)
+    if metal_gpu_ms() > 0.0 {
+        println("gpu-ms-positive")
+    }
+    print(metal_pool_bytes() > 0)
+    0
+}

@@ -1,0 +1,15 @@
+# metal_serve.fl - Batch 7 serve demo (blocking HTTP server).
+# Run: ./flintc keryx/examples/metal_serve.fl &
+#      curl -X POST localhost:18741/generate -d '{"prompt":"A","max_tokens":4}'
+
+fn main() -> i64 {
+    m = kx_load("tests/fixtures/tiny_llama", "none")
+    if m == 0 {
+        println("load failed")
+        println(kx_last_error())
+        return 1
+    }
+    println(kx_info(m))
+    kx_serve(m, 18741)
+    0
+}

@@ -6389,7 +6389,7 @@ mut _ji_tail: ptr = vec_new()
 mut _ji_next: ptr = vec_new()
 mut _ji_pack: ptr = int_to_ptr(0)
 
-fn _dfx_join_build_scalar(df: ptr, kidx: i64, dt: i64) -> void {
+fn _dfx_join_build_scalar(df: ptr, kidx: i64, _dt: i64) -> void {
     vec_free(_ji_head)
     vec_free(_ji_tail)
     vec_free(_ji_next)
@@ -6514,7 +6514,7 @@ fn _dfx_join_key_at(df: ptr, idx: i64, row: i64) -> str {
     r
 }
 
-fn _dfx_join_index_build_run(df: ptr, kidx: i64, dt: i64) -> void {
+fn _dfx_join_index_build_run(df: ptr, kidx: i64, _dt: i64) -> void {
     map_free(_ji_map)
     value_free(_ji_keys)
     vec_free(_ji_head)
@@ -7162,7 +7162,7 @@ fn df_cast(df: ptr, col: str, dtype_str: str) -> ptr {
     if tod == 0 {
         _dfx_fail("cast", "dtype must be i64, f64, str or bool")
     }
-    fromd = _dfx_dtype_at(df, idx)
+    _fromd = _dfx_dtype_at(df, idx)
     out = df_clone(df)
     fresh = _dfx_new_col(tod)
     scol = _dfx_col_obj(df, idx)
@@ -7670,7 +7670,7 @@ fn _dfx_max_f64_t(col: ptr, dt: i64) -> f64 {
     best
 }
 
-fn _dfx_nunique_t(col: ptr, dt: i64, df: ptr, idx: i64) -> i64 {
+fn _dfx_nunique_t(col: ptr, _dt: i64, df: ptr, idx: i64) -> i64 {
     seen = value_arr()
     mut i = 0
     while i < df_nrows(df) {
@@ -9389,7 +9389,7 @@ fn df_pct_change_f64(df: ptr, col: str) -> ptr {
 
 fn _dfx_shift(df: ptr, col: str, n: i64, ctx: str) -> ptr {
     idx = _dfx_col_idx_or_panic(df, col, ctx)
-    dt = _dfx_dtype_at(df, idx)
+    _dt = _dfx_dtype_at(df, idx)
     out = df_clone(df)
     ocol = _dfx_col_obj(out, idx)
     scol = _dfx_col_obj(df, idx)
@@ -10373,7 +10373,7 @@ fn df_cross_join(a: ptr, b: ptr) -> ptr {
 fn _dfx_semi_anti(a: ptr, b: ptr, left_on: str, right_on: str, want_match: i64) -> ptr {
     ia = _dfx_col_idx_or_panic(a, left_on, "semi_join")
     ib = _dfx_col_idx_or_panic(b, right_on, "semi_join")
-    da = _dfx_dtype_at(a, ia)
+    _da = _dfx_dtype_at(a, ia)
     db = _dfx_dtype_at(b, ib)
     _dfx_join_index_build(b, ib, db)
     out = _dfx_clone_schema(a)

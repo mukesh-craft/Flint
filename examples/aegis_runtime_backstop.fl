@@ -9,7 +9,7 @@ fn main() -> i64 {
     aegis_write_i64(lease, 0, 123)
     raw = lease + 0
     aegis_free(lease)
-    v = aegis_read_i64(raw, 0)
+    v = aegis_read_i64(raw,0)
     print(v)
-    0
+    
 }
