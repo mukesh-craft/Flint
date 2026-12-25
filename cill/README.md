@@ -37,7 +37,8 @@ the backend is invoked only for real work (button -> counter).
 cill/
   Frontend/          macOS Swift frontend (AppKit): main.swift app,
                      Declarative.swift, Components.swift,
-                     Services.swift, WebView.swift (WKWebView)
+                     Services.swift, WebView.swift (WKWebView),
+                     Production.swift (see below)
   ABI/cill_abi.h     C ABI v1 (shared by all platforms)
   Backend/counter.fl Flint backend (shared; compiled per-platform)
   Tools/             macOS build.sh + cill CLI (doctor/build/run/
@@ -51,6 +52,19 @@ cill/
                      native local build via build-backend.sh (MSYS2)
                      + build-windows.ps1 (see its README.md)
 ```
+
+Production frontend API (`Frontend/Production.swift`, additive --
+`Declarative.swift`/`Components.swift` unchanged): write app UI the
+way you would in other Swift frameworks -- `VStack`/`HStack`/`Spacer`/
+`Divider` layout, `.padding()/.frame()/.background()/.cornerRadius()`
+modifiers, `SidebarSplit` (240pt resizable sidebar | content),
+`Canvas` (custom drawing), `ChartNode` (bars/line/area from
+`Observable<[Double]>`), and `EditorNode` (bound multi-line editor),
+plus the Swift-side `HardwareProbe` (chip/cores/RAM/OS) and
+`GPUUsageSampler` (sustained GPU % from IOAccelerator statistics,
+best-effort nil where the driver exposes no counter). The self-test
+mounts this whole layer offscreen and checks sidebar/chart/editor/
+canvas binding plus probe/sampler behaviour.
 
 macOS is the original/top-level frontend; `platform/` holds the
 later Linux and Windows adapters. All three link the same Flint

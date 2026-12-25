@@ -13,9 +13,9 @@ echo "compiling Flint backend ..."
 ./flintc cill/Backend/counter.fl -o /tmp/cill_backend.o --no-run
 
 echo "compiling Swift frontend and linking ..."
-swiftc -O cill/Frontend/main.swift cill/Frontend/Components.swift cill/Frontend/Declarative.swift cill/Frontend/Services.swift cill/Frontend/WebView.swift \
+swiftc -O cill/Frontend/main.swift cill/Frontend/Components.swift cill/Frontend/Declarative.swift cill/Frontend/Services.swift cill/Frontend/WebView.swift cill/Frontend/Production.swift \
   -import-bridging-header cill/Frontend/BridgingHeader.h \
-  /tmp/cill_backend.o runtime.o flint_aegis.o flint_util.o flint_std.o flint_net.o -Xlinker -lsqlite3 -Xlinker -lcurl \
+  /tmp/cill_backend.o runtime.o flint_aegis.o flint_util.o flint_std.o flint_net.o -Xlinker -framework -Xlinker IOKit -Xlinker -lsqlite3 -Xlinker -lcurl \
   -o /tmp/cill_app
 
 echo "built /tmp/cill_app"

@@ -127,13 +127,13 @@ func makeWindow(screen: FileScreen) -> NSWindow {
         rootView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
     ])
     let toolbar = screen.toolbarController.makeToolbar(identifier: "main", specs: [
-        ToolbarItemSpec(id: "search", label: "Search", isSearch: true, placeholder: "Filter files") { query in
+        ToolbarItemSpec(id: "search", label: "Search", isSearch: true, placeholder: "Filter files", onSearch: { query in
             if query.isEmpty {
                 screen.items.set(screen.allItems)
             } else {
                 screen.items.set(screen.allItems.filter { $0.lowercased().contains(query.lowercased()) })
             }
-        },
+        }),
         ToolbarItemSpec(id: "refresh", label: "Refresh", symbol: "arrow.clockwise") {
             screen.items.set(screen.allItems)
         },
@@ -225,6 +225,39 @@ if ProcessInfo.processInfo.environment["CILL_SELFTEST"] != nil {
     check(screen.webNode.bridge.handleCommand(["cmd": "nope"]) == nil, "js bridge rejects unknown command")
     let alert = makeAlert(title: "About Cill", message: "M4 components", buttons: ["OK", "Cancel"])
     check(alert.buttons.count == 2, "alert dialog constructed with 2 buttons")
+    // Production frontend layer: sidebar split, chart/canvas/editor
+    // binding, modifiers, and the Swift-side hardware/GPU probe.
+    let prodCtx = RenderContext()
+    let prodParent = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+    let prodEditor = Observable("hello cill")
+    let prodChart = Observable<[Double]>([1, 4, 2, 8])
+    let prodSelection = Observable(-1)
+    let prodItems = Observable<[String]>(["Overview", "Editor", "Chart"])
+    let prodSidebar = SidebarSplit("prod-main", sidebarWidth: 200, sidebar: {
+        [ListNode("prod-nav", items: prodItems, selection: prodSelection)]
+    }, content: {
+        VStack("prod-content") {
+            ChartNode("prod-chart", values: prodChart)
+            EditorNode("prod-editor", state: prodEditor)
+            CanvasNode("prod-canvas") { g, _ in g.fillRect(g.rect.insetBy(dx: 8, dy: 8), color: .controlAccentColor) }
+        }
+    })
+    _ = prodSidebar.mount(into: prodParent, ctx: prodCtx)
+    check(prodCtx.view(forKey: "prod-main") is NSSplitView, "production sidebar mounts split view")
+    check(prodCtx.view(forKey: "prod-chart") != nil, "production chart mounts")
+    let prodScroll = prodCtx.view(forKey: "prod-editor") as? NSScrollView
+    let prodText = prodScroll?.documentView as? NSTextView
+    check(prodText?.string == "hello cill", "production editor shows bound text")
+    prodEditor.set("edited in swift")
+    check(prodText?.string == "edited in swift", "production editor two-way binding")
+    prodChart.set([8, 2, 4])
+    check(prodCtx.view(forKey: "prod-canvas") != nil, "production canvas mounts")
+    let hw = HardwareProbe.current()
+    check(!hw.chipName.isEmpty && hw.logicalCPUCount > 0 && hw.physicalMemoryGB > 0, "hardware probe reports machine")
+    let gpu = GPUUsageSampler.sampleSustained(duration: 0.3)
+    print("gpu_percent=\(gpu.map { String(format: "%.1f", $0) } ?? "unavailable")")
+    check(gpu == nil || (gpu! >= 0 && gpu! <= 100), "gpu sampler returns valid percent or unavailable")
+    prodSidebar.teardown()
     print(failures == 0 ? "selftest ok" : "selftest FAILED")
     Darwin.exit(failures == 0 ? 0 : 1)
 } else {
