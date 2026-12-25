@@ -38,7 +38,9 @@ cill/
   Frontend/          macOS Swift frontend (AppKit): main.swift app,
                      Declarative.swift, Components.swift,
                      Services.swift, WebView.swift (WKWebView),
-                     Production.swift (see below)
+                     Production.swift (see below),
+                     SwiftUIApp.swift (pure-SwiftUI production
+                     frontend, macOS only; build-swiftui.sh)
   ABI/cill_abi.h     C ABI v1 (shared by all platforms)
   Backend/counter.fl Flint backend (shared; compiled per-platform)
   Tools/             macOS build.sh + cill CLI (doctor/build/run/
@@ -105,6 +107,16 @@ repo by design).
 - Binary size: ~109 KB (M1) / ~287 KB (M4) / ~752 KB (M6 with WebKit + SQLite + libcurl linked)
 - Cold GUI start to first window: same self-test path (window is
   built before the self-test branch), i.e. ~0.1 s class.
+
+SwiftUI production frontend (macOS): `bash cill/Tools/build-swiftui.sh`
+builds `/tmp/cill_swiftui_app` -- a pure-SwiftUI app (sidebar
+NavigationSplitView, stat cards, live GPU chart via Swift Charts,
+TextEditor page, System form, Settings scene) whose every backend
+call still goes to Flint through the same C ABI. This is the
+recommended way to write a production-looking Cill app on macOS:
+you write SwiftUI; SwiftUI (native AppKit underneath) provides
+materials, adaptation, and animation. The AppKit CillNode app
+above remains the headless-testable/cross-platform path.
 
 These are measurements, not claims: re-measure with
 `/usr/bin/time -l env CILL_SELFTEST=1 /tmp/cill_app`.
