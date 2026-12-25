@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Cill CLI -- build, run, test, bench, package, watch, doctor.
+# Cill CLI -- build, run, test, bench, package, watch, doctor,
+# plus the native SwiftUI frontend path (the recommended way to
+# write a production Cill app frontend on macOS: pure SwiftUI
+# views, Flint backend via the C ABI, native AppKit rendering).
 #
 #   cill doctor                 check toolchain + runtime objects
 #   cill build                  compile backend + Swift app -> /tmp/cill_app
@@ -8,13 +11,20 @@
 #   cill bench                  build + self-test with time/memory report
 #   cill package [AppName]      build + assemble + sign .app bundle in /tmp
 #   cill watch                  rebuild + relaunch on source changes
+#   cill swiftui                build SwiftUI app -> /tmp/cill_swiftui_app
+#   cill swiftui-run            build + launch SwiftUI app
+#   cill swiftui-package [Name] build + assemble + sign SwiftUI .app in /tmp
+#
+# Frontend method: see cill/FRONTEND.md (SwiftUI = native production
+# path; AppKit CillNode app in Frontend/main.swift = headless and
+# cross-platform path).
 #
 # Signing identity: $CILL_SIGN_ID (default ad-hoc "-").
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 
 usage() {
-    echo "usage: cill <doctor|build|run|test|bench|package [Name]|watch>"
+    echo "usage: cill <doctor|build|run|test|bench|package [Name]|watch|swiftui|swiftui-run|swiftui-package [Name]>"
 }
 
 cmd_doctor() {
@@ -25,11 +35,19 @@ cmd_doctor() {
         [ -f "$o" ] && echo "ok: $o" || { echo "FAIL: $o missing (run bash build.sh at repo root)"; fail=1; }
     done
     plat="$(uname -s)"
-    [ "$plat" = "Darwin" ] && echo "ok: platform Darwin (macOS adapter verified)" || echo "note: platform $plat -- Windows/Linux adapters are roadmap (M7), not yet built"
+    if [ "$plat" = "Darwin" ]; then
+        echo "ok: platform Darwin (macOS adapter verified)"
+        sdkroot="$(xcrun --show-sdk-path 2>/dev/null)"
+        [ -d "$sdkroot/System/Library/Frameworks/SwiftUI.framework" ] && echo "ok: SwiftUI SDK (native production frontend)" || { echo "FAIL: SwiftUI.framework missing in SDK"; fail=1; }
+    else
+        echo "note: platform $plat -- Windows/Linux adapters are roadmap (M7), not yet built"
+    fi
     return $fail
 }
 
 cmd_build() { bash cill/Tools/build.sh; }
+
+cmd_swiftui_build() { bash cill/Tools/build-swiftui.sh; }
 
 cmd_watch() {
     file="${2:-cill/Frontend/main.swift}"
@@ -96,5 +114,35 @@ EOF
         echo "created $bundle -- open it with: open $bundle"
         ;;
     watch) cmd_watch "$2" ;;
+    swiftui) cmd_swiftui_build ;;
+    swiftui-run) cmd_swiftui_build || exit 1; exec /tmp/cill_swiftui_app ;;
+    swiftui-package)
+        cmd_swiftui_build || exit 1
+        app_name="${2:-CillSwiftUIApp}"
+        bundle="/tmp/$app_name.app"
+        rm -rf "$bundle"
+        mkdir -p "$bundle/Contents/MacOS"
+        cp /tmp/cill_swiftui_app "$bundle/Contents/MacOS/$app_name"
+        cat > "$bundle/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>$app_name</string>
+    <key>CFBundleName</key><string>$app_name</string>
+    <key>CFBundleIdentifier</key><string>flint.cill.swiftui</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+        sign_id="${CILL_SIGN_ID:--}"
+        if command -v codesign >/dev/null 2>&1; then
+            codesign --force --deep --options runtime --timestamp=none -s "$sign_id" "$bundle" 2>/dev/null && echo "signed: $bundle ($sign_id)" || echo "note: codesign failed (continuing unsigned)"
+        fi
+        echo "created $bundle -- open it with: open $bundle"
+        ;;
     *) usage; exit 1 ;;
 esac

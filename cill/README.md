@@ -108,6 +108,11 @@ repo by design).
 - Cold GUI start to first window: same self-test path (window is
   built before the self-test branch), i.e. ~0.1 s class.
 
+Writing frontend code the production way (pure SwiftUI, native,
+Flint backend via C ABI) is documented in `FRONTEND.md`;
+commands: `cill swiftui`, `cill swiftui-run`,
+`cill swiftui-package [Name]`.
+
 SwiftUI production frontend (macOS): `bash cill/Tools/build-swiftui.sh`
 builds `/tmp/cill_swiftui_app` -- a pure-SwiftUI app (sidebar
 NavigationSplitView, stat cards, live GPU chart via Swift Charts,
