@@ -4,6 +4,15 @@
 
 #include "flint_formats.h"
 #include "flint_json.h"
+#include "flint_tensor.h" // Batch 10: FlintTensor layout for kx_save_native4
+// Batch 12: FlintValue accessors declared manually (opaque) instead of
+// including flint_value.h: its FLT_F64 enumerator collides with
+// flint_tensor.h's FlintDType in this translation unit.
+typedef struct FlintValue FlintValue;
+int64_t flint_value_len(const FlintValue* v);
+FlintValue* flint_value_at(const FlintValue* arr, int64_t i);
+int64_t flint_value_as_i64(const FlintValue* v, int64_t dflt);
+const char* flint_value_as_str(const FlintValue* v, const char* dflt);
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -123,7 +132,23 @@ struct KxTensorSource {
     JVal* meta_json;    // borrowed into a dom (safetensors/kx) or NULL
     GgufKV* kvs;
     int n_kvs;
+    void** owned;        // owned buffers (inflated / de-strided pt data)
+    int n_owned;
+    int owned_cap;
 };
+
+static int _src_own(KxTensorSource* src, void* p) {
+    if (!p) return 0;
+    if (src->n_owned >= src->owned_cap) {
+        int ncap = src->owned_cap ? src->owned_cap * 2 : 16;
+        void** nb = (void**)realloc(src->owned, (size_t)ncap * sizeof(void*));
+        if (!nb) return 0;
+        src->owned = nb;
+        src->owned_cap = ncap;
+    }
+    src->owned[src->n_owned++] = p;
+    return 1;
+}
 
 static KxTensorSource* _src_new(const char* format) {
     KxTensorSource* src = (KxTensorSource*)calloc(1, sizeof(KxTensorSource));
@@ -212,7 +237,7 @@ static int _parse_safetensors(KxTensorSource* src, const char* path, char* err, 
         _map_close(&fm);
         return 0;
     }
-    JVal* dom = json_parse((const char*)base + 8, (size_t)hlen);
+    JVal* dom = flint_json_parse_dom((const char*)base + 8, (size_t)hlen);
     if (!dom || dom->type != J_OBJ) {
         json_free(dom);
         _err(err, errcap, "safetensors: invalid header JSON");
@@ -303,7 +328,7 @@ static int _parse_st_index(KxTensorSource* src, const char* dir, const char* ind
                            char* err, size_t errcap) {
     KxFileMap fm;
     if (!_map_open(&fm, index_path, err, errcap)) return 0;
-    JVal* dom = json_parse((const char*)fm.map, (size_t)fm.len);
+    JVal* dom = flint_json_parse_dom((const char*)fm.map, (size_t)fm.len);
     _map_close(&fm);
     if (!dom) { _err(err, errcap, "safetensors index: invalid JSON"); return 0; }
     const JVal* wm = json_obj_get(dom, "weight_map");
@@ -647,7 +672,7 @@ static int _parse_kx(KxTensorSource* src, const char* path, char* err, size_t er
         goto done;
     }
     if (cfg_len > 0) {
-        JVal* dom = json_parse((const char*)base + r.pos, cfg_len);
+        JVal* dom = flint_json_parse_dom((const char*)base + r.pos, cfg_len);
         if (dom) {
             src->doms = (JVal**)realloc(src->doms, (size_t)(src->n_doms + 1) * sizeof(JVal*));
             src->doms[src->n_doms++] = dom;
@@ -690,8 +715,17 @@ static int _parse_kx(KxTensorSource* src, const char* path, char* err, size_t er
             ok = 0; break;
         }
         if (nbytes > r.len - r.pos) { _err(err, errcap, "kx: truncated data"); ok = 0; break; }
+        const void* tdata = base + r.pos;
+        if (esz > 1 && ((uintptr_t)tdata % (uintptr_t)esz) != 0) {
+            // Record data follows unaligned headers; consumers cast to
+            // typed pointers, so misaligned records are copied owned.
+            uint8_t* copy = (uint8_t*)malloc(nbytes ? (size_t)nbytes : 1);
+            if (!copy || !_src_own(src, copy)) { free(copy); _err(err, errcap, "out of memory"); ok = 0; break; }
+            if (nbytes) memcpy(copy, tdata, (size_t)nbytes);
+            tdata = copy;
+        }
         if (!_src_add_tensor(src, namebuf, (int)dtype, shapebuf, ndim,
-                             base + r.pos, nbytes, err, errcap)) { ok = 0; break; }
+                             tdata, nbytes, err, errcap)) { ok = 0; break; }
         r.pos += nbytes;
     }
     if (!ok) {
@@ -703,6 +737,1352 @@ static int _parse_kx(KxTensorSource* src, const char* path, char* err, size_t er
 done:
     _map_close(&fm);
     return 0;
+}
+
+// ---- PyTorch .pt (zip torch.save) ------------------------------------------
+// Supported subset (Batch 10): zip container (STORE + DEFLATE entries),
+// pickle protocol 2-4 subset VM sufficient for state_dicts (dicts of
+// tensors), storage persistent-ids, _rebuild_tensor_v2 / _rebuild_tensor
+// / _rebuild_parameter, OrderedDict. Tensor dtypes come from the
+// storage class in the persistent id (FloatStorage etc.). Legacy
+// (non-zip) .pt, script archives (TorchScript code), quantized/meta/
+// sparse tensors, and TensorFlow SavedModel are clean errors, never
+// partial loads. Pickle is untrusted input: this VM only builds the
+// value graph above - it never calls into host code.
+typedef struct {
+    char* name;
+    const uint8_t* data;
+    uint64_t len;
+    uint8_t* owned; // inflated buffer when non-NULL (transferred to source)
+} ZipEntry;
+typedef struct { ZipEntry* e; int n; int cap; } ZipList;
+
+static uint16_t _rd_le16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t _rd_le32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+// Raw DEFLATE (RFC 1951) decoder, puff-style canonical Huffman walk.
+typedef struct { const uint8_t* in; uint64_t in_len; uint64_t bit_pos; } _BitRd;
+static int _br_bits(_BitRd* b, int n, uint32_t* out) {
+    if (b->bit_pos + (uint64_t)n > b->in_len * 8) return 0;
+    uint32_t v = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t byte = b->bit_pos >> 3;
+        v |= (uint32_t)((b->in[byte] >> (b->bit_pos & 7)) & 1) << i;
+        b->bit_pos++;
+    }
+    *out = v;
+    return 1;
+}
+typedef struct { uint16_t counts[16]; uint16_t symbols[320]; } _Huff;
+static int _huff_build(_Huff* h, const uint8_t* lengths, int n) {
+    memset(h, 0, sizeof(*h));
+    for (int i = 0; i < n; i++) h->counts[lengths[i]]++;
+    if (h->counts[0] == n) return 0;
+    int left = 1;
+    for (int len = 1; len <= 15; len++) {
+        left <<= 1;
+        left -= h->counts[len];
+        if (left < 0) return 0;
+    }
+    uint16_t offs[16] = {0};
+    for (int len = 1; len < 15; len++) offs[len + 1] = offs[len] + h->counts[len];
+    for (int i = 0; i < n; i++) if (lengths[i]) h->symbols[offs[lengths[i]]++] = (uint16_t)i;
+    return 1;
+}
+static int _huff_decode(_BitRd* b, const _Huff* h, int* sym) {
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len <= 15; len++) {
+        uint32_t bit;
+        if (!_br_bits(b, 1, &bit)) return 0;
+        code |= (int)bit;
+        int count = h->counts[len];
+        if (code - first < count) { *sym = h->symbols[index + (code - first)]; return 1; }
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+    }
+    return 0;
+}
+static const uint16_t _LEN_BASE[29] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+static const uint8_t _LEN_EXT[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+static const uint16_t _DIST_BASE[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
+static const uint8_t _DIST_EXT[30] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
+static int _inflate_raw(const uint8_t* in, uint64_t in_len, uint8_t* out, uint64_t out_len) {
+    _BitRd b;
+    b.in = in; b.in_len = in_len; b.bit_pos = 0;
+    uint64_t produced = 0;
+    static const int clen_order[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+    for (;;) {
+        uint32_t bfinal = 0, btype = 0;
+        if (!_br_bits(&b, 1, &bfinal) || !_br_bits(&b, 2, &btype)) return 0;
+        if (btype == 0) {
+            b.bit_pos = (b.bit_pos + 7) & ~(uint64_t)7;
+            uint64_t byte = b.bit_pos >> 3;
+            if (byte + 4 > in_len) return 0;
+            uint32_t len = _rd_le16(in + byte);
+            uint32_t nlen = _rd_le16(in + byte + 2);
+            if (len != (uint16_t)~nlen) return 0;
+            byte += 4;
+            if (byte + len > in_len || produced + len > out_len) return 0;
+            memcpy(out + produced, in + byte, len);
+            produced += len;
+            b.bit_pos = (byte + len) * 8;
+        } else if (btype == 1 || btype == 2) {
+            _Huff lit, dist;
+            uint8_t lengths[320];
+            int nlit, ndist;
+            if (btype == 1) {
+                nlit = 288; ndist = 32;
+                for (int i = 0; i < 144; i++) lengths[i] = 8;
+                for (int i = 144; i < 256; i++) lengths[i] = 9;
+                for (int i = 256; i < 280; i++) lengths[i] = 7;
+                for (int i = 280; i < 288; i++) lengths[i] = 8;
+                if (!_huff_build(&lit, lengths, nlit)) return 0;
+                for (int i = 0; i < ndist; i++) lengths[i] = 5;
+                if (!_huff_build(&dist, lengths, ndist)) return 0;
+            } else {
+                uint32_t hlit = 0, hdist = 0, hclen = 0;
+                if (!_br_bits(&b, 5, &hlit) || !_br_bits(&b, 5, &hdist) || !_br_bits(&b, 4, &hclen)) return 0;
+                nlit = (int)hlit + 257;
+                ndist = (int)hdist + 1;
+                hclen += 4;
+                if (nlit > 288 || ndist > 32 || hclen > 19) return 0;
+                uint8_t clen[19] = {0};
+                for (uint32_t i = 0; i < hclen; i++) {
+                    uint32_t v;
+                    if (!_br_bits(&b, 3, &v)) return 0;
+                    clen[clen_order[i]] = (uint8_t)v;
+                }
+                _Huff ch;
+                if (!_huff_build(&ch, clen, 19)) return 0;
+                int total = nlit + ndist;
+                int idx = 0;
+                while (idx < total) {
+                    int sym;
+                    if (!_huff_decode(&b, &ch, &sym)) return 0;
+                    if (sym < 16) {
+                        lengths[idx++] = (uint8_t)sym;
+                    } else if (sym == 16) {
+                        if (idx == 0) return 0;
+                        uint32_t rep;
+                        if (!_br_bits(&b, 2, &rep)) return 0;
+                        rep += 3;
+                        if (idx + (int)rep > total) return 0;
+                        uint8_t prev = lengths[idx - 1];
+                        while (rep--) lengths[idx++] = prev;
+                    } else if (sym == 17) {
+                        uint32_t rep;
+                        if (!_br_bits(&b, 3, &rep)) return 0;
+                        rep += 3;
+                        if (idx + (int)rep > total) return 0;
+                        while (rep--) lengths[idx++] = 0;
+                    } else {
+                        uint32_t rep;
+                        if (!_br_bits(&b, 7, &rep)) return 0;
+                        rep += 11;
+                        if (idx + (int)rep > total) return 0;
+                        while (rep--) lengths[idx++] = 0;
+                    }
+                }
+                if (!_huff_build(&lit, lengths, nlit)) return 0;
+                if (!_huff_build(&dist, lengths + nlit, ndist)) return 0;
+            }
+            for (;;) {
+                int sym;
+                if (!_huff_decode(&b, &lit, &sym)) return 0;
+                if (sym < 256) {
+                    if (produced >= out_len) return 0;
+                    out[produced++] = (uint8_t)sym;
+                } else if (sym == 256) {
+                    break;
+                } else {
+                    int li = sym - 257;
+                    if (li < 0 || li >= 29) return 0;
+                    uint32_t extra = 0;
+                    if (_LEN_EXT[li] && !_br_bits(&b, _LEN_EXT[li], &extra)) return 0;
+                    uint64_t length = (uint64_t)_LEN_BASE[li] + extra;
+                    int dsym;
+                    if (!_huff_decode(&b, &dist, &dsym)) return 0;
+                    if (dsym < 0 || dsym >= 30) return 0;
+                    uint32_t dextra = 0;
+                    if (_DIST_EXT[dsym] && !_br_bits(&b, _DIST_EXT[dsym], &dextra)) return 0;
+                    uint64_t distance = (uint64_t)_DIST_BASE[dsym] + dextra;
+                    if (distance > produced || produced + length > out_len) return 0;
+                    for (uint64_t i = 0; i < length; i++) {
+                        out[produced] = out[produced - distance];
+                        produced++;
+                    }
+                }
+            }
+        } else {
+            return 0;
+        }
+        if (bfinal) break;
+    }
+    return produced == out_len;
+}
+
+static void _zip_free(ZipList* z) {
+    for (int i = 0; i < z->n; i++) {
+        free(z->e[i].name);
+        free(z->e[i].owned);
+    }
+    free(z->e);
+    memset(z, 0, sizeof(*z));
+}
+static int _zip_parse(const uint8_t* base, uint64_t len, ZipList* out, char* err, size_t errcap) {
+    memset(out, 0, sizeof(*out));
+    if (len < 22) { _err(err, errcap, "pt: file too small for zip"); return 0; }
+    uint64_t scan_start = len > 22 + 65536 ? len - 22 - 65536 : 0;
+    uint64_t eocd = UINT64_MAX;
+    for (uint64_t i = len - 22 + 1; i-- > scan_start;) {
+        if (memcmp(base + i, "PK\x05\x06", 4) == 0) { eocd = i; break; }
+        if (i == scan_start) break;
+    }
+    if (eocd == UINT64_MAX) { _err(err, errcap, "pt: not a zip archive (legacy torch.save unsupported)"); return 0; }
+    uint32_t count = _rd_le16(base + eocd + 10);
+    uint32_t cd_size = _rd_le32(base + eocd + 12);
+    uint32_t cd_off = _rd_le32(base + eocd + 16);
+    if (count > 100000 || (uint64_t)cd_off + cd_size > len) {
+        _err(err, errcap, "pt: zip central directory out of range");
+        return 0;
+    }
+    uint64_t pos = cd_off;
+    for (uint32_t i = 0; i < count; i++) {
+        if (pos + 46 > len || memcmp(base + pos, "PK\x01\x02", 4) != 0) {
+            _err(err, errcap, "pt: malformed zip central directory");
+            _zip_free(out);
+            return 0;
+        }
+        uint16_t method = _rd_le16(base + pos + 10);
+        uint32_t comp = _rd_le32(base + pos + 20);
+        uint32_t uncomp = _rd_le32(base + pos + 24);
+        uint16_t nlen = _rd_le16(base + pos + 28);
+        uint16_t elen = _rd_le16(base + pos + 30);
+        uint16_t clen = _rd_le16(base + pos + 32);
+        uint32_t local = _rd_le32(base + pos + 42);
+        if (pos + 46 + nlen + elen + clen > len || (uint64_t)local + 30 > len) {
+            _err(err, errcap, "pt: zip entry out of range");
+            _zip_free(out);
+            return 0;
+        }
+        char* name = (char*)malloc((size_t)nlen + 1);
+        if (!name) { _err(err, errcap, "out of memory"); _zip_free(out); return 0; }
+        memcpy(name, base + pos + 46, nlen);
+        name[nlen] = 0;
+        if (memcmp(base + local, "PK\x03\x04", 4) != 0 ||
+            _rd_le16(base + local + 26) != nlen) {
+            free(name);
+            _err(err, errcap, "pt: zip local header mismatch");
+            _zip_free(out);
+            return 0;
+        }
+        uint64_t data_off = (uint64_t)local + 30 + _rd_le16(base + local + 26) + _rd_le16(base + local + 28);
+        if (data_off + comp > len || (method == 0 && comp != uncomp)) {
+            free(name);
+            _err(err, errcap, "pt: zip entry data out of range");
+            _zip_free(out);
+            return 0;
+        }
+        if (out->n >= out->cap) {
+            int ncap = out->cap ? out->cap * 2 : 32;
+            ZipEntry* ne = (ZipEntry*)realloc(out->e, (size_t)ncap * sizeof(ZipEntry));
+            if (!ne) { free(name); _err(err, errcap, "out of memory"); _zip_free(out); return 0; }
+            out->e = ne;
+            out->cap = ncap;
+        }
+        ZipEntry* e = &out->e[out->n];
+        memset(e, 0, sizeof(*e));
+        e->name = name;
+        if (method == 0) {
+            e->data = base + data_off;
+            e->len = comp;
+        } else if (method == 8) {
+            if (uncomp > (1u << 31)) {
+                free(name);
+                _err(err, errcap, "pt: zip entry too large");
+                _zip_free(out);
+                return 0;
+            }
+            e->owned = (uint8_t*)malloc(uncomp ? uncomp : 1);
+            if (!e->owned || !_inflate_raw(base + data_off, comp, e->owned, uncomp)) {
+                free(e->owned);
+                e->owned = NULL;
+                free(name);
+                _err(err, errcap, "pt: deflate decompression failed");
+                _zip_free(out);
+                return 0;
+            }
+            e->data = e->owned;
+            e->len = uncomp;
+        } else {
+            free(name);
+            _err(err, errcap, "pt: unsupported zip compression method");
+            _zip_free(out);
+            return 0;
+        }
+        out->n++;
+        pos += 46 + nlen + elen + clen;
+    }
+    return 1;
+}
+static int _zip_ends_with(const char* s, const char* suf) {
+    size_t a = strlen(s), b = strlen(suf);
+    return a >= b && strcmp(s + a - b, suf) == 0;
+}
+static int _zip_find_key(ZipList* z, const char* key) {
+    if (!z || !key) return -1;
+    for (int i = 0; i < z->n; i++) {
+        const char* nm = z->e[i].name;
+        size_t a = strlen(nm);
+        const char* slash = strrchr(nm, '/');
+        const char* base = slash ? slash + 1 : nm;
+        if (strcmp(nm, key) == 0 || strcmp(base, key) == 0) return i;
+        if (a > 5 && _zip_ends_with(nm, "/data/") == 0) { /* fallthrough */ }
+        (void)a;
+    }
+    return -1;
+}
+
+// ---- pickle subset VM (state_dicts) ----------------------------------------
+typedef enum { PV_NULL, PV_INT, PV_FLOAT, PV_STR, PV_BYTES, PV_LIST, PV_TUPLE, PV_DICT, PV_GLOBAL, PV_STORAGE, PV_TENSOR } PVKind;
+typedef struct PVal PVal;
+struct PVal {
+    PVKind kind;
+    int64_t i;
+    double f;
+    char* s;                 // STR/BYTES payload (owned, NUL-terminated copy)
+    uint64_t slen;
+    PVal** items;            // LIST/TUPLE elements; DICT pairs (k,v,k,v,...)
+    int64_t n;               // entries in items (DICT: 2 per pair, k,v,...)
+    int64_t cap;
+    char* mod;               // GLOBAL
+    char* name;
+    char* key;               // STORAGE: zip entry key (owned) or NULL (inline)
+    int dtype_hint;          // STORAGE/TENSOR dtype (KXDT_*), 0 = unknown -> KXDT_F32 is 0; see _pv_dtype_known
+    PVal* storage;           // TENSOR
+    int64_t offset;          // TENSOR element offset in storage
+    int64_t* shape;
+    int64_t ndim;
+    int64_t* stride;         // TENSOR, NULL = contiguous
+};
+typedef struct {
+    ZipList* zip;
+    PVal** all;
+    int64_t n_all, cap_all;
+    PVal** memo;
+    int64_t n_memo, cap_memo;
+    int64_t memo_count; // occupied slots (CPython MEMOIZE uses len(memo))
+} PParser;
+static PVal* _pv_new(PParser* p, PVKind kind) {
+    PVal* v = (PVal*)calloc(1, sizeof(PVal));
+    if (!v) return NULL;
+    v->kind = kind;
+    v->dtype_hint = KXDT_UNKNOWN;
+    if (p->n_all >= p->cap_all) {
+        int64_t ncap = p->cap_all ? p->cap_all * 2 : 64;
+        PVal** na = (PVal**)realloc(p->all, (size_t)ncap * sizeof(PVal*));
+        if (!na) { free(v); return NULL; }
+        p->all = na;
+        p->cap_all = ncap;
+    }
+    p->all[p->n_all++] = v;
+    return v;
+}
+static void _pv_free_all(PParser* p) {
+    for (int64_t i = 0; i < p->n_all; i++) {
+        PVal* v = p->all[i];
+        free(v->s);
+        free(v->items);
+        free(v->mod);
+        free(v->name);
+        free(v->key);
+        free(v->shape);
+        free(v->stride);
+        free(v);
+    }
+    free(p->all);
+    free(p->memo);
+    memset(p, 0, sizeof(*p));
+}
+static int _pv_push_item(PVal* c, PVal* item) {
+    if (c->n >= c->cap) {
+        int64_t ncap = c->cap ? c->cap * 2 : 8;
+        PVal** ni = (PVal**)realloc(c->items, (size_t)ncap * sizeof(PVal*));
+        if (!ni) return 0;
+        c->items = ni;
+        c->cap = ncap;
+    }
+    c->items[c->n++] = item;
+    return 1;
+}
+static int _pv_dict_set(PVal* d, PVal* k, PVal* v) {
+    for (int64_t i = 0; i + 1 < d->n; i += 2) {
+        PVal* kk = d->items[i];
+        if (kk && kk->kind == PV_STR && k && k->kind == PV_STR &&
+            kk->slen == k->slen && memcmp(kk->s, k->s, (size_t)k->slen) == 0) {
+            d->items[i + 1] = v;
+            return 1;
+        }
+    }
+    if (!_pv_push_item(d, k)) return 0;
+    if (!_pv_push_item(d, v)) { d->n--; return 0; }
+    return 1;
+}
+static char* _pv_strndup(const uint8_t* s, uint64_t n) {
+    char* r = (char*)malloc((size_t)n + 1);
+    if (!r) return NULL;
+    memcpy(r, s, (size_t)n);
+    r[n] = 0;
+    return r;
+}
+static int _pv_dtype_from_name(const char* mod, const char* name) {
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s.%s", mod ? mod : "", name ? name : "");
+    if (strstr(buf, "BFloat16")) return KXDT_BF16;
+    if (strstr(buf, "FloatStorage") || strstr(buf, "FloatTensor")) return KXDT_F32;
+    if (strstr(buf, "DoubleStorage") || strstr(buf, "DoubleTensor")) return KXDT_F64;
+    if (strstr(buf, "HalfStorage") || strstr(buf, "HalfTensor")) return KXDT_F16;
+    if (strstr(buf, "LongStorage") || strstr(buf, "LongTensor")) return KXDT_I64;
+    if (strstr(buf, "IntStorage") || strstr(buf, "IntTensor")) return KXDT_I32;
+    if (strstr(buf, "BoolStorage") || strstr(buf, "BoolTensor")) return KXDT_U8;
+    if (strstr(buf, "ByteStorage") || strstr(buf, "ByteTensor")) return KXDT_U8;
+    if (strstr(buf, "CharStorage") || strstr(buf, "CharTensor")) return KXDT_I8;
+    return KXDT_UNKNOWN;
+}
+static int _pv_entry_exists(PParser* p, const char* key) {
+    return _zip_find_key(p->zip, key) >= 0;
+}
+static PVal* _pv_storage_from_pid(PParser* p, PVal* pid, int depth) {
+    PVal* st = _pv_new(p, PV_STORAGE);
+    if (!st || depth > 8 || !pid) return st;
+    // Walk the pid searching for a storage key (string matching a zip
+    // entry basename, or an int) and a dtype-bearing storage class.
+    PVal* stack[64];
+    int sp = 0;
+    stack[sp++] = pid;
+    while (sp > 0) {
+        PVal* v = stack[--sp];
+        if (!v) continue;
+        if (v->kind == PV_STR) {
+            if (st->dtype_hint == KXDT_UNKNOWN) {
+                int dt = _pv_dtype_from_name("", v->s);
+                if (dt != KXDT_UNKNOWN) st->dtype_hint = dt;
+            }
+            if (!st->key && _pv_entry_exists(p, v->s)) st->key = strdup(v->s);
+        } else if (v->kind == PV_GLOBAL) {
+            int dt = _pv_dtype_from_name(v->mod, v->name);
+            if (st->dtype_hint == KXDT_UNKNOWN && dt != KXDT_UNKNOWN) st->dtype_hint = dt;
+        } else if (v->kind == PV_INT) {
+            if (!st->key) {
+                char buf[32];
+                snprintf(buf, sizeof(buf), "%lld", (long long)v->i);
+                if (_pv_entry_exists(p, buf)) st->key = strdup(buf);
+            }
+        } else if (v->kind == PV_TUPLE || v->kind == PV_LIST) {
+            for (int64_t i = 0; i < v->n && sp < 60; i++) stack[sp++] = v->items[i];
+        }
+    }
+    return st;
+}
+static PVal* _pv_apply(PParser* p, PVal* callable, PVal* args, char* err, size_t errcap);
+static int _pv_tuple_ints(PVal* t, int64_t** out, int64_t* n_out) {
+    if (!t || t->kind != PV_TUPLE) return 0;
+    if (t->n > 8) return 0;
+    int64_t* a = (int64_t*)malloc((size_t)(t->n > 0 ? t->n : 1) * sizeof(int64_t));
+    if (!a) return 0;
+    for (int64_t i = 0; i < t->n; i++) {
+        if (!t->items[i] || t->items[i]->kind != PV_INT) { free(a); return 0; }
+        a[i] = t->items[i]->i;
+    }
+    *out = a;
+    *n_out = t->n;
+    return 1;
+}
+static PVal* _pv_make_tensor(PParser* p, PVal* storage, PVal* args, char* err, size_t errcap) {
+    PVal* t = _pv_new(p, PV_TENSOR);
+    if (!t) { _err(err, errcap, "pt: out of memory"); return NULL; }
+    t->storage = storage;
+    t->dtype_hint = storage ? storage->dtype_hint : KXDT_UNKNOWN;
+    if (args && args->kind == PV_TUPLE && args->n >= 4) {
+        PVal* off = args->items[1];
+        if (off && off->kind == PV_INT) t->offset = off->i;
+        int64_t* dims = NULL, nd = 0;
+        if (!_pv_tuple_ints(args->items[2], &dims, &nd)) {
+            _err(err, errcap, "pt: bad tensor shape in pickle");
+            return NULL;
+        }
+        t->shape = dims;
+        t->ndim = nd;
+        PVal* strd = args->items[3];
+        if (strd && strd->kind == PV_TUPLE) {
+            int64_t* st = NULL, ns = 0;
+            if (!_pv_tuple_ints(strd, &st, &ns) || ns != nd) {
+                free(st);
+                _err(err, errcap, "pt: bad tensor stride in pickle");
+                return NULL;
+            }
+            t->stride = st;
+        }
+    }
+    return t;
+}
+static PVal* _pv_apply(PParser* p, PVal* callable, PVal* args, char* err, size_t errcap) {
+    if (!callable || callable->kind != PV_GLOBAL) {
+        _err(err, errcap, "pt: pickle REDUCE on non-callable");
+        return NULL;
+    }
+    const char* name = callable->name ? callable->name : "";
+    if (strcmp(name, "_rebuild_tensor_v2") == 0 || strcmp(name, "_rebuild_tensor") == 0) {
+        if (!args || args->kind != PV_TUPLE || args->n < 3) {
+            _err(err, errcap, "pt: bad _rebuild_tensor args");
+            return NULL;
+        }
+        PVal* storage = args->items[0];
+        if (storage && storage->kind == PV_BYTES) {
+            PVal* st = _pv_new(p, PV_STORAGE);
+            if (!st) { _err(err, errcap, "pt: out of memory"); return NULL; }
+            st->s = _pv_strndup((const uint8_t*)storage->s, storage->slen);
+            st->slen = storage->slen;
+            storage = st;
+        }
+        if (!storage || storage->kind != PV_STORAGE) {
+            _err(err, errcap, "pt: tensor storage is not a storage reference");
+            return NULL;
+        }
+        return _pv_make_tensor(p, storage, args, err, errcap);
+    }
+    if (strcmp(name, "_rebuild_parameter") == 0 || strcmp(name, "_rebuild_parameter_with_state") == 0) {
+        if (args && args->kind == PV_TUPLE && args->n >= 1) return args->items[0];
+        _err(err, errcap, "pt: bad _rebuild_parameter args");
+        return NULL;
+    }
+    if (strstr(name, "_rebuild_meta") || strstr(name, "_rebuild_qtensor") || strstr(name, "_rebuild_sparse")) {
+        _err(err, errcap, "pt: meta/quantized/sparse tensors unsupported");
+        return NULL;
+    }
+    if (strcmp(name, "OrderedDict") == 0) {
+        PVal* d = _pv_new(p, PV_DICT);
+        if (!d) { _err(err, errcap, "pt: out of memory"); return NULL; }
+        if (args && args->kind == PV_TUPLE && args->n >= 1) {
+            PVal* a0 = args->items[0];
+            if (a0 && (a0->kind == PV_LIST || a0->kind == PV_TUPLE)) {
+                for (int64_t i = 0; i < a0->n; i++) {
+                    PVal* pair = a0->items[i];
+                    if (pair && pair->kind == PV_TUPLE && pair->n == 2)
+                        _pv_dict_set(d, pair->items[0], pair->items[1]);
+                }
+            } else if (a0 && a0->kind == PV_DICT) {
+                for (int64_t i = 0; i + 1 < a0->n; i += 2)
+                    _pv_dict_set(d, a0->items[i], a0->items[i + 1]);
+            }
+        }
+        return d;
+    }
+    if (strstr(name, "UntypedStorage") || strcmp(name, "_load_from_bytes") == 0 ||
+        strstr(name, "TypedStorage") || strcmp(name, "_new_with_bytes") == 0) {
+        PVal* st = _pv_new(p, PV_STORAGE);
+        if (!st) { _err(err, errcap, "pt: out of memory"); return NULL; }
+        st->dtype_hint = _pv_dtype_from_name(callable->mod, name);
+        if (args && args->kind == PV_TUPLE && args->n >= 1) {
+            PVal* a0 = args->items[0];
+            if (a0 && a0->kind == PV_BYTES) {
+                st->s = _pv_strndup((const uint8_t*)a0->s, a0->slen);
+                st->slen = a0->slen;
+            } else if (a0 && a0->kind == PV_STR) {
+                st->key = strdup(a0->s);
+            } else if (a0 && a0->kind == PV_INT) {
+                char buf[32];
+                snprintf(buf, sizeof(buf), "%lld", (long long)a0->i);
+                st->key = strdup(buf);
+            }
+        }
+        return st;
+    }
+    if (strcmp(name, "_reconstructor") == 0) {
+        return _pv_new(p, PV_DICT);
+    }
+    if (strcmp(name, "dict") == 0) {
+        PVal* d = _pv_new(p, PV_DICT);
+        if (!d) { _err(err, errcap, "pt: out of memory"); return NULL; }
+        if (args && args->kind == PV_TUPLE && args->n >= 1 && args->items[0] && args->items[0]->kind == PV_DICT) {
+            PVal* a0 = args->items[0];
+            for (int64_t i = 0; i + 1 < a0->n; i += 2) _pv_dict_set(d, a0->items[i], a0->items[i + 1]);
+        }
+        return d;
+    }
+    if (strcmp(name, "list") == 0 || strcmp(name, "tuple") == 0 || strcmp(name, "set") == 0 || strcmp(name, "frozenset") == 0) {
+        PVal* lst = _pv_new(p, strcmp(name, "tuple") == 0 ? PV_TUPLE : PV_LIST);
+        if (!lst) { _err(err, errcap, "pt: out of memory"); return NULL; }
+        if (args && args->kind == PV_TUPLE && args->n >= 1) {
+            PVal* a0 = args->items[0];
+            if (a0 && (a0->kind == PV_LIST || a0->kind == PV_TUPLE || a0->kind == PV_DICT)) {
+                int64_t m = a0->n;
+                int64_t step = (a0->kind == PV_DICT) ? 2 : 1;
+                for (int64_t i = 0; i < m; i += step) {
+                    if (!_pv_push_item(lst, a0->items[i])) { _err(err, errcap, "pt: out of memory"); return NULL; }
+                }
+            }
+        }
+        return lst;
+    }
+    {
+        char buf[256];
+        snprintf(buf, sizeof(buf), "pt: unsupported pickle callable %s.%s",
+                 callable->mod ? callable->mod : "", name);
+        _err(err, errcap, buf);
+    }
+    return NULL;
+}
+
+// Cursor helpers over the pickle byte stream (every read bounds-checked).
+typedef struct { const uint8_t* base; uint64_t len; uint64_t pos; } _PCur;
+static int _pc_u8(_PCur* c, uint8_t* out) {
+    if (c->pos >= c->len) return 0;
+    *out = c->base[c->pos++];
+    return 1;
+}
+static const uint8_t* _pc_bytes(_PCur* c, uint64_t n) {
+    if (n > c->len - c->pos) return NULL;
+    const uint8_t* r = c->base + c->pos;
+    c->pos += n;
+    return r;
+}
+static int _pc_line(_PCur* c, const uint8_t** out, uint64_t* n_out) {
+    uint64_t start = c->pos;
+    while (c->pos < c->len && c->base[c->pos] != '\n') c->pos++;
+    if (c->pos >= c->len) return 0;
+    *out = c->base + start;
+    *n_out = c->pos - start;
+    c->pos++;
+    if (*n_out > 0 && (*out)[*n_out - 1] == '\r') { (*n_out)--; }
+    return 1;
+}
+static int _pc_u32le(_PCur* c, uint32_t* out) {
+    const uint8_t* p = _pc_bytes(c, 4);
+    if (!p) return 0;
+    *out = _rd_le32(p);
+    return 1;
+}
+static int _pc_u64le(_PCur* c, uint64_t* out) {
+    const uint8_t* p = _pc_bytes(c, 8);
+    if (!p) return 0;
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
+    *out = v;
+    return 1;
+}
+static int _pc_line_i64(_PCur* c, int64_t* out) {
+    const uint8_t* p;
+    uint64_t n;
+    if (!_pc_line(c, &p, &n)) return 0;
+    char buf[64];
+    if (n >= sizeof(buf)) return 0;
+    memcpy(buf, p, (size_t)n);
+    buf[n] = 0;
+    char* end = NULL;
+    long long v = strtoll(buf, &end, 10);
+    if (!end || *end != 0) return 0;
+    *out = (int64_t)v;
+    return 1;
+}
+static int _pc_line_str(PParser* p, _PCur* c, char** out, uint64_t* n_out) {
+    const uint8_t* ptr;
+    uint64_t n;
+    if (!_pc_line(c, &ptr, &n)) return 0;
+    *out = _pv_strndup(ptr, n);
+    if (!*out) return 0;
+    *n_out = n;
+    return 1;
+}
+
+static int _pv_memo_set(PParser* p, int64_t idx, PVal* v) {
+    if (idx < 0 || idx > (1 << 24)) return 0;
+    if (idx >= p->n_memo) {
+        int64_t ncap = p->n_memo ? p->n_memo : 64;
+        while (ncap <= idx) ncap *= 2;
+        PVal** nm = (PVal**)realloc(p->memo, (size_t)ncap * sizeof(PVal*));
+        if (!nm) return 0;
+        memset(nm + p->n_memo, 0, (size_t)(ncap - p->n_memo) * sizeof(PVal*));
+        p->memo = nm;
+        p->n_memo = ncap;
+    }
+    if (!p->memo[idx]) p->memo_count++;
+    p->memo[idx] = v;
+    return 1;
+}
+
+static int _pt_pickle_parse(PParser* p, const uint8_t* buf, uint64_t len, PVal** result, char* err, size_t errcap) {
+    _PCur c;
+    c.base = buf; c.len = len; c.pos = 0;
+    PVal** stack = NULL;
+    int64_t sp = 0, cap = 0;
+    int64_t pid_depth = -1;
+    int ok = 0;
+    PVal* result_v = NULL;
+#define PV_PUSH(v) do { \
+        if (sp >= cap) { int64_t nc_ = cap ? cap * 2 : 64; PVal** ns_ = (PVal**)realloc(stack, (size_t)nc_ * sizeof(PVal*)); if (!ns_) { _err(err, errcap, "pt: out of memory"); goto done; } stack = ns_; cap = nc_; } \
+        stack[sp++] = (v); } while (0)
+#define PV_FAIL(msg) do { _err(err, errcap, (msg)); goto done; } while (0)
+#define PV_MARK_FIND() ({ int64_t mi_ = -1; for (int64_t i_ = sp - 1; i_ >= 0; i_--) { if (stack[i_] == (PVal*)(uintptr_t)1) { mi_ = i_; break; } } mi_; })
+    while (c.pos < c.len) {
+        if (pid_depth >= 0 && sp == pid_depth + 1 && c.base[c.pos] == '\n') {
+            c.pos++;
+            PVal* pid = stack[sp - 1];
+            PVal* st = _pv_storage_from_pid(p, pid, 0);
+            if (!st) PV_FAIL("pt: out of memory");
+            stack[sp - 1] = st;
+            pid_depth = -1;
+            continue;
+        }
+        uint8_t op;
+        if (!_pc_u8(&c, &op)) PV_FAIL("pt: truncated pickle");
+        switch (op) {
+            case 0x80: { uint8_t v; if (!_pc_u8(&c, &v)) PV_FAIL("pt: truncated pickle"); break; }
+            case 0x95: { uint64_t v; if (!_pc_u64le(&c, &v)) PV_FAIL("pt: truncated pickle"); break; }
+            case '.': {
+                if (sp < 1) PV_FAIL("pt: pickle STOP with empty stack");
+                result_v = stack[sp - 1];
+                ok = 1;
+                goto done;
+            }
+            case '(': PV_PUSH((PVal*)(uintptr_t)1); break;
+            case '0': if (sp < 1) PV_FAIL("pt: pickle stack underflow"); sp--; break;
+            case '1': {
+                int64_t mi = PV_MARK_FIND();
+                if (mi < 0) PV_FAIL("pt: POP_MARK without MARK");
+                sp = mi;
+                break;
+            }
+            case '2': { if (sp < 1) PV_FAIL("pt: pickle stack underflow"); PVal* topv = stack[sp - 1]; PV_PUSH(topv); break; }
+            case 'N': { PVal* v = _pv_new(p, PV_NULL); if (!v) PV_FAIL("pt: out of memory"); PV_PUSH(v); break; }
+            case 0x88: case 0x89: { PVal* v = _pv_new(p, PV_INT); if (!v) PV_FAIL("pt: out of memory"); v->i = (op == 0x88); PV_PUSH(v); break; }
+            case 'I': {
+                const uint8_t* lp; uint64_t ln;
+                PVal* v = _pv_new(p, PV_INT);
+                if (!v) PV_FAIL("pt: out of memory");
+                if (!_pc_line(&c, &lp, &ln)) PV_FAIL("pt: truncated pickle INT");
+                if (ln == 2 && lp[0] == '0' && lp[1] == '1') v->i = 1;
+                else if (ln == 2 && lp[0] == '0' && lp[1] == '0') v->i = 0;
+                else if (ln == 1 && lp[0] == '0') v->i = 0;
+                else {
+                    char tmp[64];
+                    if (ln >= sizeof(tmp)) PV_FAIL("pt: pickle INT too long");
+                    memcpy(tmp, lp, (size_t)ln); tmp[ln] = 0;
+                    char* end = NULL;
+                    v->i = (int64_t)strtoll(tmp, &end, 10);
+                    if (!end || *end != 0) PV_FAIL("pt: bad pickle INT");
+                }
+                PV_PUSH(v);
+                break;
+            }
+            case 'J': { uint32_t v; if (!_pc_u32le(&c, &v)) PV_FAIL("pt: truncated pickle"); PVal* pv = _pv_new(p, PV_INT); if (!pv) PV_FAIL("pt: out of memory"); pv->i = (int32_t)v; PV_PUSH(pv); break; }
+            case 'K': { uint8_t v; if (!_pc_u8(&c, &v)) PV_FAIL("pt: truncated pickle"); PVal* pv = _pv_new(p, PV_INT); if (!pv) PV_FAIL("pt: out of memory"); pv->i = v; PV_PUSH(pv); break; }
+            case 'M': { const uint8_t* bp = _pc_bytes(&c, 2); if (!bp) PV_FAIL("pt: truncated pickle"); PVal* pv = _pv_new(p, PV_INT); if (!pv) PV_FAIL("pt: out of memory"); pv->i = _rd_le16(bp); PV_PUSH(pv); break; }
+            case 0x8a: case 0x8b: {
+                uint64_t n;
+                if (op == 0x8a) { uint8_t v8; if (!_pc_u8(&c, &v8)) PV_FAIL("pt: truncated pickle"); n = v8; }
+                else { uint32_t v32; if (!_pc_u32le(&c, &v32)) PV_FAIL("pt: truncated pickle"); n = v32; }
+                if (n > 1024) PV_FAIL("pt: pickle LONG too large");
+                const uint8_t* bp = _pc_bytes(&c, n);
+                if (!bp) PV_FAIL("pt: truncated pickle");
+                PVal* pv = _pv_new(p, PV_INT);
+                if (!pv) PV_FAIL("pt: out of memory");
+                // Little-endian two's-complement LONG. Only the low 8
+                // bytes can contribute to an i64; bytes past them must be
+                // a proper sign extension of byte 7 (else out of range).
+                // (Accumulating in __int128 overflowed signed on long
+                // encodings - caught by the fuzz replay.)
+                uint64_t lo = 0;
+                uint64_t nb = n < 8 ? n : 8;
+                for (uint64_t i = 0; i < nb; i++) lo |= (uint64_t)bp[i] << (8 * i);
+                int64_t val = 0;
+                if (n == 0) {
+                    val = 0;
+                } else if (n > 8) {
+                    int neg = (bp[n - 1] >> 7) & 1;
+                    if (((bp[7] >> 7) & 1) != neg) PV_FAIL("pt: pickle LONG out of range");
+                    uint8_t ext = neg ? 0xFF : 0x00;
+                    for (uint64_t i = 8; i < n; i++)
+                        if (bp[i] != ext) PV_FAIL("pt: pickle LONG out of range");
+                    val = (int64_t)lo;
+                } else if (bp[n - 1] & 0x80) {
+                    val = (n == 8) ? (int64_t)lo : (int64_t)lo - (int64_t)(1ULL << (8 * n));
+                } else {
+                    if (n == 8 && lo > (uint64_t)INT64_MAX) PV_FAIL("pt: pickle LONG out of range");
+                    val = (int64_t)lo;
+                }
+                pv->i = val;
+                PV_PUSH(pv);
+                break;
+            }
+            case 'L': { int64_t v; if (!_pc_line_i64(&c, &v)) PV_FAIL("pt: bad pickle LONG"); PVal* pv = _pv_new(p, PV_INT); if (!pv) PV_FAIL("pt: out of memory"); pv->i = v; PV_PUSH(pv); break; }
+            case 'F': {
+                const uint8_t* lp; uint64_t ln;
+                if (!_pc_line(&c, &lp, &ln)) PV_FAIL("pt: truncated pickle");
+                char tmp[128];
+                if (ln >= sizeof(tmp)) PV_FAIL("pt: pickle FLOAT too long");
+                memcpy(tmp, lp, (size_t)ln); tmp[ln] = 0;
+                PVal* pv = _pv_new(p, PV_FLOAT);
+                if (!pv) PV_FAIL("pt: out of memory");
+                pv->f = strtod(tmp, NULL);
+                PV_PUSH(pv);
+                break;
+            }
+            case 'G': {
+                const uint8_t* bp = _pc_bytes(&c, 8);
+                if (!bp) PV_FAIL("pt: truncated pickle");
+                uint64_t bits = _rd_le64(bp);
+                uint64_t be = 0;
+                for (int i = 0; i < 8; i++) be = (be << 8) | ((bits >> (i * 8)) & 0xff);
+                // _rd_le64 already assembled little-endian; bytes on the
+                // wire are big-endian IEEE754: reassemble directly.
+                uint64_t dbits = 0;
+                for (int i = 0; i < 8; i++) dbits = (dbits << 8) | bp[i];
+                (void)be;
+                PVal* pv = _pv_new(p, PV_FLOAT);
+                if (!pv) PV_FAIL("pt: out of memory");
+                memcpy(&pv->f, &dbits, 8);
+                PV_PUSH(pv);
+                break;
+            }
+            case 'S': case 'V': case 'U': case 'T': case 'X': case 0x8c: case 0x8d: case 'C': case 'B': case 0x8e: case 0x96: {
+                const uint8_t* data = NULL;
+                uint64_t n = 0;
+                int is_bytes = (op == 'C' || op == 'B' || op == 0x8e || op == 0x96);
+                if (op == 'S' || op == 'V') {
+                    if (!_pc_line(&c, &data, &n)) PV_FAIL("pt: truncated pickle string");
+                    // Protocol-0 STRING is a quoted repr; take the payload
+                    // between quotes with simple escape handling below.
+                    if (op == 'S' && n >= 2 && (data[0] == '\'' || data[0] == '\"')) {
+                        uint8_t quote = data[0];
+                        // find closing quote (last byte)
+                        PVal* pv = _pv_new(p, is_bytes ? PV_BYTES : PV_STR);
+                        if (!pv) PV_FAIL("pt: out of memory");
+                        uint64_t capn = n;
+                        pv->s = (char*)malloc((size_t)capn + 1);
+                        if (!pv->s) PV_FAIL("pt: out of memory");
+                        uint64_t w = 0;
+                        for (uint64_t i = 1; i + 1 < n; i++) {
+                            uint8_t ch = data[i];
+                            if (ch == '\\' && i + 1 < n - 1) {
+                                uint8_t e = data[i + 1];
+                                i++;
+                                if (e == 'n') pv->s[w++] = '\n';
+                                else if (e == 't') pv->s[w++] = '\t';
+                                else if (e == 'r') pv->s[w++] = '\r';
+                                else if (e == '\\') pv->s[w++] = '\\';
+                                else if (e == '\'') pv->s[w++] = '\'';
+                                else if (e == '\"') pv->s[w++] = '\"';
+                                else if (e == 'x' && i + 2 < n) {
+                                    char hb[3] = {(char)data[i + 1], (char)data[i + 2], 0};
+                                    pv->s[w++] = (char)strtol(hb, NULL, 16);
+                                    i += 2;
+                                } else pv->s[w++] = (char)e;
+                                (void)quote;
+                            } else pv->s[w++] = (char)ch;
+                        }
+                        pv->s[w] = 0;
+                        pv->slen = w;
+                        PV_PUSH(pv);
+                        break;
+                    }
+                    PVal* pv = _pv_new(p, is_bytes ? PV_BYTES : PV_STR);
+                    if (!pv) PV_FAIL("pt: out of memory");
+                    pv->s = _pv_strndup(data, n);
+                    if (!pv->s) PV_FAIL("pt: out of memory");
+                    pv->slen = n;
+                    PV_PUSH(pv);
+                    break;
+                }
+                if (op == 'U' || op == 'C' || op == 0x8c) { uint8_t v8; if (!_pc_u8(&c, &v8)) PV_FAIL("pt: truncated pickle"); n = v8; }
+                else if (op == 'T' || op == 'X' || op == 'B') { uint32_t v32; if (!_pc_u32le(&c, &v32)) PV_FAIL("pt: truncated pickle"); n = v32; }
+                else { if (!_pc_u64le(&c, &n)) PV_FAIL("pt: truncated pickle"); }
+                if (n > (1u << 31)) PV_FAIL("pt: pickle string too large");
+                data = _pc_bytes(&c, n);
+                if (!data) PV_FAIL("pt: truncated pickle string data");
+                PVal* pv = _pv_new(p, is_bytes ? PV_BYTES : PV_STR);
+                if (!pv) PV_FAIL("pt: out of memory");
+                pv->s = _pv_strndup(data, n);
+                if (!pv->s) PV_FAIL("pt: out of memory");
+                pv->slen = n;
+                PV_PUSH(pv);
+                break;
+            }
+            case ']': case ')': case '}': case 0x8f: {
+                PVKind k = (op == ']') ? PV_LIST : (op == ')') ? PV_TUPLE : (op == '}') ? PV_DICT : PV_LIST;
+                PVal* v = _pv_new(p, k);
+                if (!v) PV_FAIL("pt: out of memory");
+                PV_PUSH(v);
+                break;
+            }
+            case 'a': {
+                PVal* item = sp >= 1 ? stack[--sp] : NULL;
+                if (!item || sp < 1) PV_FAIL("pt: pickle APPEND underflow");
+                PVal* lst = stack[sp - 1];
+                if (!lst || (lst->kind != PV_LIST && lst->kind != PV_TUPLE)) PV_FAIL("pt: pickle APPEND on non-list");
+                if (!_pv_push_item(lst, item)) PV_FAIL("pt: out of memory");
+                break;
+            }
+            case 'e': case 0x90: case 'l': case 't': case 'd': case 0x91: {
+                int64_t mi = PV_MARK_FIND();
+                if (mi < 0) PV_FAIL("pt: pickle MARK container without MARK");
+                if (op == 'e' || op == 0x90) {
+                    PVal* lst = mi > 0 ? stack[mi - 1] : NULL;
+                    if (!lst || lst->kind != PV_LIST) PV_FAIL("pt: pickle APPENDS on non-list");
+                    for (int64_t i = mi + 1; i < sp; i++)
+                        if (!_pv_push_item(lst, stack[i])) PV_FAIL("pt: out of memory");
+                    sp = mi;
+                } else {
+                    PVKind k = (op == 'l') ? PV_LIST : (op == 't') ? PV_TUPLE : (op == 'd') ? PV_DICT : PV_LIST;
+                    PVal* v = _pv_new(p, k);
+                    if (!v) PV_FAIL("pt: out of memory");
+                    if (k == PV_DICT) {
+                        if (((sp - mi - 1) & 1) != 0) PV_FAIL("pt: pickle DICT odd items");
+                        for (int64_t i = mi + 1; i < sp; i += 2)
+                            if (!_pv_dict_set(v, stack[i], stack[i + 1])) PV_FAIL("pt: out of memory");
+                    } else {
+                        for (int64_t i = mi + 1; i < sp; i++)
+                            if (!_pv_push_item(v, stack[i])) PV_FAIL("pt: out of memory");
+                    }
+                    sp = mi;
+                    PV_PUSH(v);
+                }
+                break;
+            }
+            case 0x85: case 0x86: case 0x87: {
+                int64_t m = op - 0x84; // TUPLE1=0x85 -> 1
+                if (sp < m) PV_FAIL("pt: pickle TUPLEn underflow");
+                PVal* v = _pv_new(p, PV_TUPLE);
+                if (!v) PV_FAIL("pt: out of memory");
+                for (int64_t i = sp - m; i < sp; i++)
+                    if (!_pv_push_item(v, stack[i])) PV_FAIL("pt: out of memory");
+                sp -= m;
+                PV_PUSH(v);
+                break;
+            }
+            case 's': {
+                if (sp < 3) PV_FAIL("pt: pickle SETITEM underflow");
+                PVal* val = stack[--sp];
+                PVal* key = stack[--sp];
+                PVal* d = stack[sp - 1];
+                if (!d || d->kind != PV_DICT) PV_FAIL("pt: pickle SETITEM on non-dict");
+                if (!_pv_dict_set(d, key, val)) PV_FAIL("pt: out of memory");
+                break;
+            }
+            case 'u': {
+                int64_t mi = PV_MARK_FIND();
+                if (mi < 1) PV_FAIL("pt: pickle SETITEMS bad stack");
+                PVal* d = stack[mi - 1];
+                if (!d || d->kind != PV_DICT) PV_FAIL("pt: pickle SETITEMS on non-dict");
+                if (((sp - mi - 1) & 1) != 0) PV_FAIL("pt: pickle SETITEMS odd items");
+                for (int64_t i = mi + 1; i < sp; i += 2)
+                    if (!_pv_dict_set(d, stack[i], stack[i + 1])) PV_FAIL("pt: out of memory");
+                sp = mi;
+                break;
+            }
+            case 'g': case 'p': {
+                int64_t idx;
+                if (!_pc_line_i64(&c, &idx)) PV_FAIL("pt: bad pickle memo index");
+                if (op == 'p') {
+                    if (sp < 1) PV_FAIL("pt: pickle PUT underflow");
+                    if (!_pv_memo_set(p, idx, stack[sp - 1])) PV_FAIL("pt: out of memory");
+                } else {
+                    if (idx < 0 || idx >= p->n_memo || !p->memo[idx]) PV_FAIL("pt: pickle GET unknown memo");
+                    PV_PUSH(p->memo[idx]);
+                }
+                break;
+            }
+            case 'h': case 'q': {
+                uint8_t v8;
+                if (!_pc_u8(&c, &v8)) PV_FAIL("pt: truncated pickle");
+                if (op == 'q') {
+                    if (sp < 1) PV_FAIL("pt: pickle PUT underflow");
+                    if (!_pv_memo_set(p, v8, stack[sp - 1])) PV_FAIL("pt: out of memory");
+                } else {
+                    if (v8 >= p->n_memo || !p->memo[v8]) PV_FAIL("pt: pickle GET unknown memo");
+                    PV_PUSH(p->memo[v8]);
+                }
+                break;
+            }
+            case 'j': case 'r': {
+                uint32_t v32;
+                if (!_pc_u32le(&c, &v32)) PV_FAIL("pt: truncated pickle");
+                if (op == 'r') {
+                    if (sp < 1) PV_FAIL("pt: pickle PUT underflow");
+                    if (!_pv_memo_set(p, v32, stack[sp - 1])) PV_FAIL("pt: out of memory");
+                } else {
+                    if (v32 >= (uint32_t)p->n_memo || !p->memo[v32]) PV_FAIL("pt: pickle GET unknown memo");
+                    PV_PUSH(p->memo[v32]);
+                }
+                break;
+            }
+            case 0x94: {
+                if (sp < 1) PV_FAIL("pt: pickle MEMOIZE underflow");
+                // CPython MEMOIZE stores at len(memo): the occupied count.
+                if (!_pv_memo_set(p, p->memo_count, stack[sp - 1])) PV_FAIL("pt: out of memory");
+                break;
+            }
+            case 'c': {
+                char* mod = NULL, *nm = NULL;
+                uint64_t mn = 0, nn = 0;
+                if (!_pc_line_str(p, &c, &mod, &mn) || !_pc_line_str(p, &c, &nm, &nn)) {
+                    free(mod); free(nm);
+                    PV_FAIL("pt: truncated pickle GLOBAL");
+                }
+                PVal* v = _pv_new(p, PV_GLOBAL);
+                if (!v) { free(mod); free(nm); PV_FAIL("pt: out of memory"); }
+                v->mod = mod;
+                v->name = nm;
+                PV_PUSH(v);
+                break;
+            }
+            case 0x93: {
+                if (sp < 2) PV_FAIL("pt: pickle STACK_GLOBAL underflow");
+                PVal* nm = stack[--sp];
+                PVal* mod = stack[--sp];
+                PVal* v = _pv_new(p, PV_GLOBAL);
+                if (!v) PV_FAIL("pt: out of memory");
+                v->mod = (mod && mod->kind == PV_STR) ? _pv_strndup((const uint8_t*)mod->s, mod->slen) : strdup("");
+                v->name = (nm && nm->kind == PV_STR) ? _pv_strndup((const uint8_t*)nm->s, nm->slen) : strdup("");
+                if (!v->mod || !v->name) PV_FAIL("pt: out of memory");
+                PV_PUSH(v);
+                break;
+            }
+            case 'R': {
+                if (sp < 2) PV_FAIL("pt: pickle REDUCE underflow");
+                PVal* args = stack[--sp];
+                PVal* callable = stack[--sp];
+                PVal* r = _pv_apply(p, callable, args, err, errcap);
+                if (!r) goto done;
+                PV_PUSH(r);
+                break;
+            }
+            case 'b': {
+                if (sp < 2) PV_FAIL("pt: pickle BUILD underflow");
+                PVal* state = stack[--sp];
+                PVal* obj = stack[sp - 1];
+                if (obj && obj->kind == PV_DICT) {
+                    PVal* items = state;
+                    if (state && state->kind == PV_TUPLE && state->n >= 2) items = state->items[1];
+                    if (items && (items->kind == PV_LIST || items->kind == PV_TUPLE)) {
+                        for (int64_t i = 0; i < items->n; i++) {
+                            PVal* pair = items->items[i];
+                            if (pair && pair->kind == PV_TUPLE && pair->n == 2)
+                                _pv_dict_set(obj, pair->items[0], pair->items[1]);
+                        }
+                    } else if (items && items->kind == PV_DICT) {
+                        for (int64_t i = 0; i + 1 < items->n; i += 2)
+                            _pv_dict_set(obj, items->items[i], items->items[i + 1]);
+                    }
+                }
+                break;
+            }
+            case 'i': {
+                char* mod = NULL, *nm = NULL;
+                uint64_t mn = 0, nn = 0;
+                if (!_pc_line_str(p, &c, &mod, &mn) || !_pc_line_str(p, &c, &nm, &nn)) {
+                    free(mod); free(nm);
+                    PV_FAIL("pt: truncated pickle INST");
+                }
+                int64_t mi = PV_MARK_FIND();
+                if (mi < 0) { free(mod); free(nm); PV_FAIL("pt: pickle INST without MARK"); }
+                PVal* args = _pv_new(p, PV_TUPLE);
+                PVal* callable = _pv_new(p, PV_GLOBAL);
+                if (!args || !callable) { free(mod); free(nm); PV_FAIL("pt: out of memory"); }
+                callable->mod = mod;
+                callable->name = nm;
+                for (int64_t i = mi + 1; i < sp; i++)
+                    if (!_pv_push_item(args, stack[i])) PV_FAIL("pt: out of memory");
+                sp = mi;
+                PVal* r = _pv_apply(p, callable, args, err, errcap);
+                if (!r) goto done;
+                PV_PUSH(r);
+                break;
+            }
+            case 'o': {
+                int64_t mi = PV_MARK_FIND();
+                if (mi < 0 || mi + 1 >= sp) PV_FAIL("pt: pickle OBJ bad stack");
+                PVal* callable = stack[mi + 1];
+                PVal* args = _pv_new(p, PV_TUPLE);
+                if (!args) PV_FAIL("pt: out of memory");
+                for (int64_t i = mi + 2; i < sp; i++)
+                    if (!_pv_push_item(args, stack[i])) PV_FAIL("pt: out of memory");
+                sp = mi;
+                PVal* r = _pv_apply(p, callable, args, err, errcap);
+                if (!r) goto done;
+                PV_PUSH(r);
+                break;
+            }
+            case 0x81: {
+                if (sp < 2) PV_FAIL("pt: pickle NEWOBJ underflow");
+                PVal* args = stack[--sp];
+                PVal* callable = stack[--sp];
+                PVal* r = _pv_apply(p, callable, args, err, errcap);
+                if (!r) goto done;
+                PV_PUSH(r);
+                break;
+            }
+            case 0x92: {
+                if (sp < 3) PV_FAIL("pt: pickle NEWOBJ_EX underflow");
+                sp--; // kwargs (unsupported content, ignored)
+                PVal* args = stack[--sp];
+                PVal* callable = stack[--sp];
+                PVal* r = _pv_apply(p, callable, args, err, errcap);
+                if (!r) goto done;
+                PV_PUSH(r);
+                break;
+            }
+            case 'P': {
+                if (c.pos >= c.len) PV_FAIL("pt: truncated pickle PERSISTENT_ID");
+                uint8_t peek = c.base[c.pos];
+                int line_like = (peek >= '0' && peek <= '9') || peek == '-' ||
+                                (peek >= 'a' && peek <= 'z') || (peek >= 'A' && peek <= 'Z') || peek == '_';
+                if (line_like) {
+                    const uint8_t* lp; uint64_t ln;
+                    if (!_pc_line(&c, &lp, &ln)) PV_FAIL("pt: truncated pickle PERSISTENT_ID");
+                    PVal* pid = _pv_new(p, PV_STR);
+                    if (!pid) PV_FAIL("pt: out of memory");
+                    pid->s = _pv_strndup(lp, ln);
+                    if (!pid->s) PV_FAIL("pt: out of memory");
+                    pid->slen = ln;
+                    PVal* st = _pv_storage_from_pid(p, pid, 0);
+                    if (!st) PV_FAIL("pt: out of memory");
+                    PV_PUSH(st);
+                } else {
+                    // Inline pickled pid object terminated by '\n': the
+                    // main loop converts it when the terminator is seen.
+                    pid_depth = sp;
+                }
+                break;
+            }
+            default: {
+                char buf[80];
+                snprintf(buf, sizeof(buf), "pt: unsupported pickle opcode 0x%02x", op);
+                PV_FAIL(buf);
+            }
+        }
+    }
+done:
+    free(stack);
+    if (ok) *result = result_v;
+    return ok;
+#undef PV_PUSH
+#undef PV_FAIL
+#undef PV_MARK_FIND
+}
+
+static int _pt_emit_tensor(KxTensorSource* src, PParser* p, ZipList* zip,
+                           const char* full_name, PVal* t, char* err, size_t errcap) {
+    (void)p;
+    PVal* storage = t->storage;
+    if (!storage || storage->kind != PV_STORAGE) {
+        _err(err, errcap, "pt: tensor has no storage reference");
+        return 0;
+    }
+    const uint8_t* sdata = NULL;
+    uint64_t slen = 0;
+    int inline_storage = 0;
+    if (storage->key) {
+        int idx = _zip_find_key(zip, storage->key);
+        if (idx < 0) {
+            _errf(err, errcap, "pt: storage entry missing for tensor (key %s)", storage->key);
+            return 0;
+        }
+        sdata = zip->e[idx].data;
+        slen = zip->e[idx].len;
+    } else if (storage->s) {
+        sdata = (const uint8_t*)storage->s;
+        slen = storage->slen;
+        inline_storage = 1;
+    } else {
+        _err(err, errcap, "pt: tensor storage has no key or inline data");
+        return 0;
+    }
+    int64_t ndim = t->ndim;
+    if (ndim < 0 || ndim > 8) { _err(err, errcap, "pt: tensor rank out of range"); return 0; }
+    __int128 numel128 = 1;
+    for (int64_t i = 0; i < ndim; i++) {
+        if (t->shape[i] < 0) { _err(err, errcap, "pt: negative tensor dim"); return 0; }
+        numel128 *= t->shape[i];
+    }
+    if (numel128 > ((__int128)1 << 40)) { _err(err, errcap, "pt: tensor too large"); return 0; }
+    uint64_t numel = (uint64_t)numel128;
+    int dtype = t->dtype_hint;
+    if (dtype == KXDT_UNKNOWN) {
+        // UntypedStorage without a typed hint: only an exact f32 fit is
+        // unambiguous enough to accept (the overwhelmingly common case).
+        __int128 need32 = (__int128)(t->offset >= 0 ? t->offset : -1) * 4 + numel128 * 4;
+        if (t->offset >= 0 && need32 == (__int128)slen) dtype = KXDT_F32;
+        else {
+            _err(err, errcap, "pt: tensor dtype unknown (untyped storage without hint)");
+            return 0;
+        }
+    }
+    int esz = _elem_size(dtype);
+    if (esz <= 0) {
+        char dbuf[64];
+        snprintf(dbuf, sizeof(dbuf), "pt: unsupported tensor dtype %d", dtype);
+        _err(err, errcap, dbuf);
+        return 0;
+    }
+    if (t->offset < 0) { _err(err, errcap, "pt: negative storage offset"); return 0; }
+    __int128 off_bytes128 = (__int128)t->offset * esz;
+    __int128 need128 = off_bytes128 + numel128 * esz;
+    if (need128 > (__int128)slen) {
+        _errf(err, errcap, "pt: tensor data out of storage bounds: %s", full_name);
+        return 0;
+    }
+    uint64_t off_bytes = (uint64_t)off_bytes128;
+    // Contiguity check when strides are present.
+    int contiguous = 1;
+    if (t->stride && ndim > 0) {
+        __int128 expect = 1;
+        for (int64_t i = ndim - 1; i >= 0; i--) {
+            if (t->shape[i] < 0 || t->stride[i] < 0) { contiguous = 0; break; }
+            if (t->shape[i] > 1 && (__int128)t->stride[i] != expect) contiguous = 0;
+            expect *= t->shape[i] > 0 ? t->shape[i] : 1;
+        }
+    }
+    const void* dataptr = NULL;
+    uint64_t nbytes = numel * (uint64_t)esz;
+    if (contiguous) {
+        // Zip entry offsets need not be element-aligned; consumers cast
+        // borrowed data to float*, so misaligned storage is copied to an
+        // owned aligned buffer instead of being borrowed.
+        int misaligned = esz > 1 && ((uintptr_t)(sdata + off_bytes) % (uintptr_t)esz) != 0;
+        if (inline_storage || misaligned) {
+            uint8_t* copy = (uint8_t*)malloc(nbytes ? (size_t)nbytes : 1);
+            if (!copy || !_src_own(src, copy)) { free(copy); _err(err, errcap, "out of memory"); return 0; }
+            if (nbytes) memcpy(copy, sdata + off_bytes, (size_t)nbytes);
+            dataptr = copy;
+        } else {
+            dataptr = sdata + off_bytes;
+        }
+    } else {
+        uint8_t* copy = (uint8_t*)malloc(nbytes ? (size_t)nbytes : 1);
+        if (!copy || !_src_own(src, copy)) { free(copy); _err(err, errcap, "out of memory"); return 0; }
+        uint8_t* dst = copy;
+        for (uint64_t flat = 0; flat < numel; flat++) {
+            uint64_t rem = flat;
+            __int128 src_elem = t->offset;
+            int64_t coords[8];
+            for (int64_t i = ndim - 1; i >= 0; i--) {
+                int64_t dim = t->shape[i] > 0 ? t->shape[i] : 1;
+                coords[i] = (int64_t)(rem % (uint64_t)dim);
+                rem /= (uint64_t)dim;
+            }
+            for (int64_t i = 0; i < ndim; i++) src_elem += (__int128)coords[i] * t->stride[i];
+            __int128 src_byte = src_elem * esz;
+            if (src_byte < 0 || src_byte + esz > (__int128)slen) {
+                _errf(err, errcap, "pt: strided tensor out of bounds: %s", full_name);
+                return 0;
+            }
+            memcpy(dst, sdata + (uint64_t)src_byte, (size_t)esz);
+            dst += esz;
+        }
+        dataptr = copy;
+    }
+    return _src_add_tensor(src, full_name, dtype, t->shape, ndim, dataptr, nbytes, err, errcap);
+}
+
+static int _pt_emit_dict(KxTensorSource* src, PParser* p, ZipList* zip,
+                         const char* prefix, PVal* d, int depth, char* err, size_t errcap) {
+    if (depth > 64) { _err(err, errcap, "pt: state_dict nesting too deep"); return 0; }
+    if (!d || d->kind != PV_DICT) {
+        _err(err, errcap, "pt: top-level pickle is not a state_dict");
+        return 0;
+    }
+    for (int64_t i = 0; i + 1 < d->n; i += 2) {
+        PVal* k = d->items[i];
+        PVal* v = d->items[i + 1];
+        if (!k || k->kind != PV_STR) {
+            _err(err, errcap, "pt: state_dict key is not a string");
+            return 0;
+        }
+        char full[2048];
+        size_t need = (prefix ? strlen(prefix) : 0) + 1 + strlen(k->s) + 1;
+        if (need > sizeof(full)) { _err(err, errcap, "pt: tensor name too long"); return 0; }
+        if (prefix && *prefix) snprintf(full, sizeof(full), "%s.%s", prefix, k->s);
+        else snprintf(full, sizeof(full), "%s", k->s);
+        if (v && v->kind == PV_TENSOR) {
+            if (!_pt_emit_tensor(src, p, zip, full, v, err, errcap)) return 0;
+        } else if (v && v->kind == PV_DICT) {
+            if (!_pt_emit_dict(src, p, zip, full, v, depth + 1, err, errcap)) return 0;
+        } else {
+            _errf(err, errcap, "pt: state_dict value is not a tensor: %s", full);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int _parse_pt(KxTensorSource* src, const char* path, char* err, size_t errcap) {
+    KxFileMap fm;
+    if (!_map_open(&fm, path, err, errcap)) return 0;
+    const uint8_t* base = (const uint8_t*)fm.map;
+    if (fm.len < 4 || memcmp(base, "PK\x03\x04", 4) != 0) {
+        _err(err, errcap, "pt: not a zip-format torch.save file (legacy .pt unsupported)");
+        _map_close(&fm);
+        return 0;
+    }
+    ZipList zip;
+    if (!_zip_parse(base, fm.len, &zip, err, errcap)) {
+        _map_close(&fm);
+        return 0;
+    }
+    int pkl_idx = -1;
+    for (int i = 0; i < zip.n; i++) {
+        if (_zip_ends_with(zip.e[i].name, "data.pkl")) { pkl_idx = i; break; }
+    }
+    if (pkl_idx < 0) {
+        _err(err, errcap, "pt: zip has no data.pkl entry (not a torch.save state_dict?)");
+        _zip_free(&zip);
+        _map_close(&fm);
+        return 0;
+    }
+    PParser parser;
+    memset(&parser, 0, sizeof(parser));
+    parser.zip = &zip;
+    PVal* result = NULL;
+    int ok = _pt_pickle_parse(&parser, zip.e[pkl_idx].data, zip.e[pkl_idx].len, &result, err, errcap);
+    if (ok) ok = _pt_emit_dict(src, &parser, &zip, "", result, 0, err, errcap);
+    _pv_free_all(&parser);
+    if (!ok) {
+        _zip_free(&zip);
+        _map_close(&fm);
+        return 0;
+    }
+    // Register the mmap (borrowed tensor bytes point into it) and take
+    // ownership of inflated entry buffers.
+    if (src->n_files >= src->files_cap) {
+        int ncap = src->files_cap ? src->files_cap * 2 : 4;
+        KxFileMap* nf = (KxFileMap*)realloc(src->files, (size_t)ncap * sizeof(KxFileMap));
+        if (!nf) {
+            _err(err, errcap, "out of memory");
+            _zip_free(&zip);
+            _map_close(&fm);
+            return 0;
+        }
+        src->files = nf;
+        src->files_cap = ncap;
+    }
+    src->files[src->n_files++] = fm;
+    for (int i = 0; i < zip.n; i++) {
+        if (zip.e[i].owned) {
+            if (!_src_own(src, zip.e[i].owned)) {
+                _err(err, errcap, "out of memory");
+                zip.e[i].owned = NULL;
+                _zip_free(&zip);
+                return 0;
+            }
+            zip.e[i].owned = NULL;
+        }
+    }
+    _zip_free(&zip);
+    return 1;
 }
 
 // ---- open dispatch -------------------------------------------------------------------------
@@ -750,6 +2130,17 @@ int kx_source_open(const char* path, KxTensorSource** out, char* err, size_t err
             if (src && _parse_gguf(src, full, err, errcap)) { *out = src; return 1; }
             goto fail;
         }
+        {
+            static const char* pt_names[] = {"pytorch_model.bin", "model.pt", "model.pth", "weights.pt"};
+            for (size_t pi2 = 0; pi2 < sizeof(pt_names) / sizeof(pt_names[0]); pi2++) {
+                _join(full, sizeof(full), path, pt_names[pi2]);
+                if (_path_exists(full)) {
+                    src = _src_new("pytorch");
+                    if (src && _parse_pt(src, full, err, errcap)) { *out = src; return 1; }
+                    goto fail;
+                }
+            }
+        }
         // sole *.gguf in directory
         {
             DIR* d = opendir(path);
@@ -771,7 +2162,7 @@ int kx_source_open(const char* path, KxTensorSource** out, char* err, size_t err
                 if (src && _parse_gguf(src, found, err, errcap)) { *out = src; return 1; }
                 goto fail;
             }
-            _err(err, errcap, "directory contains no model.safetensors / weights.kx / *.gguf");
+            _err(err, errcap, "directory contains no model.safetensors / weights.kx / *.gguf / *.pt");
             return 0;
         }
     }
@@ -795,6 +2186,14 @@ int kx_source_open(const char* path, KxTensorSource** out, char* err, size_t err
             goto fail;
         }
         size_t plen = strlen(path);
+        if (memcmp(magic, "PK\x03\x04", 4) == 0 &&
+            ((plen > 3 && strcmp(path + plen - 3, ".pt") == 0) ||
+             (plen > 4 && strcmp(path + plen - 4, ".pth") == 0) ||
+             (plen > 4 && strcmp(path + plen - 4, ".bin") == 0))) {
+            src = _src_new("pytorch");
+            if (src && _parse_pt(src, path, err, errcap)) { *out = src; return 1; }
+            goto fail;
+        }
         if (plen > 5 && strcmp(path + plen - 5, ".json") == 0) {
             // sharded index by path: dir = parent
             char dirtmp[4096];
@@ -836,6 +2235,8 @@ void kx_source_close(KxTensorSource* src) {
         }
     }
     free(src->kvs);
+    for (int i = 0; i < src->n_owned; i++) free(src->owned[i]);
+    free(src->owned);
     free(src);
 }
 
@@ -1181,6 +2582,164 @@ int kx_write_native(const char* path, const char* config_json,
     }
     free(tmp);
     return 1;
+}
+
+
+
+int64_t kx_save_native4(const char* path, const char* config_json,
+                        const char* n1, void* t1, const char* n2, void* t2,
+                        const char* n3, void* t3, const char* n4, void* t4) {
+    if (!path) { fprintf(stderr, "kx_save_native4: invalid path\n"); return 0; }
+    const char* names[4] = {n1, n2, n3, n4};
+    void* tensors[4] = {t1, t2, t3, t4};
+    KxWriteTensor wt[4];
+    int n = 0;
+    for (int i = 0; i < 4; i++) {
+        if (!names[i] || !names[i][0]) continue;
+        FlintTensor* t = (FlintTensor*)tensors[i];
+        if (!t || t->ndim < 0 || t->ndim > 8) {
+            fprintf(stderr, "kx_save_native4: bad tensor for name %s\n", names[i]);
+            return 0;
+        }
+        for (int j = 0; j < n; j++) {
+            if (strcmp(wt[j].name, names[i]) == 0) {
+                fprintf(stderr, "kx_save_native4: duplicate tensor name %s\n", names[i]);
+                return 0;
+            }
+        }
+        wt[n].name = names[i];
+        wt[n].dtype = (t->dtype == FLT_F32) ? KXDT_F32 : KXDT_F64;
+        wt[n].shape = t->shape;
+        wt[n].ndim = t->ndim;
+        wt[n].data = (t->dtype == FLT_F32) ? (const void*)t->data32 : (const void*)t->data;
+        n++;
+    }
+    if (n == 0) { fprintf(stderr, "kx_save_native4: no tensors given\n"); return 0; }
+    char errbuf[256];
+    errbuf[0] = 0;
+    int ok = kx_write_native(path, (config_json && config_json[0]) ? config_json : NULL,
+                             wt, n, errbuf, sizeof(errbuf));
+    if (!ok) fprintf(stderr, "kx_save_native4: %s\n", errbuf[0] ? errbuf : "write failed");
+    return ok ? 1 : 0;
+}
+
+// ---- named state_dict save/load (Batch 12) ---------------------------------
+// Registry arrays are FlintValue arrays: names (strings) parallel to
+// tensors (i64 pointer bits). Save bundles them into one atomic KXCF
+// file with an embedded config; load copies by name into existing
+// parameter tensors (strict: every name must exist with equal shape,
+// dense dtypes only; element values convert across dtypes).
+static double _sd_f16(uint16_t h) {
+    uint32_t sign = (h >> 15) & 1;
+    uint32_t exp = (h >> 10) & 0x1f;
+    uint32_t frac = h & 0x3ff;
+    double v;
+    if (exp == 0) v = (double)frac * 5.9604644775390625e-08; // subnormal: frac * 2^-24
+    else if (exp == 31) v = frac ? NAN : INFINITY;
+    else v = (1.0 + (double)frac / 1024.0) * exp2((double)exp - 15.0);
+    return sign ? -v : v;
+}
+static double _sd_elem(int dtype, const uint8_t* p) {
+    switch (dtype) {
+        case KXDT_F32: { float v; memcpy(&v, p, 4); return v; }
+        case KXDT_F64: { double v; memcpy(&v, p, 8); return v; }
+        case KXDT_F16: { uint16_t v; memcpy(&v, p, 2); return _sd_f16(v); }
+        case KXDT_BF16: { uint16_t h; memcpy(&h, p, 2); uint32_t bits = (uint32_t)h << 16; float v; memcpy(&v, &bits, 4); return v; }
+        case KXDT_I8: { int8_t v; memcpy(&v, p, 1); return v; }
+        case KXDT_U8: { uint8_t v; memcpy(&v, p, 1); return v; }
+        case KXDT_I32: { int32_t v; memcpy(&v, p, 4); return v; }
+        case KXDT_I64: { int64_t v; memcpy(&v, p, 8); return v; }
+        default: return NAN;
+    }
+}
+int64_t kx_save_state_dict(const char* path, const char* config_json,
+                           void* names_arr_v, void* tensors_arr_v) {
+    FlintValue* names_arr = (FlintValue*)names_arr_v;
+    FlintValue* tensors_arr = (FlintValue*)tensors_arr_v;
+    if (!path || !names_arr || !tensors_arr) { fprintf(stderr, "kx_save_state_dict: invalid args\n"); return 0; }
+    int64_t n = flint_value_len(names_arr);
+    if (n <= 0 || n != flint_value_len(tensors_arr)) { fprintf(stderr, "kx_save_state_dict: name/tensor count mismatch\n"); return 0; }
+    KxWriteTensor* wt = (KxWriteTensor*)calloc((size_t)n, sizeof(KxWriteTensor));
+    if (!wt) return 0;
+    int ok = 1;
+    for (int64_t i = 0; ok && i < n; i++) {
+        const char* name = flint_value_as_str(flint_value_at(names_arr, i), NULL);
+        FlintTensor* t = (FlintTensor*)(uintptr_t)flint_value_as_i64(flint_value_at(tensors_arr, i), 0);
+        if (!name || !name[0] || !t || t->ndim < 0 || t->ndim > 8) {
+            fprintf(stderr, "kx_save_state_dict: bad entry %lld\n", (long long)i);
+            ok = 0;
+            break;
+        }
+        for (int64_t j = 0; j < i; j++) {
+            if (strcmp(wt[j].name, name) == 0) {
+                fprintf(stderr, "kx_save_state_dict: duplicate name %s\n", name);
+                ok = 0;
+                break;
+            }
+        }
+        if (!ok) break;
+        wt[i].name = name;
+        wt[i].dtype = (t->dtype == FLT_F32) ? KXDT_F32 : KXDT_F64;
+        wt[i].shape = t->shape;
+        wt[i].ndim = t->ndim;
+        wt[i].data = (t->dtype == FLT_F32) ? (const void*)t->data32 : (const void*)t->data;
+    }
+    if (ok) {
+        char errbuf[256];
+        errbuf[0] = 0;
+        ok = kx_write_native(path, (config_json && config_json[0]) ? config_json : NULL,
+                             wt, (int)n, errbuf, sizeof(errbuf));
+        if (!ok) fprintf(stderr, "kx_save_state_dict: %s\n", errbuf[0] ? errbuf : "write failed");
+    }
+    free(wt);
+    return ok ? 1 : 0;
+}
+int64_t kx_load_state_dict(const char* path, void* names_arr_v, void* tensors_arr_v) {
+    FlintValue* names_arr = (FlintValue*)names_arr_v;
+    FlintValue* tensors_arr = (FlintValue*)tensors_arr_v;
+    if (!path || !names_arr || !tensors_arr) { fprintf(stderr, "kx_load_state_dict: invalid args\n"); return -1; }
+    int64_t n = flint_value_len(names_arr);
+    if (n <= 0 || n != flint_value_len(tensors_arr)) { fprintf(stderr, "kx_load_state_dict: name/tensor count mismatch\n"); return -1; }
+    char errbuf[256];
+    errbuf[0] = 0;
+    KxTensorSource* src = NULL;
+    if (!kx_source_open(path, &src, errbuf, sizeof(errbuf))) {
+        fprintf(stderr, "kx_load_state_dict: %s\n", errbuf[0] ? errbuf : "open failed");
+        return -1;
+    }
+    int64_t loaded = 0;
+    for (int64_t i = 0; i < n; i++) {
+        const char* name = flint_value_as_str(flint_value_at(names_arr, i), NULL);
+        FlintTensor* t = (FlintTensor*)(uintptr_t)flint_value_as_i64(flint_value_at(tensors_arr, i), 0);
+        int idx = name ? kx_source_find(src, name) : -1;
+        const KxTensorInfo* ti = idx >= 0 ? kx_source_tensor(src, idx) : NULL;
+        int esz = ti ? _elem_size(ti->dtype) : 0;
+        if (!name || !t || !ti || esz <= 0 || ti->ndim != t->ndim) {
+            fprintf(stderr, "kx_load_state_dict: missing/mismatched tensor %s\n", name ? name : "(null)");
+            kx_source_close(src);
+            return -1;
+        }
+        __int128 numel = 1;
+        for (int64_t d = 0; d < ti->ndim; d++) {
+            if (ti->shape[d] != t->shape[d]) numel = -1;
+            numel *= ti->shape[d];
+        }
+        if (ti->ndim == 0) numel = 1;
+        if (numel != t->size || (__int128)ti->nbytes != numel * esz) {
+            fprintf(stderr, "kx_load_state_dict: shape mismatch for %s\n", name);
+            kx_source_close(src);
+            return -1;
+        }
+        const uint8_t* base = (const uint8_t*)ti->data;
+        for (int64_t e = 0; e < t->size; e++) {
+            double v = _sd_elem(ti->dtype, base + (uint64_t)e * (uint64_t)esz);
+            if (t->dtype == FLT_F32) t->data32[e] = (float)v;
+            else t->data[e] = v;
+        }
+        loaded++;
+    }
+    kx_source_close(src);
+    return loaded;
 }
 
 int64_t kx_source_meta_arr_len(KxTensorSource* src, const char* key) {

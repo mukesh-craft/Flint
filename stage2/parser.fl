@@ -581,6 +581,54 @@ fn p_alias(name: str) -> str {
     if name == "atomic_sub" {
         return "flint_atomic_sub"
     }
+    if name == "atomic_swap" {
+        return "flint_atomic_swap"
+    }
+    if name == "atomic_fetch_or" {
+        return "flint_atomic_fetch_or"
+    }
+    if name == "atomic_fetch_and" {
+        return "flint_atomic_fetch_and"
+    }
+    if name == "atomic_fetch_xor" {
+        return "flint_atomic_fetch_xor"
+    }
+    if name == "atomic_fetch_min" {
+        return "flint_atomic_fetch_min"
+    }
+    if name == "atomic_fetch_max" {
+        return "flint_atomic_fetch_max"
+    }
+    if name == "atomic_get_ord" {
+        return "flint_atomic_get_ord"
+    }
+    if name == "atomic_set_ord" {
+        return "flint_atomic_set_ord"
+    }
+    if name == "atomic_add_ord" {
+        return "flint_atomic_add_ord"
+    }
+    if name == "atomic_sub_ord" {
+        return "flint_atomic_sub_ord"
+    }
+    if name == "atomic_swap_ord" {
+        return "flint_atomic_swap_ord"
+    }
+    if name == "atomic_cas_ord" {
+        return "flint_atomic_cas_ord"
+    }
+    if name == "async_spawn" {
+        return "flint_async_spawn"
+    }
+    if name == "async_await" {
+        return "flint_await"
+    }
+    if name == "async_done" {
+        return "flint_async_done"
+    }
+    if name == "parallel_reduce" {
+        return "flint_parallel_reduce"
+    }
     if name == "base32_encode" {
         return "flint_base32_encode"
     }
@@ -5198,6 +5246,54 @@ fn pp_unalias(name: str) -> str {
     }
     if name == "flint_atomic_sub" {
         return "atomic_sub"
+    }
+    if name == "flint_atomic_swap" {
+        return "atomic_swap"
+    }
+    if name == "flint_atomic_fetch_or" {
+        return "atomic_fetch_or"
+    }
+    if name == "flint_atomic_fetch_and" {
+        return "atomic_fetch_and"
+    }
+    if name == "flint_atomic_fetch_xor" {
+        return "atomic_fetch_xor"
+    }
+    if name == "flint_atomic_fetch_min" {
+        return "atomic_fetch_min"
+    }
+    if name == "flint_atomic_fetch_max" {
+        return "atomic_fetch_max"
+    }
+    if name == "flint_atomic_get_ord" {
+        return "atomic_get_ord"
+    }
+    if name == "flint_atomic_set_ord" {
+        return "atomic_set_ord"
+    }
+    if name == "flint_atomic_add_ord" {
+        return "atomic_add_ord"
+    }
+    if name == "flint_atomic_sub_ord" {
+        return "atomic_sub_ord"
+    }
+    if name == "flint_atomic_swap_ord" {
+        return "atomic_swap_ord"
+    }
+    if name == "flint_atomic_cas_ord" {
+        return "atomic_cas_ord"
+    }
+    if name == "flint_async_spawn" {
+        return "async_spawn"
+    }
+    if name == "flint_await" {
+        return "async_await"
+    }
+    if name == "flint_async_done" {
+        return "async_done"
+    }
+    if name == "flint_parallel_reduce" {
+        return "parallel_reduce"
     }
     if name == "flint_base32_encode" {
         return "base32_encode"

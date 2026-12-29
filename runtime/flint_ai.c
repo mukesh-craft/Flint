@@ -420,6 +420,15 @@ FATensor* fa_sigmoid(FArena* a, FATensor* x) {
     return out;
 }
 
+FATensor* fa_tanh(FArena* a, FATensor* x) {
+    FATensor* out = fa_create_like(a, x);
+    for (int64_t i = 0; i < x->size; i++) {
+        double v = x->data[_flat_idx(x, i)];
+        out->data[_flat_idx(out, i)] = tanh(v);
+    }
+    return out;
+}
+
 FATensor* fa_add(FArena* a, FATensor* x, FATensor* y) {
     // Simple broadcast: assume compatible shapes
     FATensor* out = fa_create_like(a, x->size >= y->size ? x : y);
@@ -663,8 +672,10 @@ FATensor* fa_linear(FArena* a, FATensor* x, FATensor* w, FATensor* bias,
         return act;
     }
     if (activation && strcmp(activation, "tanh") == 0) {
-        // fa_tanh not implemented — use sigmoid for now
-        return out;
+        return fa_tanh(a, out);
+    }
+    if (activation) {
+        fprintf(stderr, "fa_linear: unknown activation '%s', using identity\n", activation);
     }
     return out;
 }
@@ -745,10 +756,17 @@ void fcheckpoint_record(FATensor** inputs, int n_in,
 }
 
 void fcheckpoint_backward(FArena* a) {
-    // For now, stub — real implementation would:
-    // 1. Walk checkpoints in reverse
-    // 2. Restore inputs from checkpoint
-    // 3. Re-run forward
-    // 4. Compute gradients
-    (void)a;
+    // Activation checkpointing: during backward, rematerialize each
+    // segment by re-running its forward from the recorded inputs, newest
+    // segment first (the list head is the most recent record). Gradient
+    // accumulation itself is the autograd tape's job (ag_backward), which
+    // operates on the activations this recomputation restores.
+    for (FCheckpoint* cp = _checkpoint_list; cp; cp = cp->next) {
+        if (cp->forward_fn) {
+            cp->forward_fn((void**)cp->inputs, (void**)cp->outputs, a);
+        }
+        for (int i = 0; i < cp->n_outputs; i++) {
+            if (cp->outputs[i]) cp->outputs[i]->is_checkpoint = 0;
+        }
+    }
 }

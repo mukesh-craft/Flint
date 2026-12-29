@@ -403,14 +403,14 @@ mod tests {
 
     /// The hex the module left in its output buffer.
     fn out() -> String {
-        unsafe { std::ffi::CStr::from_ptr(core::ptr::addr_of!(OUT_HEX) as *const u8) }
+        unsafe { std::ffi::CStr::from_ptr(core::ptr::addr_of!(OUT_HEX) as *const std::ffi::c_char) }
             .to_str()
             .unwrap()
             .to_string()
     }
 
     fn err() -> String {
-        unsafe { std::ffi::CStr::from_ptr(core::ptr::addr_of!(ERR) as *const u8) }
+        unsafe { std::ffi::CStr::from_ptr(core::ptr::addr_of!(ERR) as *const std::ffi::c_char) }
             .to_str()
             .unwrap()
             .to_string()
@@ -427,11 +427,11 @@ mod tests {
         let _serialized = serialized();
         // FIPS 180-4 vectors. A wrong implementation cannot pass by accident.
         assert_eq!(
-            ok(flint_sha256_hex(c("").as_ptr())),
+            ok(flint_sha256_hex(c("").as_ptr() as *const u8)),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         assert_eq!(
-            ok(flint_sha256_hex(c("abc").as_ptr())),
+            ok(flint_sha256_hex(c("abc").as_ptr() as *const u8)),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
@@ -443,7 +443,7 @@ mod tests {
         let key = c("Jefe");
         let data = c("what do ya want for nothing?");
         assert_eq!(
-            ok(flint_hmac_sha256_hex(key.as_ptr(), data.as_ptr())),
+            ok(flint_hmac_sha256_hex(key.as_ptr() as *const u8, data.as_ptr() as *const u8)),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
     }
@@ -460,7 +460,7 @@ mod tests {
         let key = c("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
         let iv = c("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
         let pt = c("6bc1bee22e409f96e93d7e117393172a");
-        let ciphertext = ok(flint_aes256_ctr_crypt_hex(key.as_ptr(), iv.as_ptr(), pt.as_ptr()));
+        let ciphertext = ok(flint_aes256_ctr_crypt_hex(key.as_ptr() as *const u8, iv.as_ptr() as *const u8, pt.as_ptr() as *const u8));
         assert_eq!(
             ciphertext,
             "3dbd1ec03b7273016cffbf25f106fc343f575af9640428376300bf0fbe5249f5"
@@ -481,12 +481,12 @@ mod tests {
         let nonce = c("000000000000000000000000");
         let aad = c("header");
         let pt = c("attack at dawn");
-        let sealed = ok(flint_aes256_gcm_encrypt_hex(key.as_ptr(), nonce.as_ptr(), aad.as_ptr(), pt.as_ptr()));
+        let sealed = ok(flint_aes256_gcm_encrypt_hex(key.as_ptr() as *const u8, nonce.as_ptr() as *const u8, aad.as_ptr() as *const u8, pt.as_ptr() as *const u8));
         // ciphertext plus the 16-byte tag, hex encoded
         assert_eq!(sealed.len(), (pt.as_bytes().len() + 16) * 2);
 
         let ct = c(&sealed);
-        let plain = ok(flint_aes256_gcm_decrypt_hex(key.as_ptr(), nonce.as_ptr(), aad.as_ptr(), ct.as_ptr()));
+        let plain = ok(flint_aes256_gcm_decrypt_hex(key.as_ptr() as *const u8, nonce.as_ptr() as *const u8, aad.as_ptr() as *const u8, ct.as_ptr() as *const u8));
         assert_eq!(
             String::from_utf8(
                 (0..plain.len() / 2)
@@ -504,7 +504,7 @@ mod tests {
         let key = c("0000000000000000000000000000000000000000000000000000000000000000");
         let nonce = c("000000000000000000000000");
         let pt = c("secret");
-        let sealed = ok(flint_aes256_gcm_encrypt_hex(key.as_ptr(), nonce.as_ptr(), core::ptr::null(), pt.as_ptr()));
+        let sealed = ok(flint_aes256_gcm_encrypt_hex(key.as_ptr() as *const u8, nonce.as_ptr() as *const u8, core::ptr::null(), pt.as_ptr() as *const u8));
 
         let mut tampered = sealed.clone();
         let last = tampered.len() - 1;
@@ -513,7 +513,7 @@ mod tests {
 
         let t = c(&tampered);
         assert_eq!(
-            flint_aes256_gcm_decrypt_hex(key.as_ptr(), nonce.as_ptr(), core::ptr::null(), t.as_ptr()),
+            flint_aes256_gcm_decrypt_hex(key.as_ptr() as *const u8, nonce.as_ptr() as *const u8, core::ptr::null(), t.as_ptr() as *const u8),
             -1
         );
         assert!(err().contains("authentication failed"), "{}", err());
@@ -526,10 +526,10 @@ mod tests {
         let nonce = c("000000000000000000000000");
         let other = c("000000000000000000000001");
         let pt = c("secret");
-        let sealed = ok(flint_aes256_gcm_encrypt_hex(key.as_ptr(), nonce.as_ptr(), core::ptr::null(), pt.as_ptr()));
+        let sealed = ok(flint_aes256_gcm_encrypt_hex(key.as_ptr() as *const u8, nonce.as_ptr() as *const u8, core::ptr::null(), pt.as_ptr() as *const u8));
         let ct = c(&sealed);
         assert_eq!(
-            flint_aes256_gcm_decrypt_hex(key.as_ptr(), other.as_ptr(), core::ptr::null(), ct.as_ptr()),
+            flint_aes256_gcm_decrypt_hex(key.as_ptr() as *const u8, other.as_ptr() as *const u8, core::ptr::null(), ct.as_ptr() as *const u8),
             -1
         );
     }
@@ -541,10 +541,10 @@ mod tests {
         let nonce = c("000000000000000000000000");
         let aad = c("header");
         let other_aad = c("tampered");
-        let sealed = ok(flint_aes256_gcm_encrypt_hex(key.as_ptr(), nonce.as_ptr(), aad.as_ptr(), c("body").as_ptr()));
+        let sealed = ok(flint_aes256_gcm_encrypt_hex(key.as_ptr() as *const u8, nonce.as_ptr() as *const u8, aad.as_ptr() as *const u8, c("body").as_ptr() as *const u8));
         let ct = c(&sealed);
         assert_eq!(
-            flint_aes256_gcm_decrypt_hex(key.as_ptr(), nonce.as_ptr(), other_aad.as_ptr(), ct.as_ptr()),
+            flint_aes256_gcm_decrypt_hex(key.as_ptr() as *const u8, nonce.as_ptr() as *const u8, other_aad.as_ptr() as *const u8, ct.as_ptr() as *const u8),
             -1
         );
     }
@@ -567,7 +567,7 @@ mod tests {
         let iv = c("00000000000000000000000000000000");
         let data = c("00");
         assert_eq!(
-            flint_aes256_ctr_crypt_hex(short_key.as_ptr(), iv.as_ptr(), data.as_ptr()),
+            flint_aes256_ctr_crypt_hex(short_key.as_ptr() as *const u8, iv.as_ptr() as *const u8, data.as_ptr() as *const u8),
             -1
         );
         assert!(err().contains("key must be 32 bytes"), "{}", err());
@@ -580,7 +580,7 @@ mod tests {
         let iv = c("00000000000000000000000000000000");
         let data = c("00");
         assert_eq!(
-            flint_aes256_ctr_crypt_hex(key.as_ptr(), iv.as_ptr(), data.as_ptr()),
+            flint_aes256_ctr_crypt_hex(key.as_ptr() as *const u8, iv.as_ptr() as *const u8, data.as_ptr() as *const u8),
             -1
         );
         assert!(err().contains("hex"), "{}", err());
@@ -595,13 +595,13 @@ mod tests {
         let mut buf: Vec<u8> = vec![b'a'; 64];
         buf.push(0);
         assert_eq!(
-            ok(flint_sha256_hex(buf.as_ptr())),
+            ok(flint_sha256_hex(buf.as_ptr() as *const u8)),
             ok_sha(std::str::from_utf8(&buf[..64]).unwrap())
         );
     }
 
     /// SHA-256 of an ASCII string via the FFI, for comparison above.
     fn ok_sha(s: &str) -> String {
-        ok(flint_sha256_hex(c(s).as_ptr()))
+        ok(flint_sha256_hex(c(s).as_ptr() as *const u8))
     }
 }

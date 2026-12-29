@@ -47,6 +47,9 @@ extern int         kx_metal_mul_f32(uint32_t n, const float* a, const float* b,
                                     float* o) FLINT_WEAK_IMPORT;
 extern int         kx_metal_div_f32(uint32_t n, const float* a, const float* b,
                                     float* o) FLINT_WEAK_IMPORT;
+extern int         kx_metal_sdpa2d_f32(uint32_t Tq, uint32_t Tk, uint32_t Dq, uint32_t Dk, uint32_t hd,
+                                          const float* Q, const float* K, const float* V,
+                                          const float* Mask, float* O) FLINT_WEAK_IMPORT;
 extern int         kx_metal_unary_bwd_ex(uint32_t n, const float* grad,
                                          const float* x, float* out,
                                          int mode, float aux) FLINT_WEAK_IMPORT;
@@ -318,6 +321,42 @@ int flint_metal_matmul_gradB(const double* grad, const double* av,
         if (kx_metal_last_gpu_ms) g_gpuMs += kx_metal_last_gpu_ms();
     }
     free(gf); free(af); free(of);
+    return ok;
+}
+
+// Batch 12: fused SDPA forward on Metal for all-f32 tape attention
+// (2-D projections, optional f32 mask). Returns 1 when served.
+// Backward stays on the CPU tape rules (snapshots are f64).
+int flint_metal_attention(void* q_, void* k_, void* v_, void* mask_, void* out_, int64_t hd) {
+    FlintTensor* q = (FlintTensor*)q_;
+    FlintTensor* k = (FlintTensor*)k_;
+    FlintTensor* v = (FlintTensor*)v_;
+    FlintTensor* mask = (FlintTensor*)mask_;
+    FlintTensor* out = (FlintTensor*)out_;
+    if (!_resolved() || kx_metal_sdpa2d_f32 == NULL) return 0;
+    if (!q || !k || !v || !out) return 0;
+    if (q->dtype != FLT_F32 || k->dtype != FLT_F32 || v->dtype != FLT_F32 || out->dtype != FLT_F32) return 0;
+    if (q->ndim != 2 || k->ndim != 2 || v->ndim != 2 || out->ndim != 2) return 0;
+    if (hd <= 0 || hd > 128) return 0;
+    int64_t Tq = q->shape[0], Dq = q->shape[1];
+    int64_t Tk = k->shape[0], Dk = k->shape[1];
+    if (v->shape[0] != Tk || v->shape[1] != Dk) return 0;
+    if (out->shape[0] != Tq || out->shape[1] != Dq) return 0;
+    if ((Dq % hd) != 0 || (Dk % hd) != 0) return 0;
+    int64_t Hq = Dq / hd, Hk = Dk / hd;
+    if (Hk <= 0 || (Hq % Hk) != 0) return 0;
+    if (mask) {
+        if (mask->dtype != FLT_F32 || mask->ndim != 2 || mask->shape[0] != Tq || mask->shape[1] != Tk) return 0;
+    }
+    __int128 work = (__int128)Tq * Tk * Dq;
+    if (work < _bwdMinElems()) return 0;
+    int ok = kx_metal_sdpa2d_f32((uint32_t)Tq, (uint32_t)Tk, (uint32_t)Dq, (uint32_t)Dk, (uint32_t)hd,
+                                  q->data32, k->data32, v->data32,
+                                  mask ? mask->data32 : NULL, out->data32);
+    if (ok) {
+        g_calls++;
+        if (kx_metal_last_gpu_ms) g_gpuMs += kx_metal_last_gpu_ms();
+    }
     return ok;
 }
 

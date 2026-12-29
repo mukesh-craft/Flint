@@ -185,7 +185,7 @@ static JVal* _mm_read_config(const char* path) {
         if (!buf) { fclose(f); return NULL; }
         if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); continue; }
         fclose(f);
-        JVal* dom = json_parse(buf, (size_t)sz);
+        JVal* dom = flint_json_parse_dom(buf, (size_t)sz);
         free(buf);
         if (dom) return dom;
     }

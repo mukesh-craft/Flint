@@ -83,7 +83,7 @@ fn flint_set_err(err: i64) {
 #[cfg(test)]
 fn flint_panic(msg: *const u8) -> ! {
     // SAFETY: the caller always passes a NUL-terminated buffer.
-    let text = unsafe { core::ffi::CStr::from_ptr(msg) };
+    let text = unsafe { core::ffi::CStr::from_ptr(msg as *const core::ffi::c_char) };
     panic!("{}", text.to_string_lossy());
 }
 

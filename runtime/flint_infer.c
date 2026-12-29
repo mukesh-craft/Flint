@@ -239,7 +239,7 @@ static Tokenizer* _tok_load_json(const char* path) {
     if (!text) { fclose(f); return NULL; }
     if (fread(text, 1, (size_t)fsz, f) != (size_t)fsz) { free(text); fclose(f); return NULL; }
     fclose(f);
-    JVal* dom = json_parse(text, (size_t)fsz);
+    JVal* dom = flint_json_parse_dom(text, (size_t)fsz);
     free(text);
     if (!dom) return NULL;
     const JVal* model = json_obj_get(dom, "model");
@@ -2418,7 +2418,11 @@ static int64_t _cfg_i64(const JVal* cfg, KxTensorSource* src, const char* jkey,
         const JVal* v = json_obj_get(cfg, jkey);
         if (v && v->type == J_NUM) return (int64_t)v->num;
     }
-    int64_t r = kx_source_meta_i64(src, gkey, INT64_MIN);
+    // Embedded JSON config (KXCF meta / safetensors __metadata__) uses
+    // the JSON keys; GGUF keys are the fallback spelling.
+    int64_t r = kx_source_meta_i64(src, jkey, INT64_MIN);
+    if (r != INT64_MIN) return r;
+    r = kx_source_meta_i64(src, gkey, INT64_MIN);
     if (r != INT64_MIN) return r;
     return dflt;
 }
@@ -2428,6 +2432,8 @@ static double _cfg_f64(const JVal* cfg, KxTensorSource* src, const char* jkey,
         const JVal* v = json_obj_get(cfg, jkey);
         if (v && v->type == J_NUM) return v->num;
     }
+    double rj = kx_source_meta_f64(src, jkey, NAN);
+    if (!isnan(rj)) return rj;
     return kx_source_meta_f64(src, gkey, dflt);
 }
 static int _cfg_bool(const JVal* cfg, KxTensorSource* src, const char* jkey,
@@ -2436,6 +2442,8 @@ static int _cfg_bool(const JVal* cfg, KxTensorSource* src, const char* jkey,
         const JVal* v = json_obj_get(cfg, jkey);
         if (v && v->type == J_BOOL) return (int)v->num;
     }
+    int64_t rj = kx_source_meta_i64(src, jkey, INT64_MIN);
+    if (rj != INT64_MIN) return (int)rj;
     return (int)kx_source_meta_i64(src, gkey, dflt);
 }
 
@@ -2460,7 +2468,7 @@ static JVal* _read_json_file(const char* path) {
     if (!buf) { fclose(f); return NULL; }
     if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { free(buf); fclose(f); return NULL; }
     fclose(f);
-    JVal* dom = json_parse(buf, (size_t)sz);
+    JVal* dom = flint_json_parse_dom(buf, (size_t)sz);
     free(buf);
     return dom;
 }
@@ -3055,6 +3063,10 @@ KxModel* kx_model_load(const char* path, const char* quant, const char* device) 
             snprintf(archbuf, sizeof(archbuf), "%s", json_as_str(json_obj_get(cfg, "arch"), ""));
         if (!archbuf[0])
             snprintf(archbuf, sizeof(archbuf), "%s", json_as_str(json_obj_get(cfg, "architecture"), ""));
+    }
+    if (!archbuf[0] && kx_source_meta_arr_len(src, "architectures") > 0) {
+        const char* arch0 = kx_source_meta_str_at(src, "architectures", 0);
+        if (arch0) snprintf(archbuf, sizeof(archbuf), "%s", arch0);
     }
     if (!archbuf[0])
         snprintf(archbuf, sizeof(archbuf), "%s", kx_source_meta_str(src, "general.architecture", ""));
@@ -3994,7 +4006,7 @@ int kx_model_serve(KxModel* m, int64_t port) {
                 (len == 14 || req[14] == ' ' || req[14] == '?')) is_post_generate = 1;
             const char* jtext = req + hdr_end + 4;
             size_t jlen = (size_t)content_length;
-            JVal* dom = is_post_generate ? json_parse(jtext, jlen) : NULL;
+            JVal* dom = is_post_generate ? flint_json_parse_dom(jtext, jlen) : NULL;
             const char* prompt = dom ? json_as_str(json_obj_get(dom, "prompt"), NULL) : NULL;
             if (!is_post_generate) {
                 status = 404; status_text = "Not Found";

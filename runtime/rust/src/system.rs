@@ -306,9 +306,40 @@ pub extern "C" fn flint_system_memory_free() -> i64 {
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        // macOS has no cheap "available" figure; vm_stat parsing needs
-        // privileges we do not assume, so report unknown rather than guess.
-        set_error("system: available memory is not available on macOS");
+        // Available memory on macOS = (free_count + inactive_count) pages:
+        // inactive pages are reclaimable without disk I/O, the closest
+        // analogue of Linux MemAvailable. Speculative pages are already
+        // counted inside free_count (mach/vm_statistics.h), so they are not
+        // added again. HOST_VM_INFO64_REV1_COUNT (= offsetof(swapped_count)
+        // / sizeof(integer_t) = 38) is a documented accepted buffer size.
+        let mut stats = [0u32; 38];
+        let mut count = stats.len() as u32;
+        let rc = unsafe {
+            platform::host_statistics64(
+                platform::mach_host_self(),
+                4, // HOST_VM_INFO64
+                stats.as_mut_ptr() as *mut core::ffi::c_void,
+                &mut count,
+            )
+        };
+        if rc == 0 {
+            let mut page_size: u32 = 0;
+            let mut size = core::mem::size_of::<u32>();
+            let src = unsafe {
+                platform::sysctlbyname(
+                    c"hw.pagesize".as_ptr(),
+                    &mut page_size as *mut _ as *mut core::ffi::c_void,
+                    &mut size,
+                    core::ptr::null_mut(),
+                    0,
+                )
+            };
+            if src == 0 && page_size > 0 {
+                let pages = stats[0] as u64 + stats[2] as u64;
+                return (pages * page_size as u64) as i64;
+            }
+        }
+        set_error("system: available memory unavailable on macOS");
         return -1;
     }
     #[allow(unreachable_code)]
@@ -346,9 +377,27 @@ pub extern "C" fn flint_system_uptime() -> i64 {
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        // mach_absolute_time needs the timebase from sysctl; that pairing is
-        // more machinery than an uptime question justifies, so report unknown.
-        set_error("system: uptime is not implemented on macOS");
+        // kern.boottime is the wall-clock boot instant; uptime is now minus
+        // that. time(2) is the clock source, so this includes sleep.
+        let mut tv = platform::Timeval { tv_sec: 0, tv_usec: 0 };
+        let mut size = core::mem::size_of::<platform::Timeval>();
+        let rc = unsafe {
+            platform::sysctlbyname(
+                c"kern.boottime".as_ptr(),
+                &mut tv as *mut _ as *mut core::ffi::c_void,
+                &mut size,
+                core::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 && tv.tv_sec > 0 {
+            let now = unsafe { platform::time(core::ptr::null_mut()) };
+            let up = now - tv.tv_sec;
+            if up >= 0 {
+                return up;
+            }
+        }
+        set_error("system: uptime unavailable on macOS");
         return -1;
     }
     #[allow(unreachable_code)]
@@ -560,6 +609,12 @@ mod posix {
         }
     }
 
+    #[repr(C)]
+    pub struct Timeval {
+        pub tv_sec: i64,
+        pub tv_usec: i32,
+    }
+
     extern "C" {
         pub fn sysconf(name: c_int) -> c_long;
         pub fn uname(buf: *mut UtsName) -> c_int;
@@ -567,6 +622,9 @@ mod posix {
         pub fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
         pub fn fgets(buf: *mut c_char, size: c_int, stream: *mut c_void) -> *mut c_char;
         pub fn fclose(stream: *mut c_void) -> c_int;
+        pub fn time(t: *mut i64) -> i64;
+        pub fn mach_host_self() -> u32;
+        pub fn host_statistics64(host: u32, flavor: c_int, info: *mut c_void, count: *mut u32) -> c_int;
         pub fn sysctlbyname(
             name: *const c_char,
             old: *mut c_void,
@@ -847,8 +905,8 @@ mod tests {
         assert!(n > 0);
         let name = last();
         assert!(
-            matches!(name.as_str(), "linux" | "android"),
-            "this crate is built for Linux/Android, said: {name}"
+            matches!(name.as_str(), "linux" | "android" | "macos" | "ios" | "windows"),
+            "this crate is built for a named supported platform, said: {name}"
         );
         assert_eq!(flint_system_supported(), 1);
     }

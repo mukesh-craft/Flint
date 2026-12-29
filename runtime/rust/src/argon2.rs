@@ -323,12 +323,12 @@ mod tests {
     fn hash_verify_round_trip() {
         let _serialized = serialized();
         let pw = c("correct horse battery staple");
-        let stored = flint_argon2_hash_params(pw.as_ptr(), 64, 1, 1);
+        let stored = flint_argon2_hash_params(pw.as_ptr() as *const u8, 64, 1, 1);
         assert!(stored > 0, "hash failed: {}", error_text());
         let phc = c(&last());
 
         assert_eq!(
-            flint_argon2_verify(pw.as_ptr(), phc.as_ptr()),
+            flint_argon2_verify(pw.as_ptr() as *const u8, phc.as_ptr() as *const u8),
             1,
             "the right password must verify"
         );
@@ -339,10 +339,10 @@ mod tests {
         let _serialized = serialized();
         let pw = c("correct horse battery staple");
         let other = c("correct horse battery stapler");
-        flint_argon2_hash_params(pw.as_ptr(), 64, 1, 1);
+        flint_argon2_hash_params(pw.as_ptr() as *const u8, 64, 1, 1);
         let phc = c(&last());
         assert_eq!(
-            flint_argon2_verify(other.as_ptr(), phc.as_ptr()),
+            flint_argon2_verify(other.as_ptr() as *const u8, phc.as_ptr() as *const u8),
             0,
             "a wrong password must not verify"
         );
@@ -352,7 +352,7 @@ mod tests {
     fn phc_string_records_algorithm_and_parameters() {
         let _serialized = serialized();
         let pw = c("hunter2");
-        flint_argon2_hash_params(pw.as_ptr(), 64, 3, 2);
+        flint_argon2_hash_params(pw.as_ptr() as *const u8, 64, 3, 2);
         let phc = last();
         assert!(phc.starts_with("$argon2id$"), "PHC prefix: {phc}");
         assert!(phc.contains("v=19"), "version recorded: {phc}");
@@ -366,22 +366,22 @@ mod tests {
         let _serialized = serialized();
         // The whole point of the PHC string: raise the cost, keep verifying.
         let pw = c("long-lived-credential");
-        flint_argon2_hash_params(pw.as_ptr(), 64, 1, 1);
+        flint_argon2_hash_params(pw.as_ptr() as *const u8, 64, 1, 1);
         let weak = c(&last());
-        flint_argon2_hash_params(pw.as_ptr(), 128, 2, 1);
+        flint_argon2_hash_params(pw.as_ptr() as *const u8, 128, 2, 1);
         let strong = c(&last());
         assert_ne!(weak.as_bytes(), strong.as_bytes());
-        assert_eq!(flint_argon2_verify(pw.as_ptr(), weak.as_ptr()), 1);
-        assert_eq!(flint_argon2_verify(pw.as_ptr(), strong.as_ptr()), 1);
+        assert_eq!(flint_argon2_verify(pw.as_ptr() as *const u8, weak.as_ptr() as *const u8), 1);
+        assert_eq!(flint_argon2_verify(pw.as_ptr() as *const u8, strong.as_ptr() as *const u8), 1);
     }
 
     #[test]
     fn salt_makes_hashes_differ() {
         let _serialized = serialized();
         let pw = c("same password");
-        flint_argon2_hash_params(pw.as_ptr(), 64, 1, 1);
+        flint_argon2_hash_params(pw.as_ptr() as *const u8, 64, 1, 1);
         let first = last();
-        flint_argon2_hash_params(pw.as_ptr(), 64, 1, 1);
+        flint_argon2_hash_params(pw.as_ptr() as *const u8, 64, 1, 1);
         let second = last();
         assert_ne!(first, second, "identical hashes would mean no salt");
     }
@@ -393,14 +393,14 @@ mod tests {
         let bad = c("not-a-phc-string");
         // -1 (unusable) rather than 0 (wrong password): a login path must be
         // able to tell them apart.
-        assert_eq!(flint_argon2_verify(pw.as_ptr(), bad.as_ptr()), -1);
+        assert_eq!(flint_argon2_verify(pw.as_ptr() as *const u8, bad.as_ptr() as *const u8), -1);
         assert!(error_text().contains("PHC"), "{}", error_text());
     }
 
     #[test]
     fn null_and_empty_arguments_are_refused() {
         assert_eq!(flint_argon2_hash(core::ptr::null()), -1);
-        assert_eq!(flint_argon2_hash(c("").as_ptr()), -1);
+        assert_eq!(flint_argon2_hash(c("").as_ptr() as *const u8), -1);
         assert!(error_text().contains("argon2:"));
         assert_eq!(flint_argon2_verify(core::ptr::null(), core::ptr::null()), -1);
     }
@@ -419,8 +419,8 @@ mod tests {
         let _serialized = serialized();
         // Absurd values must not panic inside the Argon2 crate.
         let pw = c("clamped");
-        assert!(flint_argon2_hash_params(pw.as_ptr(), 1, 1, 1) > 0);
-        assert!(flint_argon2_hash_params(pw.as_ptr(), i64::from(u32::MAX), 1, 1) > 0);
+        assert!(flint_argon2_hash_params(pw.as_ptr() as *const u8, 1, 1, 1) > 0);
+        assert!(flint_argon2_hash_params(pw.as_ptr() as *const u8, i64::from(u32::MAX), 1, 1) > 0);
     }
 
     #[allow(dead_code)]

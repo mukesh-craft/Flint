@@ -71,6 +71,8 @@ double kx_record_f64(KxReader* r, int64_t col);    // NaN on parse failure
 int64_t kx_record_i64(KxReader* r, int64_t col);   // 0 on parse failure
 const char* kx_record_str(KxReader* r, int64_t col); // borrowed until next read
 int64_t kx_reader_ncols(KxReader* r);
+int64_t kx_reader_header_ncols(KxReader* r);   // 0 when no header/schema
+const char* kx_reader_header_str(KxReader* r, int64_t col); // borrowed, "" if none
 int64_t kx_reader_bad(KxReader* r);
 // Stream up to max_rows numeric rows into an f32 tensor [rows, cols]
 // (cols parsed as f64; non-numeric -> NaN). Rows_out via tensor shape.

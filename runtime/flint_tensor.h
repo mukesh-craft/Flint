@@ -54,7 +54,10 @@ typedef enum {
     AG_RESHAPE, AG_TRANSPOSE,
     AG_EMPTY,  // marker (value preserved; new ops append after it)
     AG_GELU, AG_SILU, AG_SOFTMAX, AG_LAYERNORM, AG_RMSNORM,
-    AG_CROSS_ENTROPY, AG_BCE, AG_EMBEDDING
+    AG_CROSS_ENTROPY, AG_BCE, AG_EMBEDDING,
+    AG_MSE, AG_MAE, AG_HUBER, AG_DROPOUT, AG_CONV2D, // Batch 10 (appended)
+    AG_ATTENTION, AG_ROPE, // Batch 11 (appended)
+    AG_MAXPOOL2D, AG_AVGPOOL2D // Batch 12 (appended)
 } AGOpType;
 
 // =========================================================================
@@ -198,6 +201,14 @@ void   ag_print_graph(void);
 // dtype. All little-endian, host byte order; rank 1-5 (f32 1-4). Paths come
 // straight from the caller; the runtime performs no sandboxing there (same
 // contract as every file-capable C runtime function).
+// Batch 10: native model serialization on KXCF (named tensors +
+// embedded config JSON, atomic tmp+rename via kx_write_native).
+// Fixed 4 slots to match the Flint checkpoint convention; an empty
+// name slot is skipped. Returns 1 on success, 0 on any validation or
+// IO failure (nothing partial is left at the target path).
+int64_t kx_save_native4(const char* path, const char* config_json,
+                        const char* n1, void* t1, const char* n2, void* t2,
+                        const char* n3, void* t3, const char* n4, void* t4);
 int64_t flt_weights_save(const char* path, void* t, int64_t append);
 void*   flt_weights_load(const char* path, int64_t index);
 int64_t flt_weights_count(const char* path);
@@ -223,6 +234,28 @@ void* ag_layernorm(void* x, void* gain, void* bias, double eps);
 void* ag_rmsnorm(void* x, void* gain, double eps);
 void* ag_cross_entropy(void* logits, void* target);
 void* ag_bce(void* pred, void* target);
+void* ag_mse(void* pred, void* target);
+void* ag_mae(void* pred, void* target);
+void* ag_huber(void* pred, void* target, double delta);
+void* ag_dropout(void* a, double p);
+// Batch 10: conv2d on the tape. in (N,IC,IH,IW), w (OC,IC,KH,KW),
+// bias (OC) or NULL; stride>=1, padding>=0. Backward computes dIn
+// (transposed conv), dW and dBias on CPU from the operand snapshots.
+void* ag_conv2d(void* in, void* w, void* bias, int64_t stride, int64_t padding);
+// Batch 11: multi-head attention on the tape over 2-D projections.
+// q (Tq,Dq), k/v (Tk,Dk), head_dim divides both Dq and Dk; kv heads
+// may be fewer (GQA repeat). Optional additive mask (Tq,Tk) or NULL.
+// Output (Tq,Dq): per-head softmax(QK^T/sqrt(Dh) + mask) @ V. Backward
+// computes dQ/dK/dV (mask is a constant operand, no gradient).
+void* ag_attention(void* q, void* k, void* v, void* mask, int64_t head_dim);
+// Rotary position embedding on a 2-D (T,D) tensor: interleaved pairs
+// within each head_dim block rotated by cos/sin (T, head_dim/2).
+void* ag_rope(void* x, void* cos_t, void* sin_t, int64_t head_dim);
+// Batch 12: 2x2-style pooling on the tape (k,k window, stride; no
+// padding, matching flt_maxpool2d/flt_avgpool2d). Backward routes
+// gradient to the argmax (max) or uniformly (avg). Input (N,C,H,W).
+void* ag_maxpool2d(void* x, int64_t k, int64_t stride);
+void* ag_avgpool2d(void* x, int64_t k, int64_t stride);
 void* ag_embedding(void* table, void* idx);
 // Batch 6: shared forward dispatch over tape ops (inputs are tensors,
 // extra is the op's recorded extra: exponent/eps/shape). Returns a new
@@ -277,6 +310,13 @@ void ag_grad_scale(void* tensor, double scale);
 void adam_add_param(AdamState* s, int64_t grad_id, int64_t size);
 void adam_step(AdamState* s);
 void adam_destroy(AdamState* s);
+// Batch 10: optimizer-state checkpoints. Save moments + hyperparams +
+// step counter to a versioned file ("KXAD"/"KXSG"); load into an
+// optimizer that already has the same parameters added in the same
+// order (validated: count and per-parameter sizes must match, else
+// the load is rejected without mutating the optimizer). Returns 1/0.
+int64_t adam_save_state(const char* path, AdamState* s);
+int64_t adam_load_state(const char* path, AdamState* s);
 
 // SGD
 typedef struct {
@@ -293,6 +333,8 @@ SGDState* sgd_create(double lr, double momentum);
 void sgd_add_param(SGDState* s, int64_t grad_id, int64_t size);
 void sgd_step(SGDState* s);
 void sgd_destroy(SGDState* s);
+int64_t sgd_save_state(const char* path, SGDState* s);
+int64_t sgd_load_state(const char* path, SGDState* s);
 
 // =========================================================================
 // Loss functions

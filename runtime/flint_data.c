@@ -401,15 +401,29 @@ static int _jsonl_next_record(KxReader* r, KxRecord** out) {
         rc = _read_line(&r->br, &line);
         if (rc <= 0) { free(line.data); return rc == 0 ? 0 : -2; }
     } while (line.len == 0);
-    JVal* dom = json_parse(line.data, line.len);
+    JVal* dom = flint_json_parse_dom(line.data, line.len);
     free(line.data);
     if (!dom) return -2;
     KxRecord* rec = NULL;
     if (dom->type == J_OBJ) {
-        rec = _record_new(dom->n);
-        if (rec) for (int i = 0; i < dom->n; i++) {
-            free(rec->cols[i]);
-            rec->cols[i] = _jval_to_string(dom->items[i]);
+        // The first object fixes the schema (its keys, in order): later
+        // objects are aligned to it by key, missing keys become "" and
+        // extra keys are dropped. Without this the record carried only
+        // values, so order-only drift silently misaligned columns and
+        // no consumer could learn the column names at all.
+        if (!r->header) {
+            KxRecord* h = _record_new(dom->n);
+            if (!h) { json_free(dom); return -2; }
+            for (int i = 0; i < dom->n; i++) {
+                free(h->cols[i]);
+                h->cols[i] = strdup(dom->keys && dom->keys[i] ? dom->keys[i] : "");
+            }
+            r->header = h;
+        }
+        rec = _record_new(r->header->ncols);
+        if (rec) for (int64_t i = 0; i < r->header->ncols; i++) {
+            const JVal* v = json_obj_get(dom, r->header->cols[i]);
+            rec->cols[i] = _jval_to_string(v); // NULL (missing) -> ""
         }
     } else if (dom->type == J_ARR) {
         rec = _record_new(dom->n);
@@ -418,6 +432,12 @@ static int _jsonl_next_record(KxReader* r, KxRecord** out) {
             rec->cols[i] = _jval_to_string(dom->items[i]);
         }
     } else {
+        if (!r->header) {
+            KxRecord* h = _record_new(1);
+            if (!h) { json_free(dom); return -2; }
+            free(h->cols[0]); h->cols[0] = strdup("value");
+            r->header = h;
+        }
         rec = _record_new(1);
         if (rec) { free(rec->cols[0]); rec->cols[0] = _jval_to_string(dom); }
     }
@@ -644,9 +664,11 @@ KxReader* kx_reader_open(const char* path, const char* format, int64_t flags, in
             return NULL;
         }
         if (rc == 1) {
-            KxRecord* h = _record_copy(r->cur);
-            if (!h) { _derr("%s", "out of memory"); kx_reader_close(r); return NULL; }
-            r->header = h;
+            if (!r->header) { // JSONL sets its own schema header on first read
+                KxRecord* h = _record_copy(r->cur);
+                if (!h) { _derr("%s", "out of memory"); kx_reader_close(r); return NULL; }
+                r->header = h;
+            }
             kx_record_free(r->cur);
             r->cur = NULL;
         }
@@ -732,6 +754,15 @@ const char* kx_record_str(KxReader* r, int64_t col) {
     return kx_record_get(r->cur, col);
 }
 int64_t kx_reader_ncols(KxReader* r) { return kx_reader_cols(r); }
+// Header accessors for Flint consumers (DataFrame bridge): borrowed
+// strings, "" when there is no header or the column is out of range.
+int64_t kx_reader_header_ncols(KxReader* r) {
+    return (r && r->header) ? r->header->ncols : 0;
+}
+const char* kx_reader_header_str(KxReader* r, int64_t col) {
+    if (!r || !r->header || col < 0 || col >= r->header->ncols) return "";
+    return r->header->cols[col] ? r->header->cols[col] : "";
+}
 int64_t kx_reader_bad(KxReader* r) { return kx_reader_bad_skipped(r); }
 KxReader* kx_reader_shuffle_wrap(KxReader* r, int64_t window, int64_t seed) {
     return kx_reader_shuffle(r, window, (uint64_t)seed);

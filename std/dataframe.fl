@@ -10747,4 +10747,665 @@ fn _dfx_sorted_f64s(col: ptr, dt: i64) -> ptr {
     _dfx_prof_end2("sort_vals", t0)
     r
 }
+# ============================================================================
+# Batch 10: Keryx C-reader bridge, splits, scalers, date features
+# ============================================================================
+# df_read_jsonl / df_read_parquet stream through the native C readers
+# (runtime/flint_data.c, runtime/flint_parquet.c) instead of loading
+# whole files as text: records arrive as strings, column names come
+# from the reader schema (JSONL first-object keys / Parquet schema),
+# dtypes are inferred exactly like the CSV path (all-bool -> bool,
+# all-i64 -> i64, all-numeric -> f64, else str; empty -> null), and
+# rows shorter than the schema are null-padded. JSONL objects are
+# aligned to the first record's keys by the C reader.
+
+fn _dfx_reader_fail(ctx: str) -> i64 {
+    sb = sb_new()
+    sb_append(sb, "df: ")
+    sb_append(sb, ctx)
+    sb_append(sb, ": ")
+    sb_append(sb, kx_data_last_error())
+    m = sb_build(sb)
+    sb_free(sb)
+    panic(m)
+    str_free(m)
+    0
+}
+
+fn _dfx_synth_name(i: i64) -> str {
+    sb = sb_new()
+    sb_append(sb, "col")
+    sb_append_i64(sb, i)
+    r = sb_build(sb)
+    sb_free(sb)
+    r
+}
+
+fn _dfx_from_reader(r: ptr, ctx: str) -> ptr {
+    if r == 0 {
+        _dfx_reader_fail(ctx)
+    }
+    names = value_arr()
+    rows = value_arr()
+    mut ncols = 0
+    mut have_schema = 0
+    hn = kx_reader_header_ncols(r)
+    if hn > 0 {
+        mut j = 0
+        while j < hn {
+            nm = kx_reader_header_str(r, j)
+            value_arr_add(names, value_str(nm))
+            j = j + 1
+        }
+        ncols = hn
+        have_schema = 1
+    }
+    mut done = 0
+    while done == 0 {
+        rc = kx_read_next(r)
+        if rc == 0 {
+            done = 1
+        } elif rc != 1 {
+            kx_close_reader(r)
+            _dfx_reader_fail(ctx)
+        } else {
+            cn = kx_reader_ncols(r)
+            if have_schema == 0 {
+                hn2 = kx_reader_header_ncols(r)
+                if hn2 > 0 {
+                    mut j = 0
+                    while j < hn2 {
+                        nm2 = kx_reader_header_str(r, j)
+                        value_arr_add(names, value_str(nm2))
+                        j = j + 1
+                    }
+                    ncols = hn2
+                } else {
+                    ncols = cn
+                    mut j = 0
+                    while j < ncols {
+                        sn = _dfx_synth_name(j)
+                        value_arr_add(names, value_str(sn))
+                        str_free(sn)
+                        j = j + 1
+                    }
+                }
+                have_schema = 1
+            }
+            row = value_arr()
+            mut j = 0
+            while j < ncols {
+                mut cell = ""
+                if j < cn {
+                    cell = kx_record_str(r, j)
+                }
+                value_arr_add(row, value_str(cell))
+                j = j + 1
+            }
+            value_arr_add(rows, row)
+        }
+    }
+    kx_close_reader(r)
+    if have_schema == 0 {
+        _dfx_fail(ctx, "no records found")
+    }
+    # Unique, non-empty column names (suffix _2, _3, ... on repeats).
+    final_names = value_arr()
+    mut c = 0
+    while c < ncols {
+        nm = value_as_str(value_at(names, c), "")
+        mut was_empty = 0
+        if nm.len() == 0 {
+            was_empty = 1
+        }
+        mut base = nm
+        if base.len() == 0 {
+            base = _dfx_synth_name(c)
+            if _dfx_arr_index_str(final_names, base) >= 0 {
+                str_free(base)
+                base = _dfx_synth_name(c)
+            }
+        }
+        mut cand = _dfx_dup_str(base)
+        mut suf = 2
+        while _dfx_arr_index_str(final_names, cand) >= 0 {
+            sb = sb_new()
+            sb_append(sb, base)
+            sb_append(sb, "_")
+            sb_append_i64(sb, suf)
+            nxt = sb_build(sb)
+            sb_free(sb)
+            str_free(cand)
+            cand = nxt
+            suf = suf + 1
+        }
+        value_arr_add(final_names, value_str(cand))
+        str_free(cand)
+        # base is either the borrowed names cell (not owned) or a synth
+        # string we allocated for an empty original; free only the latter.
+        if was_empty == 1 {
+            str_free(base)
+        }
+        c = c + 1
+    }
+    # Per-column dtype inference over the materialised string rows.
+    dtypes = vec_new()
+    mut c2 = 0
+    while c2 < ncols {
+        mut code = 0
+        mut i = 0
+        while i < value_len(rows) {
+            rowv = value_at(rows, i)
+            raw = value_as_str(value_at(rowv, c2), "")
+            t = _dfx_trim(raw)
+            if t.len() > 0 {
+                if _dfx_str_is_bool(t) == 1 {
+                    if code == 0 {
+                        code = 4
+                    } elif code != 4 {
+                        code = 3
+                    }
+                } elif _dfx_str_is_i64(t) == 1 && _dfx_i64_overflow(t) == 0 {
+                    if code == 0 || code == 1 {
+                        code = 1
+                    } elif code == 2 {
+                        code = 2
+                    } else {
+                        code = 3
+                    }
+                } elif _dfx_str_is_f64(t) == 1 {
+                    if code == 0 || code == 1 || code == 2 {
+                        code = 2
+                    } else {
+                        code = 3
+                    }
+                } else {
+                    code = 3
+                }
+            }
+            str_free(t)
+            i = i + 1
+        }
+        if code == 0 {
+            code = 3
+        }
+        vec_push(dtypes, code)
+        c2 = c2 + 1
+    }
+    df = df_new()
+    mut c3 = 0
+    while c3 < ncols {
+        nm3 = value_as_str(value_at(final_names, c3), "")
+        code3 = vec_get(dtypes, c3)
+        if code3 == 1 {
+            df_add_col_i64(df, nm3)
+        } elif code3 == 2 {
+            df_add_col_f64(df, nm3)
+        } elif code3 == 4 {
+            df_add_col_bool(df, nm3)
+        } else {
+            df_add_col_str(df, nm3)
+        }
+        c3 = c3 + 1
+    }
+    mut i2 = 0
+    while i2 < value_len(rows) {
+        rowv2 = value_at(rows, i2)
+        mut c4 = 0
+        while c4 < ncols {
+            nm4 = value_as_str(value_at(final_names, c4), "")
+            code4 = vec_get(dtypes, c4)
+            raw4 = value_as_str(value_at(rowv2, c4), "")
+            t4 = _dfx_trim(raw4)
+            if t4.len() == 0 {
+                df_push_null(df, nm4)
+            } elif code4 == 1 {
+                df_push_i64(df, nm4, _dfx_parse_i64(t4))
+            } elif code4 == 2 {
+                df_push_f64(df, nm4, _dfx_parse_f64(t4))
+            } elif code4 == 4 {
+                df_push_bool(df, nm4, _dfx_parse_bool(t4))
+            } else {
+                df_push_str(df, nm4, raw4)
+            }
+            str_free(t4)
+            c4 = c4 + 1
+        }
+        i2 = i2 + 1
+    }
+    vec_free(dtypes)
+    value_free(rows)
+    value_free(names)
+    value_free(final_names)
+    df
+}
+
+fn df_read_jsonl(path: str) -> ptr {
+    _dfx_from_reader(kx_open_jsonl(path, 0), "read_jsonl")
+}
+
+fn df_read_jsonl_skip(path: str, skip_bad: i64) -> ptr {
+    _dfx_from_reader(kx_open_jsonl(path, skip_bad), "read_jsonl")
+}
+
+fn df_read_parquet(path: str) -> ptr {
+    _dfx_from_reader(kx_open_parquet(path, 0), "read_parquet")
+}
+
+# ---- train/test splits -----------------------------------------------------
+# Returns a 2-element FlintValue array [train, test] of frames (free
+# each frame with df_free and the array with value_free). Accessors
+# df_split_train / df_split_test return the borrowed frame handles.
+
+fn df_split_train(parts: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(parts, 0), 0))
+}
+
+fn df_split_test(parts: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(parts, 1), 0))
+}
+
+fn _dfx_split_pack(train: ptr, test: ptr) -> ptr {
+    out = value_arr()
+    value_arr_add(out, value_i64(ptr_to_int(train)))
+    value_arr_add(out, value_i64(ptr_to_int(test)))
+    out
+}
+
+fn df_train_test_split(df: ptr, frac: f64, seed: i64) -> ptr {
+    n = df_nrows(df)
+    if n < 2 {
+        _dfx_fail("train_test_split", "need at least 2 rows")
+    }
+    if frac <= 0.0 || frac >= 1.0 {
+        _dfx_fail("train_test_split", "frac must be in (0, 1)")
+    }
+    sh = df_shuffle(df, seed)
+    mut ntr = (n * 1.0 * frac) as i64
+    if ntr < 1 {
+        ntr = 1
+    }
+    if ntr > n - 1 {
+        ntr = n - 1
+    }
+    train = df_head(sh, ntr)
+    test = df_slice(sh, ntr, n - ntr)
+    df_free(sh)
+    _dfx_split_pack(train, test)
+}
+
+fn df_split_stratified(df: ptr, col: str, frac: f64, seed: i64) -> ptr {
+    _dfx_col_idx_or_panic(df, col, "split_stratified")
+    n = df_nrows(df)
+    if n < 1 {
+        _dfx_fail("split_stratified", "need at least 1 row")
+    }
+    if frac <= 0.0 || frac >= 1.0 {
+        _dfx_fail("split_stratified", "frac must be in (0, 1)")
+    }
+    trm = vec_new()
+    tem = vec_new()
+    mut i = 0
+    while i < n {
+        vec_push(trm, 0)
+        vec_push(tem, 0)
+        i = i + 1
+    }
+    keys = value_arr()
+    mut r0 = 0
+    while r0 < n {
+        k0 = df_cell_str(df, r0, col)
+        if df_is_null(df, r0, col) == 1 {
+            # null key: group under a sentinel distinct from any value
+            if _dfx_arr_index_str(keys, "\x01null") < 0 {
+                value_arr_add(keys, value_str("\x01null"))
+            }
+        } elif _dfx_arr_index_str(keys, k0) < 0 {
+            value_arr_add(keys, value_str(k0))
+        }
+        str_free(k0)
+        r0 = r0 + 1
+    }
+    mut gid = 0
+    while gid < value_len(keys) {
+        key = value_as_str(value_at(keys, gid), "")
+        idxs = vec_new()
+        mut r1 = 0
+        while r1 < n {
+            mut hit = 0
+            if df_is_null(df, r1, col) == 1 {
+                if _dfx_str_eq(key, "\x01null") == 1 {
+                    hit = 1
+                }
+            } else {
+                cell = df_cell_str(df, r1, col)
+                if _dfx_str_eq(cell, key) == 1 {
+                    hit = 1
+                }
+                str_free(cell)
+            }
+            if hit == 1 {
+                vec_push(idxs, r1)
+            }
+            r1 = r1 + 1
+        }
+        st = _dfx_seed_cell(seed + gid * 1000003)
+        mut a = vec_len(idxs) - 1
+        while a > 0 {
+            b = _dfx_rand_below(st, a + 1)
+            _dfx_vec_swap(idxs, a, b)
+            a = a - 1
+        }
+        vec_free(st)
+        ng = vec_len(idxs)
+        mut ntr = (ng * 1.0 * frac) as i64
+        if ng >= 2 {
+            if ntr < 1 {
+                ntr = 1
+            }
+            if ntr > ng - 1 {
+                ntr = ng - 1
+            }
+        } else {
+            ntr = ng
+        }
+        mut q = 0
+        while q < ng {
+            if q < ntr {
+                vec_set(trm, vec_get(idxs, q), 1)
+            } else {
+                vec_set(tem, vec_get(idxs, q), 1)
+            }
+            q = q + 1
+        }
+        vec_free(idxs)
+        gid = gid + 1
+    }
+    value_free(keys)
+    train = df_filter_mask(df, trm)
+    test = df_filter_mask(df, tem)
+    vec_free(trm)
+    vec_free(tem)
+    _dfx_split_pack(train, test)
+}
+
+# ---- scalers ---------------------------------------------------------------
+# Each returns a new frame with a new f64 column; nulls stay null and a
+# zero denominator (constant column) scales to 0.0.
+
+fn _dfx_add_scaled(df: ptr, col: str, newname: str, mode: i64, ctx: str) -> ptr {
+    idx = _dfx_col_idx_or_panic(df, col, ctx)
+    dt = _dfx_check_numeric(df, idx, ctx)
+    if df_has_col(df, newname) == 1 {
+        _dfx_fail(ctx, "target column already exists")
+    }
+    colobj = _dfx_col_obj(df, idx)
+    mut lo = 0.0
+    mut hi = 0.0
+    mut mean = 0.0
+    mut cnt = 0
+    mut i = 0
+    while i < df_nrows(df) {
+        if _dfx_col_isnull(colobj, i) == 0 {
+            v = _dfx_col_f64_at(colobj, dt, i)
+            if cnt == 0 {
+                lo = v
+                hi = v
+            } else {
+                if v < lo {
+                    lo = v
+                }
+                if v > hi {
+                    hi = v
+                }
+            }
+            mean = mean + v
+            cnt = cnt + 1
+        }
+        i = i + 1
+    }
+    mut variance = 0.0
+    if cnt > 0 {
+        mean = mean / (cnt * 1.0)
+        mut j = 0
+        while j < df_nrows(df) {
+            if _dfx_col_isnull(colobj, j) == 0 {
+                dv = _dfx_col_f64_at(colobj, dt, j) - mean
+                variance = variance + dv * dv
+            }
+            j = j + 1
+        }
+        variance = variance / (cnt * 1.0)
+    }
+    mut med = 0.0
+    mut q25 = 0.0
+    mut q75 = 0.0
+    if mode == 2 && cnt > 0 {
+        med = df_col_median(df, col)
+        q25 = df_col_percentile(df, col, 25)
+        q75 = df_col_percentile(df, col, 75)
+    }
+    out = df_clone(df)
+    df_add_col_f64(out, newname)
+    mut k = 0
+    while k < df_nrows(df) {
+        if _dfx_col_isnull(colobj, k) == 0 {
+            v2 = _dfx_col_f64_at(colobj, dt, k)
+            mut nv = 0.0
+            if mode == 0 {
+                if hi > lo {
+                    nv = (v2 - lo) / (hi - lo)
+                }
+            } elif mode == 1 {
+                if variance > 0.0 {
+                    nv = (v2 - mean) / sqrt(variance)
+                }
+            } else {
+                if q75 > q25 {
+                    nv = (v2 - med) / (q75 - q25)
+                }
+            }
+            df_set_f64(out, k, newname, nv)
+        }
+        k = k + 1
+    }
+    out
+}
+
+fn df_scale_minmax(df: ptr, col: str, newname: str) -> ptr {
+    _dfx_add_scaled(df, col, newname, 0, "scale_minmax")
+}
+
+fn df_scale_standard(df: ptr, col: str, newname: str) -> ptr {
+    _dfx_add_scaled(df, col, newname, 1, "scale_standard")
+}
+
+fn df_scale_robust(df: ptr, col: str, newname: str) -> ptr {
+    _dfx_add_scaled(df, col, newname, 2, "scale_robust")
+}
+
+# ---- date features ---------------------------------------------------------
+# Parses ISO-like YYYY-MM-DD[ T]HH:MM[:SS] (seconds optional) and
+# appends i64 columns prefix_year/month/day/hour/minute/second, plus
+# dow (Monday=0) and doy (1-based). Invalid or null cells stay null.
+
+fn _dfx_dig2(s: str, pos: i64) -> i64 {
+    a = s.char_at(pos)
+    b = s.char_at(pos + 1)
+    if a < 48 || a > 57 || b < 48 || b > 57 {
+        return -1
+    }
+    (a - 48) * 10 + (b - 48)
+}
+
+fn _dfx_date_parse(s: str) -> ptr {
+    out = value_arr()
+    mut valid = 1
+    n = s.len()
+    if n < 10 {
+        valid = 0
+    }
+    mut y = 0
+    mut mo = 0
+    mut d = 0
+    mut hh = 0
+    mut mi = 0
+    mut se = 0
+    if valid == 1 {
+        if s.char_at(4) != 45 || s.char_at(7) != 45 {
+            valid = 0
+        }
+        a0 = _dfx_dig2(s, 0)
+        a1 = _dfx_dig2(s, 2)
+        mo = _dfx_dig2(s, 5)
+        d = _dfx_dig2(s, 8)
+        if a0 < 0 || a1 < 0 || mo < 0 || d < 0 {
+            valid = 0
+        } else {
+            y = a0 * 100 + a1
+        }
+    }
+    if valid == 1 && n > 10 {
+        sep = s.char_at(10)
+        if sep != 84 && sep != 116 && sep != 32 {
+            valid = 0
+        } elif n < 16 {
+            valid = 0
+        } else {
+            hh = _dfx_dig2(s, 11)
+            mi = _dfx_dig2(s, 14)
+            if s.char_at(13) != 58 || hh < 0 || mi < 0 || hh > 23 || mi > 59 {
+                valid = 0
+            } elif n > 16 {
+                if n < 19 || s.char_at(16) != 58 {
+                    valid = 0
+                } else {
+                    se = _dfx_dig2(s, 17)
+                    if se < 0 || se > 59 {
+                        valid = 0
+                    }
+                }
+            }
+        }
+    }
+    mut leap = 0
+    mut dim_mo = 0
+    if valid == 1 {
+        if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+            leap = 1
+        }
+        if mo < 1 || mo > 12 {
+            valid = 0
+        } else {
+            if mo == 2 {
+                dim_mo = 28 + leap
+            } elif mo == 4 || mo == 6 || mo == 9 || mo == 11 {
+                dim_mo = 30
+            } else {
+                dim_mo = 31
+            }
+            if d < 1 || d > dim_mo {
+                valid = 0
+            }
+        }
+    }
+    mut dow = 0
+    mut doy = 0
+    if valid == 1 {
+        mut yy = y
+        if mo <= 2 {
+            yy = y - 1
+        }
+        mut era = 0
+        if yy >= 0 {
+            era = yy / 400
+        } else {
+            era = (yy - 399) / 400
+        }
+        yoe = yy - era * 400
+        mut mp = mo - 3
+        if mo <= 2 {
+            mp = mo + 9
+        }
+        doy0 = (153 * mp + 2) / 5 + d - 1
+        doe = yoe * 365 + yoe / 4 - yoe / 100 + doy0
+        days = era * 146097 + doe - 719468
+        dow = ((days + 3) % 7 + 7) % 7
+        mut acc = d
+        mut m2 = 1
+        while m2 < mo {
+            if m2 == 2 {
+                acc = acc + 28 + leap
+            } elif m2 == 4 || m2 == 6 || m2 == 9 || m2 == 11 {
+                acc = acc + 30
+            } else {
+                acc = acc + 31
+            }
+            m2 = m2 + 1
+        }
+        doy = acc
+    }
+    value_arr_add(out, value_i64(valid))
+    value_arr_add(out, value_i64(y))
+    value_arr_add(out, value_i64(mo))
+    value_arr_add(out, value_i64(d))
+    value_arr_add(out, value_i64(hh))
+    value_arr_add(out, value_i64(mi))
+    value_arr_add(out, value_i64(se))
+    value_arr_add(out, value_i64(dow))
+    value_arr_add(out, value_i64(doy))
+    out
+}
+
+fn df_date_features(df: ptr, col: str, prefix: str) -> ptr {
+    idx = _dfx_col_idx_or_panic(df, col, "date_features")
+    if _dfx_dtype_at(df, idx) != 3 {
+        _dfx_fail("date_features", "column is not str")
+    }
+    suffixes = _dfx_split_names("year,month,day,hour,minute,second,dow,doy")
+    names = value_arr()
+    mut j = 0
+    while j < value_len(suffixes) {
+        suf = value_as_str(value_at(suffixes, j), "")
+        sb = sb_new()
+        sb_append(sb, prefix)
+        sb_append(sb, "_")
+        sb_append(sb, suf)
+        full = sb_build(sb)
+        sb_free(sb)
+        if df_has_col(df, full) == 1 {
+            _dfx_fail("date_features", "target column already exists")
+        }
+        value_arr_add(names, value_str(full))
+        str_free(full)
+        j = j + 1
+    }
+    out = df_clone(df)
+    mut c = 0
+    while c < value_len(names) {
+        df_add_col_i64(out, value_as_str(value_at(names, c), ""))
+        c = c + 1
+    }
+    mut i = 0
+    while i < df_nrows(df) {
+        if df_is_null(df, i, col) == 0 {
+            s = df_cell_str(df, i, col)
+            parts = _dfx_date_parse(s)
+            str_free(s)
+            if value_as_i64(value_at(parts, 0), 0) == 1 {
+                mut c2 = 0
+                while c2 < value_len(names) {
+                    df_set_i64(out, i, value_as_str(value_at(names, c2), ""), value_as_i64(value_at(parts, c2 + 1), 0))
+                    c2 = c2 + 1
+                }
+            }
+            value_free(parts)
+        }
+        i = i + 1
+    }
+    value_free(suffixes)
+    value_free(names)
+    out
+}
+
 

@@ -390,6 +390,11 @@ static bool objectNeedsPython(const std::string& objPath) {
     for (const auto& sym : obj->symbols()) {
         // getName() returns Expected; an unreadable name cannot match.
         llvm::StringRef name = *sym.getName();
+        // Mach-O symbol names carry a leading underscore; match both forms
+        // (same fix as objectNeedsSymbols below -- without it the scan
+        // silently never matched on macOS and cache-served python programs
+        // lost pyruntime.o at link time).
+        if (!name.empty() && name.front() == '_') name = name.substr(1);
         if (name.starts_with("flint_py_")) return true;
     }
     return false;
@@ -846,6 +851,14 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
             snprintf(alt, sizeof alt, "%s.dll.a", relStr.substr(0, relStr.size() - 3).c_str());
             rels[1] = alt;
         }
+#elif defined(__APPLE__)
+        // macOS spelling: .dylib next to the .so name.
+        static char altApple[64];
+        std::string relStr(rel);
+        if (relStr.size() > 3 && relStr.compare(relStr.size() - 3, 3, ".so") == 0) {
+            snprintf(altApple, sizeof altApple, "%s.dylib", relStr.substr(0, relStr.size() - 3).c_str());
+            rels[1] = altApple;
+        }
 #endif
         for (int i = 0; rels[i]; i++) {
             if (const char* pfx = getenv("PREFIX")) {
@@ -858,14 +871,21 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
             if (stat(full, &libSt) == 0) { pendingLibs.push_back(full); return; }
 #endif
         }
-        (void)flag;
-#if defined(_WIN32)
+#if defined(__APPLE__)
+        // macOS ships libsqlite3/libcurl as SDK stub libraries (.tbd), so
+        // there is usually no file to probe -- but clang resolves the -l
+        // flag from the SDK. The caller gated on real symbol references
+        // in the stdlib objects, so pass the flag straight through.
+        pendingLibs.push_back(flag);
+#elif defined(_WIN32)
         // Last resort: native MinGW binaries get no MSYS2 path translation,
         // so the POSIX probes above miss installed libraries. LoadLibrary
         // uses the real Windows search path; if the DLL loads, its import
         // library is on the linker search path too, so the -l flag resolves.
         const char* dllProbe = (std::string(rel) == "libsqlite3.so") ? "libsqlite3-0.dll" : "libcurl-4.dll";
         if (dlopen(dllProbe, RTLD_LAZY | RTLD_GLOBAL)) pendingLibs.push_back(flag);
+#else
+        (void)flag;
 #endif
     };
     bool needsSqlite = false, needsCurl = false;
@@ -912,6 +932,26 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
         }
     }
 #endif
+    // Flint UI bridge (macOS): programs importing std.flintui reference
+    // fui_* symbols that live in flintui_bridge.o, which used to require an
+    // explicit --link "... flintui_bridge.o" + frameworks on every build.
+    // Detect the references in the app object (same probe as Metal above)
+    // and link the bridge when it was built, so `./flintc file.fl -o out`
+    // works for UI programs exactly like the flint-ui wrapper does.
+    {
+        bool needsFui = objectNeedsSymbols(objPath, {"fui_", "flintui_bridge"});
+        std::string fuiObj = rtObj("flintui_bridge.o");
+        if (needsFui && stat(fuiObj.c_str(), &st) == 0) {
+            args.push_back(fuiObj);
+            gLastLinkObjects.push_back(fuiObj);
+#if defined(__APPLE__)
+            args.push_back("-framework"); args.push_back("AppKit");
+            args.push_back("-framework"); args.push_back("WebKit");
+            args.push_back("-framework"); args.push_back("QuartzCore");
+            args.push_back("-framework"); args.push_back("ImageIO");
+#endif
+        }
+    }
     for (const auto& libArg : pendingLibs) args.push_back(libArg);
 
     // OpenBLAS, when it is installed. flint_blas.o references cblas_dgemm
@@ -1006,6 +1046,35 @@ static bool spawnLinker(const std::string& objPath, const std::string& outputPat
         if (pyFlags.find("-lpython") == std::string::npos) {
             std::string plain = readPipe("python3-config --ldflags 2>/dev/null");
             if (plain.find("-lpython") != std::string::npos) pyFlags = plain;
+        }
+        if (pyFlags.find("-lpython") == std::string::npos) {
+            // No python3-config (stock macOS). build.sh falls back to the
+            // CLT 3.9 headers there, so pyruntime.o is built for 3.9:
+            // probe for the matching libpython and link it directly.
+            struct CandLib { const char* lib; const char* rpath; };
+            const CandLib candLibs[] = {
+                // The CLT libpython is a stub whose install name is
+                // @rpath/Python3.framework/... -- linking it without the
+                // matching LC_RPATH produces a binary dyld cannot load.
+                { "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/libpython3.9.dylib",
+                  "/Library/Developer/CommandLineTools/Library/Frameworks" },
+            };
+            for (const auto& candLib : candLibs) {
+                const char* cand = candLib.lib;
+                if (stat(cand, &st) != 0) continue;
+                std::string path = cand;
+                size_t slash = path.find_last_of('/');
+                std::string base = (slash == std::string::npos) ? path : path.substr(slash + 1);
+                if (base.rfind("lib", 0) != 0) continue;
+                std::string soname = base.substr(3); // e.g. python3.9.dylib
+                const std::string dylibExt = ".dylib";
+                if (soname.size() > dylibExt.size() &&
+                    soname.substr(soname.size() - dylibExt.size()) == dylibExt)
+                    soname = soname.substr(0, soname.size() - dylibExt.size());
+                pyFlags += " -L" + path.substr(0, slash) + " -l" + soname;
+                pyFlags += " -Wl,-rpath," + std::string(candLib.rpath);
+                break;
+            }
         }
         for (auto& tok : splitFlags(pyFlags)) args.push_back(tok);
     }
@@ -2448,6 +2517,21 @@ static const std::unordered_map<std::string, std::string>& flintBuiltinAliases()
         {"atomic_new", "flint_atomic_new"},
         {"atomic_set", "flint_atomic_set"},
         {"atomic_sub", "flint_atomic_sub"},
+        {"atomic_swap", "flint_atomic_swap"},
+        {"atomic_fetch_or", "flint_atomic_fetch_or"},
+        {"atomic_fetch_and", "flint_atomic_fetch_and"},
+        {"atomic_fetch_xor", "flint_atomic_fetch_xor"},
+        {"atomic_fetch_min", "flint_atomic_fetch_min"},
+        {"atomic_fetch_max", "flint_atomic_fetch_max"},
+        {"atomic_get_ord", "flint_atomic_get_ord"},
+        {"atomic_set_ord", "flint_atomic_set_ord"},
+        {"atomic_add_ord", "flint_atomic_add_ord"},
+        {"atomic_sub_ord", "flint_atomic_sub_ord"},
+        {"atomic_swap_ord", "flint_atomic_swap_ord"},
+        {"atomic_cas_ord", "flint_atomic_cas_ord"},
+        {"async_spawn", "flint_async_spawn"},
+        {"async_await", "flint_await"},
+        {"async_done", "flint_async_done"},
         {"base32_encode", "flint_base32_encode"},
         {"base58_encode", "flint_base58_encode"},
         {"base64_decode", "flint_base64_decode"},
@@ -2683,6 +2767,7 @@ static const std::unordered_map<std::string, std::string>& flintBuiltinAliases()
         {"null_check", "flint_null_check"},
         {"panic", "flint_panic"},
         {"parallel_for", "flint_parallel_for"},
+        {"parallel_reduce", "flint_parallel_reduce"},
         {"perm", "flint_perm"},
         {"pi", "flint_pi"},
         {"png_channels", "flint_png_channels"},
@@ -5105,6 +5190,17 @@ struct Symbol {
     // or promoted at an escape site by promoteLambdaBox(). A heap box does
     // not depend on the defining frame, so the value may outlive it.
     bool lambdaHeapBox = false;
+    // SAFE-0002: this binding solely OWNS the fn value it holds and must
+    // free its env box (flint_lambox_free, a no-op for static/stack boxes)
+    // when the binding is overwritten or dies. Set only where ownership is
+    // unambiguous (call-result binding, alias transfer); cleared whenever
+    // the value is read in any non-callee position or escapes to unknown
+    // retention (call argument, promotion) -- clearing leaks, never frees.
+    bool ownsHeapBox = false;
+    // Sticky version for overwrite frees: emission is single-pass, so a
+    // loop assignment establishes ownership only after its own free site.
+    // mayOwnHeapBox is set by self-contained stores and cleared on harvest.
+    bool mayOwnHeapBox = false;
 
     // ONE predicate for "is this binding a function VALUE?", used by every
     // site that asks: binding a value, storing one in a global, returning
@@ -5126,15 +5222,269 @@ struct Symbol {
     }
 };
 
+// NLL slice 4 (SAFE-0001): per-loop segment facts shared by
+// SymbolTable, Codegen and BorrowChecker. liveIn = holders read in the
+// condition or in the body before their first top-level rebind in the
+// body (the segment carried across the back edge); segLastUse is the
+// last such read; firstAssign is the first top-level Assign/VarDecl
+// of the holder in the body. A carried loan is dead in the segment
+// after segLastUse (or everywhere in the segment when there is no
+// segment read); a loan created at/after firstAssign for a liveIn
+// holder stays live across the back edge until the next rebind.
+struct LoopSegmentInfo {
+    std::unordered_set<std::string> liveIn;
+    std::unordered_map<std::string, std::pair<int,int>> segLastUse;
+    std::unordered_map<std::string, std::pair<int,int>> firstAssign;
+};
+
 class SymbolTable {
 public:
+    // SAFE-0002 hook point set by Codegen (see field below).
+    // NLL slice (SAFE-0001), mirroring BorrowChecker: whole-variable
+    // loans expire at the holder's last use (set per function by the
+    // AST emitter); inline loans expire at the next statement.
+    // Empty last-use map (single-pass parser path) disables expiry,
+    // keeping that path lexical and conservative. Slice 2 adds
+    // path-sensitive if-arm liveness; slice 3 adds match arms, loop
+    // back-edge pinning, and self-reborrow transfer.
+    struct Loan {
+        std::string holder, target;
+        bool mut = false;
+        int frameId = -1;
+        bool active = true;
+    };
+    std::vector<Loan> loans;
+    // SAFE-0002: invoked at exitScope entry (innermost scope still intact)
+    // so Codegen can free boxes owned by dying bindings.
+    std::function<void()> scopeExitHook;
+    std::vector<int> scopeFrameIds;
+    int nextFrameId = 1;
+    std::unordered_map<std::string, std::pair<int,int>> lastUse;
+    bool haveLastUse = false;
+    // NLL slice 3: pre-loop loans pinned by an enclosing loop, keyed by
+    // (holder, frameId). A pinned loan crosses the back edge, so textual
+    // expiry must not kill it inside the loop. The frame key matters: a
+    // fresh loan rebind-created in the body (body frame) expires
+    // textually as usual, while a self-reborrow replacement keeps the
+    // old frame and stays pinned. Counted for nesting.
+    std::unordered_map<std::string,int> pinnedLoans;
+    static std::string pinKey(const std::string& h, int fid) { return h + "#" + std::to_string(fid); }
+    void pinHolder(const std::string& h, int fid) { pinnedLoans[pinKey(h, fid)]++; }
+    void unpinHolder(const std::string& h, int fid) {
+        auto it = pinnedLoans.find(pinKey(h, fid));
+        if (it != pinnedLoans.end() && --it->second <= 0) pinnedLoans.erase(it);
+    }
+    bool loanPinned(const Loan& l) const { return pinnedLoans.count(pinKey(l.holder, l.frameId)) > 0; }
+    // NLL slice 4: loop segment contexts (see LoopSegmentInfo). A loan
+    // created for a liveIn holder while a loop context is active is
+    // pinned until that loop ends (it wraps the back edge to its
+    // segment read on the next iteration).
+    struct LoopCtx {
+        std::unordered_set<std::string> liveIn;
+        std::unordered_map<std::string, std::pair<int,int>> segLastUse;
+        std::unordered_map<std::string, std::pair<int,int>> firstAssign;
+        std::vector<std::pair<std::string,int>> createdPins;
+    };
+    std::vector<LoopCtx> loopStack;
+    void pushLoop(const LoopSegmentInfo& info) {
+        LoopCtx ctx;
+        ctx.liveIn = info.liveIn;
+        ctx.segLastUse = info.segLastUse;
+        ctx.firstAssign = info.firstAssign;
+        loopStack.push_back(std::move(ctx));
+    }
+    void popLoop() {
+        if (loopStack.empty()) return;
+        for (auto& p : loopStack.back().createdPins) unpinHolder(p.first, p.second);
+        loopStack.pop_back();
+    }
+    void noteLoanCreated(const std::string& holder, int fid) {
+        for (auto& ctx : loopStack) {
+            if (!ctx.liveIn.count(holder)) continue;
+            pinHolder(holder, fid);
+            ctx.createdPins.emplace_back(holder, fid);
+        }
+    }
+    bool segmentDead(const std::string& holder, std::pair<int,int> at) const {
+        if (loopStack.empty()) return false;
+        const LoopCtx& ctx = loopStack.back();
+        auto fa = ctx.firstAssign.find(holder);
+        if (fa == ctx.firstAssign.end() || !(at < fa->second)) return false;
+        auto su = ctx.segLastUse.find(holder);
+        return su == ctx.segLastUse.end() || su->second < at;
+    }
+
+    void setLastUse(std::unordered_map<std::string, std::pair<int,int>> m) {
+        lastUse = std::move(m);
+        loans.clear();
+        loopStack.clear();
+        pinnedLoans.clear();
+        liveInOf.clear();
+        haveLastUse = true;
+    }
+    void clearNll() { loans.clear(); lastUse.clear(); haveLastUse = false; loopStack.clear(); pinnedLoans.clear(); liveInOf.clear(); }
+
+    void recordLoan(const std::string& target, bool mut) {
+        int fid = scopeFrameIds.empty() ? -1 : scopeFrameIds.back();
+        loans.push_back(Loan{"", target, mut, fid, true});
+    }
+    void upgradeLoan(const std::string& holder, const std::string& target, bool mut) {
+        for (auto it = loans.rbegin(); it != loans.rend(); ++it) {
+            if (it->active && it->holder.empty() && it->target == target && it->mut == mut) {
+                it->holder = holder;
+                noteLoanCreated(holder, it->frameId);
+                return;
+            }
+        }
+    }
+    void expireLoan(Loan& loan) {
+        if (!loan.active) return;
+        loan.active = false;
+        if (auto* sym = lookup(loan.target)) {
+            if (sym->borrowCount > 0) sym->borrowCount--;
+            if (loan.mut && sym->mutBorrowCount > 0) sym->mutBorrowCount--;
+        }
+        int fi = -1;
+        for (int i = (int)scopeFrameIds.size() - 1; i >= 0; --i)
+            if (scopeFrameIds[i] == loan.frameId) { fi = i; break; }
+        if (fi < 0) return;
+        auto decRec = [&](std::vector<std::pair<std::string,int>>& recs) {
+            if (fi >= (int)recs.size()) return;
+            for (size_t i = 0; i < recs.size(); ++i)
+                if (recs[i].first == loan.target) {
+                    if (--recs[i].second <= 0) recs.erase(recs.begin() + (long)i);
+                    break;
+                }
+        };
+        if (fi < (int)borrowRecords.size()) decRec(borrowRecords[fi]);
+        if (loan.mut && fi < (int)mutBorrowRecords.size()) decRec(mutBorrowRecords[fi]);
+    }
+    // SAFE-0001 CFG region inference: per-node live-in sets from
+    // Codegen::livenessOf. expireAtNode is the primary expiry path;
+    // nodes absent from the map (lambda interiors, single-pass path)
+    // fall back to textual expireBefore.
+    std::unordered_map<ExprAST*, std::unordered_set<std::string>> liveInOf;
+    void setLiveIn(std::unordered_map<ExprAST*, std::unordered_set<std::string>> m) {
+        liveInOf = std::move(m);
+    }
+    void expireAtNode(ExprAST* node) {
+        if (!node) return;
+        auto it = liveInOf.find(node);
+        if (it == liveInOf.end()) { expireBefore(node->loc.line, node->loc.col); return; }
+        for (auto& loan : loans) {
+            if (!loan.active) continue;
+            if (loan.holder.empty()) { expireLoan(loan); continue; }
+            if (!it->second.count(loan.holder)) expireLoan(loan);
+        }
+    }
+    void expireBefore(int line, int col) {
+        if (!haveLastUse || line <= 0) return;
+        std::pair<int,int> at{line, col};
+        for (auto& loan : loans) {
+            if (!loan.active) continue;
+            if (loan.holder.empty()) { expireLoan(loan); continue; }
+            if (segmentDead(loan.holder, at)) { expireLoan(loan); continue; }
+            if (loanPinned(loan)) continue;
+            auto it = lastUse.find(loan.holder);
+            if (it == lastUse.end() || it->second < at) expireLoan(loan);
+        }
+    }
+
+    // NLL slice 2 (SAFE-0001): path-sensitive loans at branches, mirroring
+    // BorrowChecker. Counts are re-derivable from the active loan list,
+    // so restore/merge replay them (and rebuild the per-frame records).
+    struct LoanSnapshot { std::vector<Loan> loans; };
+    LoanSnapshot snapshotLoans() const { return LoanSnapshot{loans}; }
+    int frameIndexOfId(int fid) const {
+        for (int i = (int)scopeFrameIds.size() - 1; i >= 0; --i)
+            if (scopeFrameIds[i] == fid) return i;
+        return -1;
+    }
+    void replayLoanCounts() {
+        for (auto& sc : scopes)
+            for (auto& kv : sc) { kv.second.borrowCount = 0; kv.second.mutBorrowCount = 0; }
+        for (auto& recs : borrowRecords) recs.clear();
+        for (auto& recs : mutBorrowRecords) recs.clear();
+        for (auto& loan : loans) {
+            if (!loan.active) continue;
+            if (auto* sym = lookup(loan.target)) {
+                sym->borrowCount++;
+                if (loan.mut) sym->mutBorrowCount++;
+            }
+            int fi = frameIndexOfId(loan.frameId);
+            if (fi < 0) continue;
+            if (fi < (int)borrowRecords.size())
+                borrowRecords[fi].emplace_back(loan.target, 1);
+            if (loan.mut && fi < (int)mutBorrowRecords.size())
+                mutBorrowRecords[fi].emplace_back(loan.target, 1);
+        }
+    }
+    void restoreLoans(const LoanSnapshot& snap) {
+        loans = snap.loans;
+        replayLoanCounts();
+    }
+    // ends[0] is the base; loans before preLen exist in every snapshot in
+    // the same order (branches only append), so their merged state is the
+    // OR over arms. Branch-created loans keep their arm-end activity.
+    void mergeLoans(const std::vector<LoanSnapshot>& ends, size_t preLen) {
+        if (ends.empty()) return;
+        std::vector<Loan> merged = ends[0].loans;
+        for (size_t i = 0; i < preLen && i < merged.size(); ++i) {
+            bool act = false;
+            for (auto& e : ends)
+                if (i < e.loans.size() && e.loans[i].active) act = true;
+            merged[i].active = act;
+        }
+        for (auto& e : ends)
+            for (size_t j = preLen; j < e.loans.size(); ++j)
+                if (e.loans[j].active) merged.push_back(e.loans[j]);
+        loans = std::move(merged);
+        replayLoanCounts();
+    }
+    void expireLoansDeadOnArm(const std::unordered_set<std::string>& usedInArm,
+                              const std::unordered_set<std::string>& usedAfter) {
+        if (!haveLastUse) return;
+        for (auto& loan : loans) {
+            if (!loan.active || loan.holder.empty()) continue;
+            if (loanPinned(loan)) continue;
+            if (usedInArm.count(loan.holder) || usedAfter.count(loan.holder)) continue;
+            expireLoan(loan);
+        }
+    }
+    void expireHolderLoans(const std::string& holder) {
+        if (!haveLastUse) return;
+        for (auto& loan : loans)
+            if (loan.active && loan.holder == holder) expireLoan(loan);
+    }
+
     void enterScope() {
         scopes.emplace_back();
         borrowRecords.emplace_back();
         mutBorrowRecords.emplace_back();
+        scopeFrameIds.push_back(nextFrameId++);
     }
 
     void exitScope() {
+        if (scopeExitHook) scopeExitHook();
+        // NLL slice 2: a loan whose holder is declared in a lower scope
+        // survives this scope (the holder may be used after the block).
+        // Its frame ownership moves to the holder's frame so the usual
+        // expiry/record bookkeeping keeps working.
+        struct Survivor { std::string target; bool mut = false; int holderFrame = -1; };
+        std::vector<Survivor> survivors;
+        if (scopes.size() > 1 && !scopeFrameIds.empty()) {
+            int fid = scopeFrameIds.back();
+            for (auto& loan : loans) {
+                if (!loan.active || loan.frameId != fid || loan.holder.empty()) continue;
+                for (int i = (int)scopes.size() - 2; i >= 0; --i) {
+                    if (scopes[i].count(loan.holder)) {
+                        survivors.push_back({loan.target, loan.mut, i});
+                        loan.frameId = scopeFrameIds[i];
+                        break;
+                    }
+                }
+            }
+        }
         if (!borrowRecords.empty()) {
             for (auto& pair : borrowRecords.back()) {
                 auto* sym = lookup(pair.first);
@@ -5148,6 +5498,22 @@ public:
                 if (sym) sym->mutBorrowCount -= pair.second;
             }
             mutBorrowRecords.pop_back();
+        }
+        for (auto& s : survivors) {
+            if (auto* sym = lookup(s.target)) {
+                sym->borrowCount++;
+                if (s.mut) sym->mutBorrowCount++;
+            }
+            if (s.holderFrame >= 0 && s.holderFrame < (int)borrowRecords.size())
+                borrowRecords[s.holderFrame].emplace_back(s.target, 1);
+            if (s.mut && s.holderFrame >= 0 && s.holderFrame < (int)mutBorrowRecords.size())
+                mutBorrowRecords[s.holderFrame].emplace_back(s.target, 1);
+        }
+        if (!scopeFrameIds.empty()) {
+            int fid = scopeFrameIds.back();
+            scopeFrameIds.pop_back();
+            for (auto& loan : loans)
+                if (loan.frameId == fid) loan.active = false;
         }
         if (!scopes.empty()) scopes.pop_back();
     }
@@ -5169,6 +5535,14 @@ public:
     void forEachSymbol(F f) {
         for (auto& sc : scopes)
             for (auto& kv : sc) f(kv.second);
+    }
+
+    // SAFE-0002: scope inspection for owned-box freeing.
+    int scopeDepth() const { return (int)scopes.size(); }
+    template <typename F>
+    void forEachInScope(int idx, F f) {
+        if (idx < 0 || idx >= (int)scopes.size()) return;
+        for (auto& kv : scopes[idx]) f(kv.first, kv.second);
     }
 
     // Every name visible at this point (all the open scopes). Used for
@@ -8987,9 +9361,20 @@ public:
     llvm::Type* voidTy = nullptr;
     llvm::Type* i8PtrTy = nullptr;
     SymbolTable symTable;
+    ExprAST* nllBody = nullptr; // current function body (NLL slice 2 arm liveness)
     llvm::Function* currentFunc = nullptr;
     std::vector<llvm::BasicBlock*> breakStack;
     std::vector<llvm::BasicBlock*> continueStack;
+    // SAFE-0002: scope index of the innermost loop body scope, parallel to
+    // the stacks above; break/continue free boxes owned inside it.
+    std::vector<int> breakLamboxDepth;
+    std::vector<int> contLamboxDepth;
+    bool lamboxCalleeRead = false; // reading the callee does not harvest
+    int lamboxSuppress = 0; // >0 inside block/match expressions (leak-safe)
+    struct LamboxSuppress {
+        int& c; explicit LamboxSuppress(int& cc) : c(cc) { c++; }
+        ~LamboxSuppress() { c--; }
+    };
 
     // Every builtin registration, in order, for --api. The unsafe-only
     // AEGIS accessors are recorded too (marked unsafeOnly) even in a safe
@@ -9169,7 +9554,7 @@ public:
             {"--type-audit", false, "Report inference disagreements + 2A.1 call facts"},
             {"--unsafe", false, "Disable overflow and bounds checks (prints a loud warning)"},
             {"--use-interface", true, "Reuse an emitted .flint.bc interface (repeatable)"},
-            {"--verify-mir", false, "Verify MIR structure/name resolution and exit"},
+            {"--verify-mir", false, "Verify MIR structure/names/dominance/typing and exit"},
             {"--version", false, "Print the compiler version and exit (short: -V)"},
             {"-h", false, "Print usage and exit (short for --help)"},
             {"-o", true, "Output path (short for --output)"},
@@ -9266,6 +9651,8 @@ public:
         add("flint_print_str", voidTy, {i8PtrTy}, false);
         add("flint_malloc", i8PtrTy, {i64Ty}, false);
         add("flint_free", voidTy, {i8PtrTy}, false);
+        add("flint_lambox_alloc", i8PtrTy, {i64Ty}, false);
+        add("flint_lambox_free", voidTy, {i8PtrTy}, false);
         add("flint_ptr_to_int", i64Ty, {i8PtrTy}, false);
         add("flint_int_to_ptr", i8PtrTy, {i64Ty}, false);
         add("flint_array_read_i64", i64Ty, {i8PtrTy, i64Ty}, false);
@@ -9305,10 +9692,19 @@ public:
         add("flint_array_set_ptr", voidTy, {ptrTy, i64Ty, i64Ty}, false);
         // Threading primitives
         add("flint_thread_create", i64Ty, {i8PtrTy, i64Ty}, false);
+        // SAFE-0003 slice 5: bounded-pool async tasks (runtime.c). The
+        // worker is capability-checked like a thread target (E0343).
+        add("flint_async_spawn", i64Ty, {i8PtrTy, i64Ty}, false);
+        add("flint_await", i64Ty, {i64Ty}, false);
+        add("flint_async_done", i64Ty, {i64Ty}, false);
         add("flint_thread_join", i64Ty, {i64Ty}, false);
         // Parallel for: flint_parallel_for(n, func_ptr, num_threads)
         auto ptrTy2 = llvm::PointerType::get(*ctx, 0);
         add("flint_parallel_for", i64Ty, {i64Ty, ptrTy2, i64Ty}, false);
+        // SAFE-0003 slice 3: flint_parallel_reduce(n, fn, op, threads) -> i64.
+        // Op is an explicit literal checked by ThreadSafetyChecker (E0341):
+        // 0=sum 1=min 2=max 3=product 4=and 5=or 6=xor.
+        add("flint_parallel_reduce", i64Ty, {i64Ty, ptrTy2, i64Ty, i64Ty}, false);
 
         // ──────────────────────────────────────────────────────
         // STANDARD LIBRARY — Mathematics
@@ -9761,6 +10157,10 @@ public:
         add("ag_exp",         tPtr, {tPtr}, false);
         add("ag_log",         tPtr, {tPtr}, false);
         add("ag_neg",         tPtr, {tPtr}, false);
+        // Batch 10: these C wrappers existed but were unreachable from Flint.
+        add("ag_sub",         tPtr, {tPtr, tPtr}, false);
+        add("ag_sum",         tPtr, {tPtr}, false);
+        add("ag_mean",        tPtr, {tPtr}, false);
         // Batch 5: extended tape ops (div/sqrt/pow/shape/activations/
         // normalisation/losses/embedding) with correct backward rules.
         add("ag_div",         tPtr, {tPtr, tPtr}, false);
@@ -9775,6 +10175,17 @@ public:
         add("ag_rmsnorm",     tPtr, {tPtr, tPtr, f64Ty}, false);
         add("ag_cross_entropy", tPtr, {tPtr, tPtr}, false);
         add("ag_bce",         tPtr, {tPtr, tPtr}, false);
+        // Batch 10 tape ops: MSE/MAE/Huber losses, dropout, conv2d.
+        add("ag_mse",         tPtr, {tPtr, tPtr}, false);
+        add("ag_mae",         tPtr, {tPtr, tPtr}, false);
+        add("ag_huber",       tPtr, {tPtr, tPtr, f64Ty}, false);
+        add("ag_dropout",     tPtr, {tPtr, f64Ty}, false);
+        add("ag_conv2d",      tPtr, {tPtr, tPtr, tPtr, i64Ty, i64Ty}, false);
+        // Batch 11: attention + RoPE tape ops for transformer models.
+        add("ag_attention",   tPtr, {tPtr, tPtr, tPtr, tPtr, i64Ty}, false);
+        add("ag_rope",        tPtr, {tPtr, tPtr, tPtr, i64Ty}, false);
+        add("ag_maxpool2d",   tPtr, {tPtr, i64Ty, i64Ty}, false);
+        add("ag_avgpool2d",   tPtr, {tPtr, i64Ty, i64Ty}, false);
         add("ag_embedding",   tPtr, {tPtr, tPtr}, false);
         add("flt_gelu",       tPtr, {tPtr}, false);
         add("flt_silu",       tPtr, {tPtr}, false);
@@ -9795,6 +10206,11 @@ public:
         add("sgd_add_param",   voidTy, {tPtr, i64Ty, i64Ty}, false);
         add("sgd_step",        voidTy, {tPtr}, false);
         add("sgd_destroy",     voidTy, {tPtr}, false);
+        // Batch 10: optimizer-state checkpoints (pause/resume).
+        add("adam_save_state", i64Ty, {i8PtrTy, tPtr}, false);
+        add("adam_load_state", i64Ty, {i8PtrTy, tPtr}, false);
+        add("sgd_save_state",  i64Ty, {i8PtrTy, tPtr}, false);
+        add("sgd_load_state",  i64Ty, {i8PtrTy, tPtr}, false);
 
         // Loss
         add("mse_loss",      f64Ty, {tPtr, tPtr}, false);
@@ -10025,6 +10441,21 @@ public:
         add("flint_atomic_sub", i64Ty, {tPtr, i64Ty}, false);
         add("flint_atomic_cas", i64Ty, {tPtr, i64Ty, i64Ty}, false);
         add("flint_atomic_free", voidTy, {tPtr}, false);
+        // SAFE-0003 slice 4: swap/fetch ops + explicit-ordering variants
+        // (ord codes 0=relaxed 1=acquire 2=release 3=acq_rel 4=seq_cst,
+        // literal-checked by TypeChecker, E0342).
+        add("flint_atomic_swap", i64Ty, {tPtr, i64Ty}, false);
+        add("flint_atomic_fetch_or", i64Ty, {tPtr, i64Ty}, false);
+        add("flint_atomic_fetch_and", i64Ty, {tPtr, i64Ty}, false);
+        add("flint_atomic_fetch_xor", i64Ty, {tPtr, i64Ty}, false);
+        add("flint_atomic_fetch_min", i64Ty, {tPtr, i64Ty}, false);
+        add("flint_atomic_fetch_max", i64Ty, {tPtr, i64Ty}, false);
+        add("flint_atomic_get_ord", i64Ty, {tPtr, i64Ty}, false);
+        add("flint_atomic_set_ord", i64Ty, {tPtr, i64Ty, i64Ty}, false);
+        add("flint_atomic_add_ord", i64Ty, {tPtr, i64Ty, i64Ty}, false);
+        add("flint_atomic_sub_ord", i64Ty, {tPtr, i64Ty, i64Ty}, false);
+        add("flint_atomic_swap_ord", i64Ty, {tPtr, i64Ty, i64Ty}, false);
+        add("flint_atomic_cas_ord", i64Ty, {tPtr, i64Ty, i64Ty, i64Ty}, false);
 
         // flint_rand_f64 is a plain LCG: fine for jitter, wrong for keys,
         // tokens and nonces. This is xoshiro256** seeded from the OS.
@@ -10175,6 +10606,11 @@ public:
         add("kx_record_i64",        i64Ty, {tPtr, i64Ty}, false);
         add("kx_record_str",        i8PtrTy, {tPtr, i64Ty}, false);
         add("kx_reader_ncols",      i64Ty, {tPtr}, false);
+        add("kx_save_native4",      i64Ty, {i8PtrTy, i8PtrTy, i8PtrTy, tPtr, i8PtrTy, tPtr, i8PtrTy, tPtr, i8PtrTy, tPtr}, false);
+        add("kx_save_state_dict", i64Ty, {i8PtrTy, i8PtrTy, tPtr, tPtr}, false);
+        add("kx_load_state_dict", i64Ty, {i8PtrTy, tPtr, tPtr}, false);
+        add("kx_reader_header_ncols", i64Ty, {tPtr}, false);
+        add("kx_reader_header_str", i8PtrTy, {tPtr, i64Ty}, false);
         add("kx_reader_bad",        i64Ty, {tPtr}, false);
         add("kx_read_batch",        tPtr, {tPtr, i64Ty, i64Ty}, false);
         add("kx_reader_shuffle_wrap", tPtr, {tPtr, i64Ty, i64Ty}, false);
@@ -10230,6 +10666,10 @@ public:
                 *mod, lty, false, llvm::GlobalValue::InternalLinkage,
                 llvm::Constant::getNullValue(lty), g->varName);
             globalSymTable[g->varName] = {g->varType, nullptr, gv, g->isMutable, false, 0};
+            if (g->varType.kind == TypeKind::Func) {
+                globalSymTable[g->varName].ownsHeapBox = true;
+                globalSymTable[g->varName].mayOwnHeapBox = true;
+            }
         }
     }
 
@@ -10657,6 +11097,334 @@ public:
         return out;
     }
 
+    // NLL slice (SAFE-0001): textual last-use (line,col) per variable
+    // name over a function body. Assign targets count as uses (a
+    // rebind ends the previous loan). Name-based, so shadowing only
+    // ever delays expiry (conservative).
+    static std::unordered_map<std::string, std::pair<int,int>> lastUseOf(ExprAST* body) {
+        std::unordered_map<std::string, std::pair<int,int>> out;
+        // Alias edges (holder -> source): `s = &mut *r` and `t = r`.
+        // A reborrow keeps the source loan live until the alias dies,
+        // so the source inherits the alias's last use below.
+        std::vector<std::pair<std::string,std::string>> aliasEdges;
+        auto aliasSource = [](ExprAST* init) -> std::string {
+            if (!init) return "";
+            if (init->kind == NodeKind::Variable)
+                return static_cast<VariableExprAST*>(init)->name;
+            if (init->kind == NodeKind::Ref) {
+                auto* rf = static_cast<RefExprAST*>(init);
+                if (rf->target && rf->target->kind == NodeKind::Deref) {
+                    auto* dv = static_cast<DerefExprAST*>(rf->target.get());
+                    if (dv->target && dv->target->kind == NodeKind::Variable)
+                        return static_cast<VariableExprAST*>(dv->target.get())->name;
+                }
+            }
+            return "";
+        };
+        std::function<void(ExprAST*)> scan = [&](ExprAST* e) {
+            if (!e) return;
+            if (e->kind == NodeKind::Variable) {
+                auto* v = static_cast<VariableExprAST*>(e);
+                auto& slot = out[v->name];
+                std::pair<int,int> at{v->loc.line, v->loc.col};
+                if (at > slot) slot = at;
+            } else if (e->kind == NodeKind::Assign) {
+                auto* an = static_cast<AssignExprAST*>(e);
+                auto& slot = out[an->varName];
+                std::pair<int,int> at{an->loc.line, an->loc.col};
+                if (at > slot) slot = at;
+                std::string src = aliasSource(an->rhs.get());
+                if (!src.empty() && src != an->varName)
+                    aliasEdges.emplace_back(an->varName, src);
+            } else if (e->kind == NodeKind::VarDecl) {
+                auto* d = static_cast<VarDeclAST*>(e);
+                std::string src = aliasSource(d->init.get());
+                if (!src.empty() && src != d->varName)
+                    aliasEdges.emplace_back(d->varName, src);
+            }
+            for (auto* c : exprChildren(e)) scan(c);
+        };
+        scan(body);
+        for (size_t round = 0; round <= aliasEdges.size(); ++round) {
+            bool changed = false;
+            for (auto& edge : aliasEdges) {
+                auto& dst = out[edge.second];
+                auto srcIt = out.find(edge.first);
+                if (srcIt != out.end() && srcIt->second > dst) {
+                    dst = srcIt->second;
+                    changed = true;
+                }
+            }
+            if (!changed) break;
+        }
+        return out;
+    }
+
+    // NLL slice 2 (SAFE-0001): variable names used in a subtree (Variable
+    // reads and Assign targets, matching lastUseOf). With skip set and
+    // afterLoc non-zero, only uses outside skip at a later loc count:
+    // the uses reachable after that branch statement joins. Name-based,
+    // so shadowing only ever keeps a loan longer (conservative).
+    static void collectVarUses(ExprAST* e, std::unordered_set<std::string>& out,
+                               ExprAST* skip = nullptr,
+                               std::pair<int,int> afterLoc = {0, 0}) {
+        std::function<void(ExprAST*)> walk = [&](ExprAST* n) {
+            if (!n || n == skip) return;
+            bool take = afterLoc.first == 0 ||
+                        std::pair<int,int>{n->loc.line, n->loc.col} > afterLoc;
+            if (take && n->kind == NodeKind::Variable)
+                out.insert(static_cast<VariableExprAST*>(n)->name);
+            else if (take && n->kind == NodeKind::Assign)
+                out.insert(static_cast<AssignExprAST*>(n)->varName);
+            for (auto* c : exprChildren(n)) walk(c);
+        };
+        walk(e);
+    }
+
+    // NLL slice 3 (SAFE-0001): variable names assigned or declared in a
+    // subtree (Assign targets and VarDecl names). A loan holder assigned
+    // in a loop body gets a fresh loan each iteration, unlike a holder
+    // that only reads through a pre-loop loan across the back edge.
+    static void collectAssignedVars(ExprAST* e, std::unordered_set<std::string>& out) {
+        std::function<void(ExprAST*)> walk = [&](ExprAST* n) {
+            if (!n) return;
+            if (n->kind == NodeKind::Assign)
+                out.insert(static_cast<AssignExprAST*>(n)->varName);
+            else if (n->kind == NodeKind::VarDecl)
+                out.insert(static_cast<VarDeclAST*>(n)->varName);
+            for (auto* c : exprChildren(n)) walk(c);
+        };
+        walk(e);
+    }
+
+    // NLL slice 4 (SAFE-0001): segment facts for one loop (see
+    // LoopSegmentInfo). Reads are collected in textual DFS order;
+    // an Assign/VarDecl marks its holder assigned only after its RHS
+    // is walked (a self-reborrow RHS read belongs to the segment).
+    // Only top-level body statements contribute firstAssign, so a
+    // conditional rebind never enables segment expiry.
+    static LoopSegmentInfo loopSegmentInfo(ExprAST* cond, ExprAST* body) {
+        LoopSegmentInfo info;
+        auto recordRead = [&](ExprAST* n, const std::unordered_set<std::string>& assigned) {
+            auto* v = static_cast<VariableExprAST*>(n);
+            if (assigned.count(v->name)) return;
+            info.liveIn.insert(v->name);
+            std::pair<int,int> at{v->loc.line, v->loc.col};
+            auto it = info.segLastUse.find(v->name);
+            if (it == info.segLastUse.end() || at > it->second) info.segLastUse[v->name] = at;
+        };
+        std::function<void(ExprAST*, std::unordered_set<std::string>&)> walk =
+            [&](ExprAST* n, std::unordered_set<std::string>& assigned) {
+            if (!n) return;
+            if (n->kind == NodeKind::Variable) { recordRead(n, assigned); return; }
+            if (n->kind == NodeKind::Assign) {
+                auto* an = static_cast<AssignExprAST*>(n);
+                walk(an->rhs.get(), assigned);
+                assigned.insert(an->varName);
+                return;
+            }
+            if (n->kind == NodeKind::VarDecl) {
+                auto* d = static_cast<VarDeclAST*>(n);
+                walk(d->init.get(), assigned);
+                assigned.insert(d->varName);
+                return;
+            }
+            for (auto* c : exprChildren(n)) walk(c, assigned);
+        };
+        if (cond) {
+            std::unordered_set<std::string> none;
+            walk(cond, none);
+        }
+        if (body && body->kind == NodeKind::Block) {
+            auto* blk = static_cast<BlockStmtAST*>(body);
+            std::unordered_set<std::string> topAssigned;
+            for (auto& s : blk->stmts) {
+                auto assigned = topAssigned;
+                walk(s.get(), assigned);
+                std::string topName;
+                if (s->kind == NodeKind::Assign) topName = static_cast<AssignExprAST*>(s.get())->varName;
+                else if (s->kind == NodeKind::VarDecl) topName = static_cast<VarDeclAST*>(s.get())->varName;
+                if (!topName.empty()) {
+                    if (!info.firstAssign.count(topName))
+                        info.firstAssign[topName] = {s->loc.line, s->loc.col};
+                    topAssigned.insert(topName);
+                }
+            }
+        } else if (body) {
+            std::unordered_set<std::string> none;
+            walk(body, none);
+        }
+        return info;
+    }
+
+    // SAFE-0001 CFG region inference: backward liveness over the
+    // structured AST (the CFG flattened by statement structure).
+    // Returns, per node, the set of variable names live-in (read on
+    // some path before being rebound) at that node. Loops run a
+    // fixpoint (live sets only grow, bounded by the name set);
+    // break/continue/return take their target live sets, so back
+    // edges, loop exits, and early returns are all modelled. A loan
+    // is live exactly while its holder is live-in at the current
+    // statement. Lambda bodies are not entered: captures count as
+    // uses at the definition point, interior nodes stay unmapped
+    // (callers fall back to textual expiry there).
+    static std::unordered_map<ExprAST*, std::unordered_set<std::string>>
+    livenessOf(ExprAST* fnBody) {
+        std::unordered_map<ExprAST*, std::unordered_set<std::string>> liveInOf;
+        using LiveSet = std::unordered_set<std::string>;
+        std::function<LiveSet(ExprAST*, const LiveSet&, const LiveSet*, const LiveSet*)> analyze =
+            [&](ExprAST* node, const LiveSet& after, const LiveSet* brk, const LiveSet* cont) -> LiveSet {
+            if (!node) return after;
+            LiveSet result;
+            switch (node->kind) {
+                case NodeKind::Variable:
+                    result = after;
+                    result.insert(static_cast<VariableExprAST*>(node)->name);
+                    break;
+                case NodeKind::Assign: {
+                    auto* an = static_cast<AssignExprAST*>(node);
+                    LiveSet rhsAfter = after;
+                    rhsAfter.erase(an->varName);
+                    result = analyze(an->rhs.get(), rhsAfter, brk, cont);
+                    break;
+                }
+                case NodeKind::VarDecl: {
+                    auto* d = static_cast<VarDeclAST*>(node);
+                    LiveSet initAfter = after;
+                    initAfter.erase(d->varName);
+                    result = d->init ? analyze(d->init.get(), initAfter, brk, cont) : initAfter;
+                    break;
+                }
+                case NodeKind::Destructure: {
+                    auto* d = static_cast<DestructureAST*>(node);
+                    LiveSet initAfter = after;
+                    for (auto& nm : d->names) initAfter.erase(nm);
+                    result = d->init ? analyze(d->init.get(), initAfter, brk, cont) : initAfter;
+                    break;
+                }
+                case NodeKind::Return: {
+                    auto* r = static_cast<ReturnStmtAST*>(node);
+                    result = r->value ? analyze(r->value.get(), LiveSet{}, brk, cont) : LiveSet{};
+                    break;
+                }
+                case NodeKind::Break:
+                    result = brk ? *brk : after;
+                    break;
+                case NodeKind::Continue:
+                    result = cont ? *cont : after;
+                    break;
+                case NodeKind::Block: {
+                    auto* b = static_cast<BlockStmtAST*>(node);
+                    result = after;
+                    for (auto it = b->stmts.rbegin(); it != b->stmts.rend(); ++it)
+                        result = analyze(it->get(), result, brk, cont);
+                    break;
+                }
+                case NodeKind::If: {
+                    auto* i = static_cast<IfStmtAST*>(node);
+                    LiveSet thenLive = analyze(i->thenBlock.get(), after, brk, cont);
+                    LiveSet elseLive = i->elseBlock ? analyze(i->elseBlock.get(), after, brk, cont) : after;
+                    LiveSet armLive = thenLive;
+                    armLive.insert(elseLive.begin(), elseLive.end());
+                    result = analyze(i->condition.get(), armLive, brk, cont);
+                    break;
+                }
+                case NodeKind::Match: {
+                    auto* m = static_cast<MatchExprAST*>(node);
+                    LiveSet armLive;
+                    for (auto& arm : m->arms) {
+                        LiveSet one = analyze(arm.body.get(), after, brk, cont);
+                        armLive.insert(one.begin(), one.end());
+                    }
+                    if (m->arms.empty()) armLive = after;
+                    result = analyze(m->scrutinee.get(), armLive, brk, cont);
+                    break;
+                }
+                case NodeKind::While: {
+                    auto* w = static_cast<WhileStmtAST*>(node);
+                    LiveSet head = after;
+                    for (int iter = 0; iter < 10000; ++iter) {
+                        LiveSet bodyLive = analyze(w->body.get(), head, &after, &head);
+                        LiveSet joined = bodyLive;
+                        joined.insert(after.begin(), after.end());
+                        LiveSet condLive = analyze(w->condition.get(), joined, brk, cont);
+                        if (condLive == head) { head = condLive; break; }
+                        head = condLive;
+                    }
+                    result = head;
+                    break;
+                }
+                case NodeKind::Lambda: {
+                    auto* l = static_cast<LambdaExprAST*>(node);
+                    result = after;
+                    if (l->body) {
+                        std::unordered_set<std::string> uses;
+                        collectVarUses(l->body.get(), uses);
+                        result.insert(uses.begin(), uses.end());
+                    }
+                    break;
+                }
+                default: {
+                    result = after;
+                    auto kids = exprChildren(node);
+                    for (auto it = kids.rbegin(); it != kids.rend(); ++it)
+                        result = analyze(*it, result, brk, cont);
+                    break;
+                }
+            }
+            liveInOf[node] = result;
+            return result;
+        };
+        if (fnBody) analyze(fnBody, LiveSet{}, nullptr, nullptr);
+        // Alias closure (mirrors lastUseOf): a live reborrow/alias
+        // holder keeps its source holder live (s = &mut *r needs
+        // the r loan alive while s is live).
+        if (fnBody) {
+            auto aliasSource = [](ExprAST* init) -> std::string {
+                if (!init) return "";
+                if (init->kind == NodeKind::Variable)
+                    return static_cast<VariableExprAST*>(init)->name;
+                if (init->kind == NodeKind::Ref) {
+                    auto* rf = static_cast<RefExprAST*>(init);
+                    if (rf->target && rf->target->kind == NodeKind::Deref) {
+                        auto* dv = static_cast<DerefExprAST*>(rf->target.get());
+                        if (dv->target && dv->target->kind == NodeKind::Variable)
+                            return static_cast<VariableExprAST*>(dv->target.get())->name;
+                    }
+                }
+                return "";
+            };
+            std::vector<std::pair<std::string,std::string>> edges;
+            std::function<void(ExprAST*)> scan = [&](ExprAST* e) {
+                if (!e) return;
+                if (e->kind == NodeKind::Assign) {
+                    auto* an = static_cast<AssignExprAST*>(e);
+                    std::string src = aliasSource(an->rhs.get());
+                    if (!src.empty() && src != an->varName) edges.emplace_back(an->varName, src);
+                } else if (e->kind == NodeKind::VarDecl) {
+                    auto* d = static_cast<VarDeclAST*>(e);
+                    std::string src = aliasSource(d->init.get());
+                    if (!src.empty() && src != d->varName) edges.emplace_back(d->varName, src);
+                }
+                for (auto* c : exprChildren(e)) scan(c);
+            };
+            scan(fnBody);
+            for (auto& kv : liveInOf) {
+                auto& set = kv.second;
+                bool changed = true;
+                while (changed) {
+                    changed = false;
+                    for (auto& e : edges)
+                        if (set.count(e.first) && !set.count(e.second)) {
+                            set.insert(e.second);
+                            changed = true;
+                        }
+                }
+            }
+        }
+        return liveInOf;
+    }
+
     // Recursive walk recording, for every call site, the inferred type of each
     // argument. `conflict` marks a param seen with two different types.
     // `vars` is threaded by reference and scoped: entering a Block pushes its
@@ -10863,6 +11631,7 @@ public:
 
         auto entry = llvm::BasicBlock::Create(*ctx, "entry", f);
         builder->SetInsertPoint(entry);
+        wireLamboxScopeHook();
         symTable.enterScope();
 
         // Store CLI args in globals for flint_arg_count() / flint_get_arg()
@@ -10895,6 +11664,17 @@ public:
             i++;
         }
 
+        // NLL slice: save any outer function's loan state (lambda
+        // outlines emit nested functions), then install this body's
+        // last-use map for the duration of its emission.
+        auto savedLastUse = symTable.lastUse;
+        auto savedLiveIn = symTable.liveInOf;
+        bool savedHaveLastUse = symTable.haveLastUse;
+        auto savedLoans = symTable.loans;
+        ExprAST* savedNllBody = nllBody;
+        nllBody = fn->body.get();
+        if (fn->body) symTable.setLastUse(lastUseOf(fn->body.get()));
+        if (fn->body) symTable.setLiveIn(livenessOf(fn->body.get()));
         if (fn->body) {
             const HirNode* hb = hirBodyOf(findHirFunction(fn));
             if (hb) emitHirStmt(hb);
@@ -10919,6 +11699,11 @@ public:
             parser->setPos(savedPos);
         }
 
+        symTable.lastUse = savedLastUse;
+        symTable.liveInOf = savedLiveIn;
+        symTable.haveLastUse = savedHaveLastUse;
+        symTable.loans = savedLoans;
+        nllBody = savedNllBody;
         // Insert python init at start of entry block (hasPython is set during body emit)
         if (fn->name == "main" && hasPython) {
             auto it = functionMap.find("flint_py_init");
@@ -10932,6 +11717,7 @@ public:
 
         bool hasReturnType = fn->returnType.kind != TypeKind::Void;
         if (!blockHasTerminator(builder->GetInsertBlock())) {
+            emitFreeOwnedInScopes(0); // SAFE-0002: fall-off frees owned boxes
             if (fn->name == "main" && hasPython) {
                 auto it = functionMap.find("flint_py_fini");
                 if (it != functionMap.end()) builder->CreateCall(it->second, {});
@@ -10989,6 +11775,7 @@ public:
         // (M6); this closes the codegen side.
         if (cgHadError) return;
         if (node && node->loc.line > 0) { cgCurLine = node->loc.line; cgCurCol = node->loc.col; }
+        if (node) symTable.expireAtNode(node);
         // --debug: statement-level line attribution. IRBuilder stamps this
         // DLLocation onto every instruction it inserts until the next
         // statement changes it, so instructions map to Flint source lines.
@@ -11002,10 +11789,12 @@ public:
             case NodeKind::Return:  emitReturn(static_cast<ReturnStmtAST*>(node)); return;
             case NodeKind::Break:
                 if (breakStack.empty()) { std::cerr << "break outside loop\n"; cgHadError = true; return; }
+                emitFreeOwnedInScopes(breakLamboxDepth.empty() ? 0 : breakLamboxDepth.back());
                 builder->CreateBr(breakStack.back());
                 return;
             case NodeKind::Continue:
                 if (continueStack.empty()) { std::cerr << "continue outside loop\n"; cgHadError = true; return; }
+                emitFreeOwnedInScopes(contLamboxDepth.empty() ? 0 : contLamboxDepth.back());
                 builder->CreateBr(continueStack.back());
                 return;
             case NodeKind::If:      emitIf(static_cast<IfStmtAST*>(node)); return;
@@ -11013,7 +11802,12 @@ public:
             case NodeKind::Block:   emitBlock(static_cast<BlockStmtAST*>(node)); return;
             case NodeKind::PyBlock: emitPythonBlock(static_cast<PyBlockStmtAST*>(node)); return;
             case NodeKind::Destructure: emitDestructure(static_cast<DestructureAST*>(node)); return;
-            default: emitExpr(node); return;
+            default: {
+                auto* v = emitExpr(node);
+                if (v && node->kind == NodeKind::Call && exprReturnsFuncValue(node))
+                    emitLamboxFreePtr(v); // SAFE-0002: discarded result
+                return;
+            }
         }
     }
 
@@ -11041,6 +11835,7 @@ public:
             cgCurLine = origin->loc.line;
             cgCurCol = origin->loc.col;
         }
+        if (origin) symTable.expireAtNode(origin);
         if (debugInfo && curDISub && origin) {
             unsigned dl = (unsigned)(origin->loc.line ? origin->loc.line : 1);
             builder->SetCurrentDebugLocation(
@@ -11092,7 +11887,9 @@ public:
         // Expression statements (calls, literals, matches, ...) emit from HIR
         // and discard the value, matching emitStmt's expression path.
         if (isHirExprOp(h->op)) {
-            emitHirExpr(h);
+            auto* v = emitHirExpr(h);
+            if (v && h->op == "call" && h->typed && h->type.kind == TypeKind::Func)
+                emitLamboxFreePtr(v); // SAFE-0002: discarded result
             return;
         }
         if (origin) emitStmt(origin);
@@ -11349,6 +12146,10 @@ public:
         auto git = globalSymTable.find(name);
         if (git != globalSymTable.end()) {
             auto* gv = git->second.global;
+            if (git->second.ownsHeapBox && !lamboxCalleeRead) {
+                git->second.ownsHeapBox = false; // SAFE-0002 harvest
+                git->second.mayOwnHeapBox = false;
+            }
             return builder->CreateLoad(llvmType(git->second.type, *ctx, mod.get()), gv, name.c_str());
         }
         if (functionMap.count(name)) {
@@ -11370,7 +12171,7 @@ public:
         // with an empty name; say that plainly instead of the cryptic
         // "undefined var ''" every beginner hits first.
         if (name.find_first_not_of(" \t") == std::string::npos)
-            return codegenError("E0121",
+            return codegenError("E0338",
                 "empty interpolation '{}' in string literal (write {name} to interpolate a variable)");
         // Suggest the closest name in scope: a typo is one or
         // two edits away from a real binding.
@@ -11390,6 +12191,10 @@ public:
             llvmType(sym->type, *ctx, mod.get()),
             name + "_fnval");
     }
+    // SAFE-0002 harvest: any read in a non-callee position relinquishes
+    // tracked ownership (alias/global/return transfers capture it before
+    // emission). Leaking is safe; freeing a possibly retained box is not.
+    if (sym->ownsHeapBox && !lamboxCalleeRead) { sym->ownsHeapBox = false; sym->mayOwnHeapBox = false; }
     if (sym->mutBorrowCount > 0) {
         return codegenError("E0310", std::string("cannot use '") + name + "' while mutably borrowed");
     }
@@ -11773,6 +12578,16 @@ public:
                     // already has a module-level box. This used to be an
                     // error for exactly the frame-bound case promotion now
                     // removes.
+                    bool lamboxOldOwns = git->second.ownsHeapBox;
+                    bool lamboxOldMay = git->second.mayOwnHeapBox;
+                    bool lamboxSrcOwns = false;
+                    bool lamboxSrcMay = false;
+                    std::string lamboxSrcName;
+                    if (a->rhs->kind == NodeKind::Variable) {
+                        lamboxSrcName = static_cast<VariableExprAST*>(a->rhs.get())->name;
+                        if (auto* sPre = symTable.lookup(lamboxSrcName)) { lamboxSrcOwns = sPre->ownsHeapBox; lamboxSrcMay = sPre->mayOwnHeapBox; }
+                        else { auto gi = globalSymTable.find(lamboxSrcName); if (gi != globalSymTable.end()) { lamboxSrcOwns = gi->second.ownsHeapBox; lamboxSrcMay = gi->second.mayOwnHeapBox; } }
+                    }
                     if (a->rhs->kind == NodeKind::Variable) {
                         auto* vn = static_cast<VariableExprAST*>(a->rhs.get());
                         Symbol* srcSym = symTable.lookup(vn->name);
@@ -11787,6 +12602,30 @@ public:
                     }
                     if (!val) return nullptr;
                     git->second.knownArrayLenValue = nullptr;
+                    {
+                        std::unordered_set<std::string> lamboxUses;
+                        collectVarUses(a->rhs.get(), lamboxUses);
+                        if (lamboxOldMay && !lamboxUses.count(a->varName)) {
+                            auto* oldV = builder->CreateLoad(git->second.global->getValueType(), git->second.global, "lambox.oldglobal");
+                            emitLamboxFreePtr(oldV); // SAFE-0002: overwritten global box
+                        }
+                        if (!lamboxSrcName.empty() && lamboxSrcName == a->varName) {
+                            git->second.ownsHeapBox = lamboxOldOwns;
+                            git->second.mayOwnHeapBox = lamboxOldMay;
+                        } else if (a->rhs->kind == NodeKind::Variable) {
+                            git->second.ownsHeapBox = lamboxSrcOwns;
+                            git->second.mayOwnHeapBox = lamboxSrcMay;
+                        } else if (a->rhs->kind == NodeKind::Call && exprReturnsFuncValue(a->rhs.get())) {
+                            git->second.ownsHeapBox = true;
+                            git->second.mayOwnHeapBox = true;
+                        } else if (a->rhs->kind == NodeKind::Lambda) {
+                            git->second.ownsHeapBox = true; // registry no-ops static boxes
+                            git->second.mayOwnHeapBox = true;
+                        } else {
+                            git->second.ownsHeapBox = false;
+                            git->second.mayOwnHeapBox = false;
+                        }
+                    }
                     return builder->CreateStore(val, git->second.global);
                 }
                 if (!sym->isMutable) { return codegenError("E0021", std::string("cannot assign to immutable '") + a->varName + "'"); }
@@ -11803,8 +12642,68 @@ public:
                 // copies the box metadata onto h, and a later escape of h
                 // promotes that box like any other closure binding.
                 lastInlineLambdaSym = nullptr;
+                // NLL slice 3: self-reborrow `r = &mut *r` (Rust accepts):
+                // the RHS reborrows through r's own loan, so that loan must
+                // survive RHS emission and then be replaced by an equal
+                // loan on the same referent, not a loan recorded on r.
+                bool selfReb = false;
+                std::vector<SymbolTable::Loan> selfOld;
+                if (a->rhs->kind == NodeKind::Ref) {
+                    auto* rf = static_cast<RefExprAST*>(a->rhs.get());
+                    if (rf->target && rf->target->kind == NodeKind::Deref) {
+                        auto* dv = static_cast<DerefExprAST*>(rf->target.get());
+                        if (dv->target && dv->target->kind == NodeKind::Variable &&
+                            static_cast<VariableExprAST*>(dv->target.get())->name == a->varName) {
+                            for (auto& ln : symTable.loans)
+                                if (ln.active && ln.holder == a->varName) selfOld.push_back(ln);
+                            selfReb = !selfOld.empty();
+                        }
+                    }
+                }
+                if (!selfReb) symTable.expireHolderLoans(a->varName);
+                bool lamboxOldOwns = sym->ownsHeapBox;
+                bool lamboxOldMay = sym->mayOwnHeapBox;
+                bool lamboxSrcOwns = false;
+                bool lamboxSrcMay = false;
+                if (a->rhs->kind == NodeKind::Variable) {
+                    auto* sPre = symTable.lookup(static_cast<VariableExprAST*>(a->rhs.get())->name);
+                    if (sPre) { lamboxSrcOwns = sPre->ownsHeapBox; lamboxSrcMay = sPre->mayOwnHeapBox; }
+                }
                 auto* val = emitExpr(a->rhs.get());
                 if (!val) return nullptr;
+                if (selfReb) {
+                    auto* rf = static_cast<RefExprAST*>(a->rhs.get());
+                    for (auto& ln : symTable.loans) {
+                        if (!ln.active) continue;
+                        if (ln.holder == a->varName ||
+                            (ln.holder.empty() && ln.target == a->varName))
+                            symTable.expireLoan(ln);
+                    }
+                    for (auto& ol : selfOld) {
+                        auto nl = ol;
+                        nl.mut = rf->isMutable;
+                        nl.active = true;
+                        nl.holder = a->varName;
+                        symTable.loans.push_back(nl);
+                        symTable.noteLoanCreated(nl.holder, nl.frameId);
+                    }
+                    symTable.replayLoanCounts();
+                } else {
+                    // NLL slice 2: rebinding a holder ends its previous loan.
+                    symTable.expireHolderLoans(a->varName);
+                    if (a->rhs->kind == NodeKind::Ref) {
+                        auto* rf = static_cast<RefExprAST*>(a->rhs.get());
+                        std::string tn;
+                        if (rf->target && rf->target->kind == NodeKind::Variable)
+                            tn = static_cast<VariableExprAST*>(rf->target.get())->name;
+                        else if (rf->target && rf->target->kind == NodeKind::Deref) {
+                            auto* dv = static_cast<DerefExprAST*>(rf->target.get());
+                            if (dv->target && dv->target->kind == NodeKind::Variable)
+                                tn = static_cast<VariableExprAST*>(dv->target.get())->name;
+                        }
+                        if (!tn.empty()) symTable.upgradeLoan(a->varName, tn, rf->isMutable);
+                    }
+                }
                 if (a->rhs->kind == NodeKind::Lambda && lastInlineLambdaSym &&
                     sym->type.kind == TypeKind::Func) {
                     const Symbol* src = lastInlineLambdaSym;
@@ -11837,6 +12736,20 @@ public:
                 // the safe direction: a stale length could be longer than
                 // the value's real length, which would weaken the check.
                 sym->knownArrayLenValue = nullptr;
+                {
+                    bool lamboxSelfAssign = a->rhs->kind == NodeKind::Variable &&
+                        static_cast<VariableExprAST*>(a->rhs.get())->name == a->varName;
+                    std::unordered_set<std::string> lamboxUses;
+                    collectVarUses(a->rhs.get(), lamboxUses);
+                    if (lamboxOldMay && !lamboxSelfAssign && !lamboxUses.count(a->varName) && sym->alloca) {
+                        auto* oldV = builder->CreateLoad(sym->alloca->getAllocatedType(), sym->alloca, "lambox.oldlocal");
+                        emitLamboxFreePtr(oldV); // SAFE-0002: overwritten local box
+                    }
+                    if (lamboxSelfAssign) { sym->ownsHeapBox = lamboxOldOwns; sym->mayOwnHeapBox = lamboxOldMay; }
+                    else if (a->rhs->kind == NodeKind::Variable) { sym->ownsHeapBox = lamboxSrcOwns; sym->mayOwnHeapBox = lamboxSrcMay; }
+                    else if (a->rhs->kind == NodeKind::Call && exprReturnsFuncValue(a->rhs.get())) { sym->ownsHeapBox = true; sym->mayOwnHeapBox = true; }
+                    else { sym->ownsHeapBox = false; sym->mayOwnHeapBox = a->rhs->kind == NodeKind::Lambda; }
+                }
                 auto* store = builder->CreateStore(val, sym->alloca);
                 if (sym->moved) sym->moved = false;
                 // B2: maintain time-derived set (invalidated on any non-time assign).
@@ -12055,7 +12968,7 @@ public:
             return true;
         }
         if (!sym->lambdaBoxTy) return false;
-        auto mit = functionMap.find("flint_malloc");
+        auto mit = functionMap.find("flint_lambox_alloc");
         if (mit == functionMap.end()) return false;
         llvm::Value* old = sym->lambdaEnv;
         auto* i8ptr = llvm::PointerType::get(*ctx, 0);
@@ -12073,9 +12986,58 @@ public:
             if (s.isLambda && s.lambdaEnv == old) {
                 s.lambdaEnv = heap;
                 s.lambdaHeapBox = true;
+                s.ownsHeapBox = false; // promoted copy escaped; no local owner
+                s.mayOwnHeapBox = false;
             }
         });
         return true;
+    }
+
+    // SAFE-0002: deterministic freeing of escaped closure boxes. The
+    // runtime registry (flint_lambox_alloc/free) makes freeing a static or
+    // stack box a no-op, so ownership is purely a compile-time question:
+    // free only when this binding is the sole tracked owner.
+    bool lamboxHookWired = false;
+    void emitLamboxFreePtr(llvm::Value* ptr) {
+        if (!ptr || !ptr->getType()->isPointerTy()) return;
+        auto it = functionMap.find("flint_lambox_free");
+        if (it == functionMap.end()) return;
+        llvm::Value* p = ptr->getType() == i8PtrTy
+            ? ptr : builder->CreateBitCast(ptr, i8PtrTy, "lambox.free.ptr");
+        builder->CreateCall(it->second, {p}, "");
+    }
+    void emitFreeOwnedBox(Symbol* sym) {
+        if (!sym || !sym->ownsHeapBox || !sym->alloca) return;
+        auto* ty = sym->alloca->getAllocatedType();
+        auto* v = builder->CreateLoad(ty, sym->alloca, "lambox.owned");
+        emitLamboxFreePtr(v);
+    }
+    // Free boxes owned by bindings in scopes [minScope, innermost],
+    // skipping exceptName (the returned/transferred binding), if any.
+    void emitFreeOwnedInScopes(int minScope, const std::string& exceptName = "") {
+        if (!builder || !currentFunc) return;
+        auto* bb = builder->GetInsertBlock();
+        if (!bb) return;
+        if (!bb->empty() && bb->back().isTerminator()) return;
+        if (functionMap.find("flint_lambox_free") == functionMap.end()) return;
+        int lo = std::max(0, minScope);
+        for (int i = lo; i < symTable.scopeDepth(); i++)
+            symTable.forEachInScope(i, [&](const std::string& nm, Symbol& s) {
+                if (nm == exceptName) return;
+                emitFreeOwnedBox(&s);
+            });
+    }
+    void wireLamboxScopeHook() {
+        if (lamboxHookWired) return;
+        lamboxHookWired = true;
+        symTable.scopeExitHook = [this]() {
+            if (lamboxSuppress > 0) return;
+            emitFreeOwnedInScopes(symTable.scopeDepth() - 1);
+        };
+    }
+    bool exprReturnsFuncValue(ExprAST* e) {
+        Type t;
+        return e && staticExprType(e, t) && t.kind == TypeKind::Func;
     }
 
     // P0-6 closure conversion (re-added after 2026-09-14 wipe): outline
@@ -12165,7 +13127,7 @@ public:
             // promote later (e.g. `return |x| x + k`). A heap box does not
             // depend on the frame that created it.
             if (lambdaEscapesNow) {
-                auto mit = functionMap.find("flint_malloc");
+                auto mit = functionMap.find("flint_lambox_alloc");
                 if (mit != functionMap.end()) {
                     auto* size = llvm::ConstantExpr::getSizeOf(envTy);
                     auto* raw = builder->CreateCall(mit->second, {size}, "lambox.heap.raw");
@@ -12312,10 +13274,32 @@ public:
         // Remember the source so the new Symbol carries the box metadata
         // (needed to promote h, and to know h is a closure at all).
         const Symbol* fnAliasSrc = nullptr;
+        // SAFE-0002: capture source ownership before init emission harvests it.
+        bool lamboxPreOwns = false;
+        bool lamboxPreMay = false;
+        std::string lamboxPreSrc;
+        if (decl->init && decl->init->kind == NodeKind::Variable) {
+            lamboxPreSrc = static_cast<VariableExprAST*>(decl->init.get())->name;
+            if (auto* sPre = symTable.lookup(lamboxPreSrc)) { lamboxPreOwns = sPre->ownsHeapBox; lamboxPreMay = sPre->mayOwnHeapBox; }
+            else { auto gi = globalSymTable.find(lamboxPreSrc); if (gi != globalSymTable.end()) { lamboxPreOwns = gi->second.ownsHeapBox; lamboxPreMay = gi->second.mayOwnHeapBox; } }
+        }
         // Emit init first to get its LLVM type (may differ from declared type for builtins).
         // SAFE-1: when a HIR let node is available its value kid is authoritative.
         auto* init = (h && !h->kids.empty()) ? emitHirExpr(h->kids[0].get())
                                              : emitExpr(decl->init.get());
+        // NLL slice: `r = &x` names the loan just recorded inline.
+        if (decl->init && decl->init->kind == NodeKind::Ref) {
+            auto* rf = static_cast<RefExprAST*>(decl->init.get());
+            std::string tn;
+            if (rf->target && rf->target->kind == NodeKind::Variable)
+                tn = static_cast<VariableExprAST*>(rf->target.get())->name;
+            else if (rf->target && rf->target->kind == NodeKind::Deref) {
+                auto* dv = static_cast<DerefExprAST*>(rf->target.get());
+                if (dv->target && dv->target->kind == NodeKind::Variable)
+                    tn = static_cast<VariableExprAST*>(dv->target.get())->name;
+            }
+            if (!tn.empty()) symTable.upgradeLoan(dName, tn, rf->isMutable);
+        }
         // M4: binding through a lambda VALUE (`let g = f`). The source
         // symbol holds the fn type; an i64-inferred variable declaration
         // would silently demote the value (the i64-or-void ladder below
@@ -12414,6 +13398,22 @@ public:
                 dst->lambdaBoxTy = fnAliasSrc->lambdaBoxTy;
                 dst->lambdaHeapBox = fnAliasSrc->lambdaHeapBox;
             }
+        }
+        // SAFE-0002: a call-result fn value (or an ownership transfer) is
+        // owned by the new binding and freed when it dies/is overwritten.
+        if (auto* dstO = symTable.lookup(dName)) {
+            if (decl->init && decl->init->kind == NodeKind::Call && init &&
+                exprReturnsFuncValue(decl->init.get())) {
+                dstO->ownsHeapBox = true;
+                dstO->mayOwnHeapBox = true;
+            } else if (!lamboxPreSrc.empty() && lamboxPreSrc != dName && lamboxPreOwns) {
+                dstO->ownsHeapBox = true;
+                dstO->mayOwnHeapBox = true;
+            } else if (!lamboxPreSrc.empty() && lamboxPreSrc != dName && lamboxPreMay)
+                dstO->mayOwnHeapBox = true;
+            else if (dstO->type.kind == TypeKind::Func && decl->init &&
+                     decl->init->kind != NodeKind::Variable)
+                dstO->mayOwnHeapBox = true;
         }
         // Phase 2 / 2A.1: an array LITERAL has a known exact length. The
         // runtime array is allocated with exactly that many elements, so
@@ -12534,8 +13534,10 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             // sets the flag emitLambdaDef reads). Captures are snapshotted by
             // value, so the heap copy IS the closure. Refusing instead (the
             // pre-2D rule) was correct only while every box was frame-bound.
+            std::string lamboxReturnedName;
             if (ret->value->kind == NodeKind::Variable) {
                 auto* vn = static_cast<VariableExprAST*>(ret->value.get());
+                lamboxReturnedName = vn->name;
                 Symbol* srcSym = symTable.lookup(vn->name);
                 if (!srcSym) {
                     auto gvit = globalSymTable.find(vn->name);
@@ -12558,6 +13560,13 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 v = emitExpr(ret->value.get());
             }
             if (v) {
+                // SAFE-0002: locals die at the return (except the returned
+                // binding). Aggregate values (block/if/match) may carry a
+                // local's box out -- leak those instead of freeing.
+                if (ret->value->kind != NodeKind::Block &&
+                    ret->value->kind != NodeKind::If &&
+                    ret->value->kind != NodeKind::Match)
+                    emitFreeOwnedInScopes(0, lamboxReturnedName);
                 if (currentFunc && currentFunc->getName() == "main") {
                     builder->CreateRet(coerceMainReturn(v));
                 } else {
@@ -12565,8 +13574,10 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 }
             }
         } else if (currentFunc && currentFunc->getName() == "main") {
+            emitFreeOwnedInScopes(0);
             builder->CreateRet(llvm::ConstantInt::get(i32Ty, 0));
         } else {
+            emitFreeOwnedInScopes(0);
             builder->CreateRetVoid();
         }
     }
@@ -12588,14 +13599,31 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
 
         builder->CreateCondBr(condVal, thenBB, elseBB ? elseBB : mergeBB);
 
+        // NLL slice 2: path-sensitive loans, mirroring BorrowChecker. A
+        // pre-branch loan dead on an arm (holder used neither in the arm
+        // nor after the join) expires on that arm only; arm-end loans
+        // merge at the join.
+        auto preLoans = symTable.snapshotLoans();
+        std::unordered_set<std::string> afterIf;
+        if (nllBody) collectVarUses(nllBody, afterIf, ifs, {ifs->loc.line, ifs->loc.col});
+        auto expireDead = [&](ExprAST* arm) {
+            if (!arm) return;
+            std::unordered_set<std::string> inArm;
+            collectVarUses(arm, inArm);
+            symTable.expireLoansDeadOnArm(inArm, afterIf);
+        };
+        expireDead(ifs->thenBlock.get());
         builder->SetInsertPoint(thenBB);
         symTable.enterScope();
         if (thenHir) emitHirStmt(thenHir);
         else emitStmt(ifs->thenBlock.get());
         symTable.exitScope();
         if (!blockHasTerminator(builder->GetInsertBlock())) builder->CreateBr(mergeBB);
+        auto thenLoans = symTable.snapshotLoans();
+        symTable.restoreLoans(preLoans);
 
         if (elseBB) {
+            expireDead(ifs->elseBlock.get());
             builder->SetInsertPoint(elseBB);
             symTable.enterScope();
             if (elseHir) emitHirStmt(elseHir);
@@ -12603,6 +13631,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             symTable.exitScope();
             if (!blockHasTerminator(builder->GetInsertBlock())) builder->CreateBr(mergeBB);
         }
+        auto elseLoans = elseBB ? symTable.snapshotLoans() : preLoans;
+        symTable.mergeLoans({thenLoans, elseLoans}, preLoans.loans.size());
 
         builder->SetInsertPoint(mergeBB);
     }
@@ -12628,6 +13658,17 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
 
         builder->CreateCondBr(condVal, thenBB, elseBB ? elseBB : mergeBB);
 
+        // NLL slice 2: same arm-liveness discipline as emitIf.
+        auto preLoans = symTable.snapshotLoans();
+        std::unordered_set<std::string> afterIf;
+        if (nllBody) collectVarUses(nllBody, afterIf, ifs, {ifs->loc.line, ifs->loc.col});
+        auto expireDead = [&](ExprAST* arm) {
+            if (!arm) return;
+            std::unordered_set<std::string> inArm;
+            collectVarUses(arm, inArm);
+            symTable.expireLoansDeadOnArm(inArm, afterIf);
+        };
+        expireDead(ifs->thenBlock.get());
         llvm::Value* thenVal = nullptr;
         llvm::BasicBlock* thenLastBB = nullptr;
         builder->SetInsertPoint(thenBB);
@@ -12638,10 +13679,13 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         }
         thenLastBB = builder->GetInsertBlock();
         if (!blockHasTerminator(thenLastBB)) builder->CreateBr(mergeBB);
+        auto thenLoans = symTable.snapshotLoans();
+        symTable.restoreLoans(preLoans);
 
         llvm::Value* elseVal = nullptr;
         llvm::BasicBlock* elseLastBB = nullptr;
         if (elseBB) {
+            expireDead(ifs->elseBlock.get());
             builder->SetInsertPoint(elseBB);
             if (elseBlkHir) {
                 elseVal = emitBlockExprHir(elseBlkHir);
@@ -12652,6 +13696,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             if (!blockHasTerminator(elseLastBB)) builder->CreateBr(mergeBB);
         }
 
+        auto elseLoans = elseBB ? symTable.snapshotLoans() : preLoans;
+        symTable.mergeLoans({thenLoans, elseLoans}, preLoans.loans.size());
         builder->SetInsertPoint(mergeBB);
         // Same discipline as match: void-typed branches can never join a
         // PHI (LLVM aborts the compiler on those), and branches that
@@ -12907,9 +13953,32 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         builder->CreateCondBr(condVal, bodyBB, endBB);
 
         builder->SetInsertPoint(bodyBB);
+        // NLL slice 3: pin every pre-loop loan whose holder is used in
+        // the loop. Such a loan crosses the back edge (next iteration's
+        // use), so textual expiry must not kill it after its last
+        // textual use inside the body. Pinning is keyed by loan frame:
+        // a holder rebound in the body kills the pinned loan and its
+        // fresh body-frame loan expires textually as usual, while a
+        // self-reborrow replacement keeps the pinned frame.
+        auto loopPreLoans = symTable.snapshotLoans();
+        std::unordered_set<std::string> loopUsed;
+        collectVarUses(ws->condition.get(), loopUsed);
+        collectVarUses(ws->body.get(), loopUsed);
+        std::vector<std::pair<std::string,int>> loopPinned;
+        for (auto& ln : loopPreLoans.loans)
+            if (ln.active && !ln.holder.empty() && loopUsed.count(ln.holder)) {
+                symTable.pinHolder(ln.holder, ln.frameId);
+                loopPinned.emplace_back(ln.holder, ln.frameId);
+            }
+        // NLL slice 4: segment-aware expiry inside the body (carried
+        // loan dies after its last segment read; a loan created for a
+        // liveIn holder wraps the back edge).
+        symTable.pushLoop(loopSegmentInfo(ws->condition.get(), ws->body.get()));
         symTable.enterScope();
         breakStack.push_back(endBB);
         continueStack.push_back(condBB);
+        breakLamboxDepth.push_back(symTable.scopeDepth() - 1);
+        contLamboxDepth.push_back(symTable.scopeDepth() - 1);
         // Phase 2 / 2C: the range fact, if the loop shape was recognised
         // AND the body does not assign to the induction variable or take
         // its address (either would make the fact stale).
@@ -12949,12 +14018,16 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             emitStmt(ws->body.get());
         }
         if (haveRange) loopRanges.pop_back();
+        for (auto& h : loopPinned) symTable.unpinHolder(h.first, h.second);
+        symTable.popLoop();
         // Loop fixpoint for move state: a binding declared outside the loop and
         // moved inside the body is re-initialised on the next iteration, so the
         // move must not survive the iteration boundary.
         symTable.reviveMoved();
         breakStack.pop_back();
         continueStack.pop_back();
+        breakLamboxDepth.pop_back();
+        contLamboxDepth.pop_back();
         symTable.exitScope();
         if (!blockHasTerminator(builder->GetInsertBlock())) builder->CreateBr(condBB);
 
@@ -12977,6 +14050,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     // emitted from HIR kids instead of re-dispatching through the AST.
     llvm::Value* emitBlockExprHir(const HirNode* hb) {
         if (!hb) return nullptr;
+        LamboxSuppress lamboxSup(lamboxSuppress); // tail box may flow out
         symTable.enterScope();
         llvm::Value* lastVal = nullptr;
         for (size_t i = 0; i < hb->kids.size(); i++) {
@@ -12993,6 +14067,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     }
 
     llvm::Value* emitBlockExpr(BlockStmtAST* blk) {
+        LamboxSuppress lamboxSup(lamboxSuppress); // tail box may flow out
         symTable.enterScope();
         llvm::Value* lastVal = nullptr;
         for (size_t i = 0; i < blk->stmts.size(); i++) {
@@ -13323,8 +14398,32 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             }
             return false;
         }
-        llvm::DominatorTree dt(*f);
-        return dt.dominates(inst, bb);
+        // Dominance via node removal over the CFG snapshot that exists
+        // so far: A dominates B iff B is unreachable from the entry when
+        // A is removed. Building llvm::DominatorTree over this half-built
+        // function (the insertion block has no terminator yet) crashes
+        // LLVM 23's SemiNCA builder, so compute the test directly.
+        llvm::BasicBlock* instBB = inst->getParent();
+        llvm::BasicBlock* entry = &f->getEntryBlock();
+        auto reaches = [&](llvm::BasicBlock* target, llvm::BasicBlock* avoid) {
+            std::vector<llvm::BasicBlock*> stack;
+            std::vector<llvm::BasicBlock*> seen;
+            if (entry != avoid) stack.push_back(entry);
+            while (!stack.empty()) {
+                llvm::BasicBlock* cur = stack.back();
+                stack.pop_back();
+                if (cur == avoid) continue;
+                if (std::find(seen.begin(), seen.end(), cur) != seen.end()) continue;
+                seen.push_back(cur);
+                if (cur == target) return true;
+                if (!cur->empty() && cur->back().isTerminator()) {
+                    for (auto* s : cur->back().successors()) stack.push_back(s);
+                }
+            }
+            return false;
+        };
+        if (!reaches(instBB, nullptr) || !reaches(bb, nullptr)) return false;
+        return !reaches(bb, instBB);
     }
 
     // The length fact of an argument expression, when the argument is a
@@ -13356,13 +14455,17 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         // Same call as `m.get(k)` (flint_map_get); missing keys report via
         // flint_set_err exactly like the method form.
         if (index->getType()->isPointerTy()) {
-            if (base->getType()->isStructTy())
-                return codegenError("E0009", "array index needs i64 (got str; map keys are strings)");
+            if (base->getType()->isStructTy()) {
+                std::string got = "str; map keys are strings";
+                return codegenError("E0009", "array index needs i64 (got " + got + ")");
+            }
             auto it = functionMap.find("flint_map_get");
             if (it == functionMap.end())
                 return codegenError("E0094", "map runtime not registered");
             return builder->CreateCall(it->second, {base, index}, "map_get");
         }
+        if (!index->getType()->isIntegerTy())
+            return codegenError("E0009", "array index needs i64 (got " + llvmTypeToString(index->getType()) + ")");
         // D1: string vs array — array is {ptr,i64}, string is ptr.
         // m[0]: a statically-known map base with an i64 key is a loud
         // compile-time error (map keys are strings); without static type
@@ -13493,6 +14596,10 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     }
 
     llvm::Value* emitSliceValues(llvm::Value* arr, llvm::Value* start, llvm::Value* end) {
+        llvm::Value* badBound = (start && !start->getType()->isIntegerTy()) ? start
+                                : (end && !end->getType()->isIntegerTy()) ? end : nullptr;
+        if (badBound)
+            return codegenError("E0009", "array index needs i64 (got " + llvmTypeToString(badBound->getType()) + ")");
         llvm::Value* dataPtr = builder->CreateExtractValue(arr, {0}, "arr_ptr");
         llvm::Value* len = builder->CreateExtractValue(arr, {1}, "arr_len");
 
@@ -13527,6 +14634,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 sym->borrowCount++;
                 if (ref->isMutable) sym->mutBorrowCount++;
                 symTable.recordBorrow(var->name, ref->isMutable);
+                symTable.recordLoan(var->name, ref->isMutable);
                 // Load the reference value directly: the normal variable-use
                 // check would reject r because this reborrow just marked it.
                 return builder->CreateLoad(sym->alloca->getAllocatedType(),
@@ -13618,6 +14726,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             sym->borrowCount++;
             if (ref->isMutable) sym->mutBorrowCount++;
             symTable.recordBorrow(var->name, ref->isMutable);
+            symTable.recordLoan(var->name, ref->isMutable);
             return sym->alloca;
         }
         std::cerr << "codegen: can only reference variables\n";
@@ -13985,6 +15094,19 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 llvm::Type* got = args[i]->getType();
                 bool bothPointers = want->isPointerTy() && got->isPointerTy();
                 if (want == got || bothPointers) continue;
+                // SAFE-0003 slice 4: an atomic cell handle rides the i64
+                // channel slot (TypeChecker admits only atomic-tracked
+                // handles); convert at this one call guard, both paths.
+                if ((displayName == "flint_chan_send" || displayName == "chan_send") &&
+                    want->isIntegerTy() && got->isPointerTy()) {
+                    args[i] = builder->CreatePtrToInt(args[i], want, "chan_cell_bits");
+                    continue;
+                }
+                if (displayName.rfind("flint_atomic_", 0) == 0 &&
+                    want->isPointerTy() && got->isIntegerTy()) {
+                    args[i] = builder->CreateIntToPtr(args[i], want, "cell_handle_bits");
+                    continue;
+                }
                 return codegenError("E0008", "argument " + std::to_string(i + 1) + " of '" +
                     displayName + "' has type " + llvmTypeToString(got) +
                     (instantiationMsg ? ", but this instantiation expects "
@@ -14028,6 +15150,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                                   llvm::Value* knownLen = nullptr,
                                   llvm::Type* elemTy = nullptr) {
         if (!arr || !idx) return nullptr;
+        if (!idx->getType()->isIntegerTy())
+            return codegenError("E0009", "array index needs i64 (got " + llvmTypeToString(idx->getType()) + ")");
         if (!arr->getType()->isStructTy()) {
             return codegenError("E0062", "flint_array_get needs an array");
         }
@@ -14043,6 +15167,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                                   llvm::Value* val, llvm::Value* knownLen = nullptr,
                                   llvm::Type* elemTy = nullptr) {
         if (!arr || !idx || !val) return nullptr;
+        if (!idx->getType()->isIntegerTy())
+            return codegenError("E0009", "array index needs i64 (got " + llvmTypeToString(idx->getType()) + ")");
         if (!arr->getType()->isStructTy()) {
             return codegenError("E0065", "flint_array_set needs an array");
         }
@@ -14083,6 +15209,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     // (bounds via the shared inline check, null via flint_panic).
     llvm::Value* emitVecGetCore(llvm::Value* v, llvm::Value* idx, llvm::Type* elemTy, const char* callee) {
         if (!v || !idx) return nullptr;
+        if (!idx->getType()->isIntegerTy())
+            return codegenError("E0009", "array index needs i64 (got " + llvmTypeToString(idx->getType()) + ")");
         if (!v->getType()->isPointerTy()) {
             return codegenError("E0333", std::string(callee) + " needs a vec handle");
         }
@@ -14113,6 +15241,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     // the same null panic the runtime version performs.
     llvm::Value* emitArrayReadCore(llvm::Value* ptr, llvm::Value* idx, llvm::Type* elemTy, const char* callee) {
         if (!ptr || !idx) return nullptr;
+        if (!idx->getType()->isIntegerTy())
+            return codegenError("E0009", "array index needs i64 (got " + llvmTypeToString(idx->getType()) + ")");
         if (!ptr->getType()->isPointerTy()) {
             return codegenError("E0334", std::string(callee) + " needs a raw data pointer");
         }
@@ -14488,6 +15618,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     llvm::Value* emitBytesGetCore(llvm::Value* buf, llvm::Value* idx,
                                   llvm::Value* knownLen = nullptr) {
         if (!buf || !idx) return nullptr;
+        if (!idx->getType()->isIntegerTy())
+            return codegenError("E0009", "array index needs i64 (got " + llvmTypeToString(idx->getType()) + ")");
         if (!buf->getType()->isStructTy())
             return codegenError("E0300", "flint_bytes_get needs a bytes value");
         auto* dataPtr = builder->CreateExtractValue(buf, {0}, "bytes_data");
@@ -14501,6 +15633,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     llvm::Value* emitBytesSetCore(llvm::Value* buf, llvm::Value* idx,
                                   llvm::Value* val, llvm::Value* knownLen = nullptr) {
         if (!buf || !idx || !val) return nullptr;
+        if (!idx->getType()->isIntegerTy())
+            return codegenError("E0009", "array index needs i64 (got " + llvmTypeToString(idx->getType()) + ")");
         if (!buf->getType()->isStructTy())
             return codegenError("E0301", "flint_bytes_set needs a bytes value");
         auto* dataPtr = builder->CreateExtractValue(buf, {0}, "bytes_data");
@@ -14644,6 +15778,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
     }
 
     llvm::Value* emitMatch(MatchExprAST* mn, const HirNode* h = nullptr) {
+        LamboxSuppress lamboxSup(lamboxSuppress); // arm boxes may flow out
         auto* scrutinee = (h && !h->kids.empty()) ? emitHirExpr(h->kids[0].get())
                                                 : emitExpr(mn->scrutinee.get());
         if (!scrutinee) return nullptr;
@@ -14680,11 +15815,24 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         }
 
         // Emit each arm (value-capturing: match is an expression)
+        // NLL slice 3: loans are path-sensitive per arm, mirroring
+        // emitIf — a pre-match loan dead on an arm expires there only,
+        // and arm-end loan sets merge (OR) at the join.
+        auto matchPreLoans = symTable.snapshotLoans();
+        std::unordered_set<std::string> afterMatch;
+        if (nllBody) collectVarUses(nllBody, afterMatch, mn, {mn->loc.line, mn->loc.col});
+        std::vector<SymbolTable::LoanSnapshot> matchEnds;
         std::vector<llvm::Value*> armVals;
         std::vector<llvm::BasicBlock*> armEndBBs;
         std::vector<char> armReachesMerge;
         for (size_t i = 0; i < mn->arms.size(); i++) {
             builder->SetInsertPoint(armBBs[i]);
+            symTable.restoreLoans(matchPreLoans);
+            {
+                std::unordered_set<std::string> inArm;
+                collectVarUses(mn->arms[i].body.get(), inArm);
+                symTable.expireLoansDeadOnArm(inArm, afterMatch);
+            }
             symTable.enterScope();
             auto& arm = mn->arms[i];
             // Bind payload if specified (before body scope so it's visible inside)
@@ -14756,6 +15904,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                 if (!armVal) emitStmt(arm.body.get());
             }
             symTable.exitScope();
+            matchEnds.push_back(symTable.snapshotLoans());
             armVals.push_back(armVal);
             armEndBBs.push_back(builder->GetInsertBlock());
             if (!blockHasTerminator(builder->GetInsertBlock())) {
@@ -14766,6 +15915,8 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             }
         }
 
+        if (!matchEnds.empty())
+            symTable.mergeLoans(matchEnds, matchPreLoans.loans.size());
         builder->SetInsertPoint(mergeBB);
         // Match is an expression: reaching arms must agree on a value type.
         // Void-typed arm values (statement arms like print) can never join
@@ -14991,6 +16142,9 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
             auto* vn = static_cast<VariableExprAST*>(a.get());
             Symbol* s = symTable.lookup(vn->name);
             if (s && s->isLambda && !s->lambdaHeapBox) promoteLambdaBox(s);
+            if (s) { s->ownsHeapBox = false; s->mayOwnHeapBox = false; } // SAFE-0002: callee may retain it
+            auto glit = globalSymTable.find(vn->name);
+            if (glit != globalSymTable.end()) { glit->second.ownsHeapBox = false; glit->second.mayOwnHeapBox = false; }
         }
         ScopedEscape escapeArgs(lambdaEscapesNow);
         // Lambda call rewrite (P0-6): a direct call to a lambda bound in an
@@ -15055,7 +16209,9 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
                         std::to_string(cs->type.funcParams.size()) + " argument(s), got " +
                         std::to_string(call->args.size()));
                 VariableExprAST cvNode(call->callee);
+                lamboxCalleeRead = true;
                 auto* calleeVal = emitExpr(&cvNode);
+                lamboxCalleeRead = false;
                 if (!calleeVal) return nullptr;
                 auto* fnPtr = builder->CreateLoad(llvm::PointerType::get(*ctx, 0),
                                                   calleeVal, "fncall.fn");
@@ -15230,7 +16386,7 @@ llvm::Value* coerceMainReturn(llvm::Value* v) {
         if (call->callee == "print") {
             if (call->args.empty()) { return codegenError("E0102", "print() needs an arg"); }
             if (call->args.size() != 1) {
-                return codegenError("E0001", "'flint_print' expects 1 argument(s), got " +
+                return codegenError("E0337", "'flint_print' expects 1 argument(s), got " +
                     std::to_string(call->args.size()));
             }
             auto* arg = emitExpr(call->args[0].get());
@@ -15768,10 +16924,10 @@ static std::string signatureTypeName(const Type& t) {
         case TypeKind::Struct: return t.structName;
         case TypeKind::Enum: return t.structName;
         case TypeKind::Array:
-            // The pipeline only implements [i64] (M7 is deferred), but the
-            // file must say what the compiler actually resolved: a [f64]
-            // parameter is a loud "not supported here" in the consumer,
-            // never a silent i64.
+            // The file must say what the compiler actually resolved: an
+            // array type the pipeline cannot emit (anything but [i64],
+            // [f64], [str], [bool]) is a loud "not supported here" in the
+            // consumer, never a silent i64.
             if (t.elemType) return "[" + signatureTypeName(*t.elemType) + "]";
             return "[i64]";
         case TypeKind::Ref: return "ref"; // no ref support in the pipeline
@@ -16808,7 +17964,8 @@ llvm::Value* Parser::emitIndexEmit(llvm::Value* base, llvm::Value* index, bool u
     // (ptr) on a ptr base is `m["k"]` -> flint_map_get, same as `m.get(k)`.
     if (index->getType()->isPointerTy()) {
         if (base->getType()->isStructTy()) {
-            parseError("E0009", "array index needs i64 (got str; map keys are strings)");
+            std::string got = "str; map keys are strings";
+            parseError("E0009", "array index needs i64 (got " + got + ")");
             return nullptr;
         }
         auto it = cg->functionMap.find("flint_map_get");
@@ -16817,6 +17974,10 @@ llvm::Value* Parser::emitIndexEmit(llvm::Value* base, llvm::Value* index, bool u
             return nullptr;
         }
         return cg->builder->CreateCall(it->second, {base, index}, "map_get");
+    }
+    if (!index->getType()->isIntegerTy()) {
+        parseError("E0009", "array index needs i64 (got " + llvmTypeToString(index->getType()) + ")");
+        return nullptr;
     }
     llvm::Value* dataPtr = cg->builder->CreateExtractValue(base, {0}, "arr_ptr");
     llvm::Value* len = cg->builder->CreateExtractValue(base, {1}, "arr_len");
@@ -16835,6 +17996,10 @@ llvm::Value* Parser::emitIndexStoreEmit(llvm::Value* base, llvm::Value* index, l
     if (!base || !index || !val) return nullptr;
     if (!base->getType()->isStructTy()) {
         parseError("E0085", "index assignment requires an array variable");
+        return nullptr;
+    }
+    if (!index->getType()->isIntegerTy()) {
+        parseError("E0009", "array index needs i64 (got " + llvmTypeToString(index->getType()) + ")");
         return nullptr;
     }
     llvm::Value* dataPtr = cg->builder->CreateExtractValue(base, {0}, "arr_ptr");
@@ -16999,7 +18164,7 @@ llvm::Value* Parser::emitDirectCall(const std::string& callee, std::vector<llvm:
     if (callee == "print") {
         if (args.empty()) { parseError("E0102", "print() needs an arg"); return nullptr; }
         if (args.size() != 1) {
-            parseError("E0001", "'flint_print' expects 1 argument(s), got " +
+            parseError("E0337", "'flint_print' expects 1 argument(s), got " +
                 std::to_string(args.size()));
             return nullptr;
         }
@@ -18348,6 +19513,73 @@ class BorrowChecker {
     std::unordered_map<std::string, FieldBorrow> fieldBorrows;
     struct FieldRecord { std::string key; bool mut = false; };
     std::vector<std::vector<FieldRecord>> fieldBorrowRecords;
+    // NLL slice (SAFE-0001): loans with a known holder expire at the
+    // holder's last use instead of at scope exit. A loan whose holder
+    // has no recorded future use is dead (Rust NLL rule); inline loans
+    // (holder empty, e.g. f(&s)) expire at the end of their statement.
+    // Slice 2 adds path-sensitive if-arm liveness: a loan dead on one
+    // arm expires there only. Slice 3 mirrors that for match arms, pins
+    // pre-loop loans across the back edge, and transfers self-reborrows
+    // (`r = &mut *r`) onto the same referent. Still intraprocedural
+    // textual liveness, not full CFG region inference / Polonius.
+    struct Loan {
+        std::string holder, target, fieldKey;
+        bool mut = false, field = false;
+        int frameId = -1;
+        bool active = true;
+    };
+    std::vector<Loan> loans;
+    std::vector<int> scopeFrameIds;
+    int nextFrameId = 1;
+    std::unordered_map<std::string, std::pair<int,int>> lastUse;
+    bool haveLastUse = false;
+    // NLL slice 3: loop-pinned pre-loop loans keyed by (holder, frame)
+    // (see SymbolTable). Counted for nesting.
+    std::unordered_map<std::string,int> pinnedLoans;
+    static std::string pinKey(const std::string& h, int fid) { return h + "#" + std::to_string(fid); }
+    void pinHolder(const std::string& h, int fid) { pinnedLoans[pinKey(h, fid)]++; }
+    void unpinHolder(const std::string& h, int fid) {
+        auto it = pinnedLoans.find(pinKey(h, fid));
+        if (it != pinnedLoans.end() && --it->second <= 0) pinnedLoans.erase(it);
+    }
+    bool loanPinned(const Loan& l) const { return pinnedLoans.count(pinKey(l.holder, l.frameId)) > 0; }
+    // NLL slice 4: loop segment contexts, mirroring SymbolTable (see
+    // LoopSegmentInfo). Innermost loop governs segment expiry.
+    struct LoopCtx {
+        std::unordered_set<std::string> liveIn;
+        std::unordered_map<std::string, std::pair<int,int>> segLastUse;
+        std::unordered_map<std::string, std::pair<int,int>> firstAssign;
+        std::vector<std::pair<std::string,int>> createdPins;
+    };
+    std::vector<LoopCtx> loopStack;
+    void pushLoop(const LoopSegmentInfo& info) {
+        LoopCtx ctx;
+        ctx.liveIn = info.liveIn;
+        ctx.segLastUse = info.segLastUse;
+        ctx.firstAssign = info.firstAssign;
+        loopStack.push_back(std::move(ctx));
+    }
+    void popLoop() {
+        if (loopStack.empty()) return;
+        for (auto& p : loopStack.back().createdPins) unpinHolder(p.first, p.second);
+        loopStack.pop_back();
+    }
+    void noteLoanCreated(const std::string& holder, int fid) {
+        for (auto& ctx : loopStack) {
+            if (!ctx.liveIn.count(holder)) continue;
+            pinHolder(holder, fid);
+            ctx.createdPins.emplace_back(holder, fid);
+        }
+    }
+    bool segmentDead(const std::string& holder, std::pair<int,int> at) const {
+        if (loopStack.empty()) return false;
+        const LoopCtx& ctx = loopStack.back();
+        auto fa = ctx.firstAssign.find(holder);
+        if (fa == ctx.firstAssign.end() || !(at < fa->second)) return false;
+        auto su = ctx.segLastUse.find(holder);
+        return su == ctx.segLastUse.end() || su->second < at;
+    }
+    ExprAST* fnBody = nullptr; // current function body (NLL slice 2 arm liveness)
     std::string funcName;
     bool hadErr = false;
     std::string errMsg;
@@ -18361,8 +19593,28 @@ class BorrowChecker {
         borrowRecords.emplace_back();
         mutBorrowRecords.emplace_back();
         fieldBorrowRecords.emplace_back();
+        scopeFrameIds.push_back(nextFrameId++);
     }
     void exitScope() {
+        // NLL slice 2: a loan whose holder is declared in a lower scope
+        // survives this scope (the holder may be used after the block).
+        // Frame ownership moves to the holder's frame; counts/records are
+        // decremented by the loops below and re-added for survivors.
+        struct Survivor { Loan loan; int holderFrame = -1; };
+        std::vector<Survivor> survivors;
+        if (scopes.size() > 1 && !scopeFrameIds.empty()) {
+            int fid = scopeFrameIds.back();
+            for (auto& loan : loans) {
+                if (!loan.active || loan.frameId != fid || loan.holder.empty()) continue;
+                for (int i = (int)scopes.size() - 2; i >= 0; --i) {
+                    if (scopes[i].count(loan.holder)) {
+                        survivors.push_back({loan, i});
+                        loan.frameId = scopeFrameIds[i];
+                        break;
+                    }
+                }
+            }
+        }
         if (!fieldBorrowRecords.empty()) {
             for (auto& rec : fieldBorrowRecords.back()) {
                 auto it = fieldBorrows.find(rec.key);
@@ -18388,6 +19640,30 @@ class BorrowChecker {
             }
             mutBorrowRecords.pop_back();
         }
+        for (auto& s : survivors) {
+            const Loan& loan = s.loan;
+            if (loan.field) {
+                if (loan.mut) fieldBorrows[loan.fieldKey].mut++;
+                else fieldBorrows[loan.fieldKey].shared++;
+                if (s.holderFrame >= 0 && s.holderFrame < (int)fieldBorrowRecords.size())
+                    fieldBorrowRecords[s.holderFrame].push_back({loan.fieldKey, loan.mut});
+                continue;
+            }
+            if (auto* sym = lookup(loan.target)) {
+                sym->borrowCount++;
+                if (loan.mut) sym->mutBorrowCount++;
+            }
+            if (s.holderFrame >= 0 && s.holderFrame < (int)borrowRecords.size())
+                borrowRecords[s.holderFrame].emplace_back(loan.target, 1);
+            if (loan.mut && s.holderFrame >= 0 && s.holderFrame < (int)mutBorrowRecords.size())
+                mutBorrowRecords[s.holderFrame].emplace_back(loan.target, 1);
+        }
+        if (!scopeFrameIds.empty()) {
+            int fid = scopeFrameIds.back();
+            scopeFrameIds.pop_back();
+            for (auto& loan : loans)
+                if (loan.frameId == fid) loan.active = false;
+        }
         if (!scopes.empty()) scopes.pop_back();
     }
 
@@ -18397,6 +19673,186 @@ class BorrowChecker {
             if (f != it->end()) return &f->second;
         }
         return nullptr;
+    }
+
+    int frameIndexOf(int fid) const {
+        for (int i = (int)scopeFrameIds.size() - 1; i >= 0; --i)
+            if (scopeFrameIds[i] == fid) return i;
+        return -1;
+    }
+
+    void recordLoan(const std::string& target, bool mut, bool field = false,
+                    const std::string& key = "") {
+        int fid = scopeFrameIds.empty() ? -1 : scopeFrameIds.back();
+        loans.push_back(Loan{"", target, key, mut, field, fid, true});
+    }
+
+    void upgradeLoan(const std::string& holder, const std::string& target,
+                     bool mut, bool field = false, const std::string& key = "") {
+        for (auto it = loans.rbegin(); it != loans.rend(); ++it) {
+            if (it->active && it->holder.empty() && it->target == target &&
+                it->mut == mut && it->field == field &&
+                (!field || it->fieldKey == key)) {
+                it->holder = holder;
+                noteLoanCreated(holder, it->frameId);
+                return;
+            }
+        }
+    }
+
+    void expireLoan(Loan& loan) {
+        if (!loan.active) return;
+        loan.active = false;
+        int fi = frameIndexOf(loan.frameId);
+        if (loan.field) {
+            auto it = fieldBorrows.find(loan.fieldKey);
+            if (it != fieldBorrows.end()) {
+                if (loan.mut) it->second.mut--; else it->second.shared--;
+                if (it->second.shared <= 0 && it->second.mut <= 0)
+                    fieldBorrows.erase(it);
+            }
+            if (fi >= 0 && fi < (int)fieldBorrowRecords.size()) {
+                auto& recs = fieldBorrowRecords[fi];
+                for (size_t i = 0; i < recs.size(); ++i)
+                    if (recs[i].key == loan.fieldKey && recs[i].mut == loan.mut) {
+                        recs.erase(recs.begin() + (long)i); break;
+                    }
+            }
+            return;
+        }
+        if (auto* sym = lookup(loan.target)) {
+            if (sym->borrowCount > 0) sym->borrowCount--;
+            if (loan.mut && sym->mutBorrowCount > 0) sym->mutBorrowCount--;
+        }
+        if (fi >= 0) {
+            auto decRec = [&](std::vector<std::pair<std::string,int>>& recs) {
+                if (fi >= (int)recs.size()) return;
+                for (size_t i = 0; i < recs.size(); ++i)
+                    if (recs[i].first == loan.target) {
+                        if (--recs[i].second <= 0) recs.erase(recs.begin() + (long)i);
+                        break;
+                    }
+            };
+            if (fi < (int)borrowRecords.size()) decRec(borrowRecords[fi]);
+            if (loan.mut && fi < (int)mutBorrowRecords.size()) decRec(mutBorrowRecords[fi]);
+        }
+    }
+
+    // SAFE-0001 CFG region inference: expire loans whose holder is
+    // not live-in at this node (Codegen::livenessOf). Nodes absent
+    // from the map fall back to textual expireLoansBefore.
+    std::unordered_map<ExprAST*, std::unordered_set<std::string>> liveInOf;
+    void expireLoansAt(ExprAST* node) {
+        if (!node) return;
+        auto it = liveInOf.find(node);
+        if (it == liveInOf.end()) { expireLoansBefore(node->loc); return; }
+        for (auto& loan : loans)
+            if (loan.active && !loan.holder.empty() && !it->second.count(loan.holder))
+                expireLoan(loan);
+    }
+    void expireLoansBefore(const SourceLocation& loc) {
+        if (!haveLastUse || loc.line <= 0) return;
+        std::pair<int,int> at{loc.line, loc.col};
+        for (auto& loan : loans) {
+            if (!loan.active || loan.holder.empty()) continue;
+            if (segmentDead(loan.holder, at)) { expireLoan(loan); continue; }
+            if (loanPinned(loan)) continue;
+            auto it = lastUse.find(loan.holder);
+            if (it == lastUse.end() || it->second < at) expireLoan(loan);
+        }
+    }
+
+    void expireInlineLoans() {
+        if (!haveLastUse) return;
+        for (auto& loan : loans)
+            if (loan.active && loan.holder.empty()) expireLoan(loan);
+    }
+
+    // NLL slice 2 (SAFE-0001): path-sensitive loans at branches. Counts
+    // and field loans are re-derivable from the active loan list, so
+    // restore/merge replay them (and rebuild the per-frame records).
+    struct LoanSnapshot { std::vector<Loan> loans; };
+    LoanSnapshot snapshotLoans() const { return LoanSnapshot{loans}; }
+    void replayLoanCounts() {
+        for (auto& sc : scopes)
+            for (auto& kv : sc) { kv.second.borrowCount = 0; kv.second.mutBorrowCount = 0; }
+        fieldBorrows.clear();
+        for (auto& recs : borrowRecords) recs.clear();
+        for (auto& recs : mutBorrowRecords) recs.clear();
+        for (auto& recs : fieldBorrowRecords) recs.clear();
+        for (auto& loan : loans) {
+            if (!loan.active) continue;
+            int fi = frameIndexOf(loan.frameId);
+            if (loan.field) {
+                if (loan.mut) fieldBorrows[loan.fieldKey].mut++;
+                else fieldBorrows[loan.fieldKey].shared++;
+                if (fi >= 0 && fi < (int)fieldBorrowRecords.size())
+                    fieldBorrowRecords[fi].push_back({loan.fieldKey, loan.mut});
+                continue;
+            }
+            if (auto* sym = lookup(loan.target)) {
+                sym->borrowCount++;
+                if (loan.mut) sym->mutBorrowCount++;
+            }
+            if (fi < 0) continue;
+            if (fi < (int)borrowRecords.size())
+                borrowRecords[fi].emplace_back(loan.target, 1);
+            if (loan.mut && fi < (int)mutBorrowRecords.size())
+                mutBorrowRecords[fi].emplace_back(loan.target, 1);
+        }
+    }
+    void restoreLoans(const LoanSnapshot& snap) {
+        loans = snap.loans;
+        replayLoanCounts();
+    }
+    // Pre-branch loans exist in every snapshot in the same order
+    // (branches only append); merged state is the OR over arms.
+    // Branch-created loans keep their arm-end activity.
+    void mergeLoans(const std::vector<LoanSnapshot>& ends, size_t preLen) {
+        if (ends.empty()) return;
+        std::vector<Loan> merged = ends[0].loans;
+        for (size_t i = 0; i < preLen && i < merged.size(); ++i) {
+            bool act = false;
+            for (auto& e : ends)
+                if (i < e.loans.size() && e.loans[i].active) act = true;
+            merged[i].active = act;
+        }
+        for (auto& e : ends)
+            for (size_t j = preLen; j < e.loans.size(); ++j)
+                if (e.loans[j].active) merged.push_back(e.loans[j]);
+        loans = std::move(merged);
+        replayLoanCounts();
+    }
+    void expireLoansDeadOnArm(const std::unordered_set<std::string>& usedInArm,
+                              const std::unordered_set<std::string>& usedAfter) {
+        if (!haveLastUse) return;
+        for (auto& loan : loans) {
+            if (!loan.active || loan.holder.empty()) continue;
+            if (loanPinned(loan)) continue;
+            if (usedInArm.count(loan.holder) || usedAfter.count(loan.holder)) continue;
+            expireLoan(loan);
+        }
+    }
+    void expireHolderLoans(const std::string& holder) {
+        if (!haveLastUse) return;
+        for (auto& loan : loans)
+            if (loan.active && loan.holder == holder) expireLoan(loan);
+    }
+
+    // Holder for a `holder = &target` binding: name the loan just made.
+    void upgradeLoanForBinding(const std::string& holder, ExprAST* init) {
+        if (!init || init->kind != NodeKind::Ref) return;
+        auto* r = static_cast<RefExprAST*>(init);
+        std::string base, key;
+        if (r->target && (r->target->kind == NodeKind::FieldAccess ||
+                          r->target->kind == NodeKind::Index) &&
+            fieldPath(r->target.get(), base, key)) {
+            upgradeLoan(holder, base, r->isMutable, true, key);
+            return;
+        }
+        std::string vname;
+        if (baseVarOf(r->target.get(), vname))
+            upgradeLoan(holder, vname, r->isMutable);
     }
 
     static bool fieldPath(ExprAST* e, std::string& base, std::string& key) {
@@ -18607,7 +20063,56 @@ class BorrowChecker {
                 if (!sym->isMutable) error("cannot assign to immutable '" + a->varName + "'");
                 if (sym->borrowCount > 0 || hasAnyFieldBorrow(a->varName))
                     error("cannot assign to '" + a->varName + "' while borrowed");
-                checkExpr(a->rhs.get());
+                // NLL slice 3: self-reborrow `r = &mut *r` (Rust accepts).
+                // The RHS reborrows through r's own loan, so that loan
+                // survives the RHS check and is then replaced by an equal
+                // loan on the same referent — not a loan recorded on r
+                // itself, which made every later `*r` use look borrowed.
+                bool selfReb = false;
+                std::vector<Loan> selfOld;
+                if (a->rhs && a->rhs->kind == NodeKind::Ref) {
+                    auto* rf = static_cast<RefExprAST*>(a->rhs.get());
+                    if (rf->target && rf->target->kind == NodeKind::Deref) {
+                        auto* dv = static_cast<DerefExprAST*>(rf->target.get());
+                        if (dv->target && dv->target->kind == NodeKind::Variable &&
+                            static_cast<VariableExprAST*>(dv->target.get())->name == a->varName) {
+                            for (auto& ln : loans)
+                                if (ln.active && ln.holder == a->varName) selfOld.push_back(ln);
+                            selfReb = !selfOld.empty();
+                        }
+                    }
+                }
+                bool selfDone = false;
+                if (selfReb) {
+                    checkExpr(a->rhs.get());
+                    if (!hadErr) {
+                        auto* rf = static_cast<RefExprAST*>(a->rhs.get());
+                        for (auto& ln : loans) {
+                            if (!ln.active) continue;
+                            if (ln.holder == a->varName ||
+                                (ln.holder.empty() && ln.target == a->varName &&
+                                 ln.mut == rf->isMutable && !ln.field))
+                                expireLoan(ln);
+                        }
+                        for (auto& ol : selfOld) {
+                            auto nl = ol;
+                            nl.mut = rf->isMutable;
+                            nl.active = true;
+                            nl.holder = a->varName;
+                            loans.push_back(nl);
+                            noteLoanCreated(nl.holder, nl.frameId);
+                        }
+                        replayLoanCounts();
+                        selfDone = true;
+                    }
+                }
+                if (!selfDone) {
+                    // NLL slice 2: rebinding ends the holder's previous
+                    // loan before/after the RHS check.
+                    expireHolderLoans(a->varName);
+                    checkExpr(a->rhs.get());
+                    expireHolderLoans(a->varName);
+                }
                 // If RHS is a variable, mark source as moved (not copy types)
                 if (a->rhs && a->rhs->kind == NodeKind::Variable) {
                     std::string rhsName = static_cast<VariableExprAST*>(a->rhs.get())->name;
@@ -18625,6 +20130,7 @@ class BorrowChecker {
                     auto* src = lookup(static_cast<VariableExprAST*>(a->rhs.get())->name);
                     sym->isMutRef = src && src->isMutRef;
                 }
+                if (!selfDone) upgradeLoanForBinding(a->varName, a->rhs.get());
                 if (sym->moved) sym->moved = false;
                 break;
             }
@@ -18716,6 +20222,7 @@ class BorrowChecker {
                             error("cannot mutably borrow '" + base + "' while field '" + key + "' is borrowed");
                         } else {
                             recordFieldBorrow(key, true);
+                            recordLoan(base, true, true, key);
                         }
                     } else {
                         if (fsym->mutBorrowCount > 0) {
@@ -18724,6 +20231,7 @@ class BorrowChecker {
                             error("cannot borrow '" + base + "' while field '" + key + "' is mutably borrowed");
                         } else {
                             recordFieldBorrow(key, false);
+                            recordLoan(base, false, true, key);
                         }
                     }
                     break;
@@ -18749,12 +20257,14 @@ class BorrowChecker {
                         sym->borrowCount++;
                         sym->mutBorrowCount++;
                         recordBorrow(vname, true);
+                        recordLoan(vname, true);
                     }
                 } else if (sym->mutBorrowCount > 0 || hasMutFieldBorrow(vname)) {
                     error("cannot borrow '" + vname + "' while it is mutably borrowed");
                 } else {
                     sym->borrowCount++;
                     recordBorrow(vname);
+                    recordLoan(vname, false);
                 }
                 break;
             }
@@ -18794,6 +20304,11 @@ class BorrowChecker {
                 checkExpr(fa->base.get());
                 break;
             }
+            case NodeKind::Match:
+                // Nested match (e.g. `y = match ...`): same arm discipline
+                // as the statement form in checkStmt.
+                checkStmt(node);
+                break;
             case NodeKind::Cast:
                 // The cast reads its operand (a moved non-copy value must
                 // still be rejected here).
@@ -18806,6 +20321,7 @@ class BorrowChecker {
 
     void checkStmt(ExprAST* node) {
         if (!node || hadErr) return;
+        expireLoansAt(node);
         switch (node->kind) {
             case NodeKind::VarDecl: {
                 auto* d = static_cast<VarDeclAST*>(node);
@@ -18823,6 +20339,7 @@ class BorrowChecker {
                         ns->isMutRef = src && src->isMutRef;
                     }
                 }
+                upgradeLoanForBinding(d->varName, d->init.get());
                 break;
             }
             case NodeKind::Return:
@@ -18836,11 +20353,28 @@ class BorrowChecker {
                 auto* m = static_cast<MatchExprAST*>(node);
                 checkExpr(m->scrutinee.get());
                 if (m->arms.empty()) break;
+                // NLL slice 3: loans are path-sensitive per arm, mirroring
+                // the If case. A pre-match loan dead on an arm expires
+                // there only; arm-end loan sets merge (OR) at the join.
+                // Arm bodies go through checkStmt so block arms are
+                // actually walked (checkExpr skipped Block bodies).
                 auto pre = snapshotMoved();
+                auto preLoans = snapshotLoans();
+                std::unordered_set<std::string> afterMatch;
+                if (fnBody)
+                    Codegen::collectVarUses(fnBody, afterMatch, node,
+                                            {node->loc.line, node->loc.col});
+                std::vector<LoanSnapshot> ends;
                 auto merged = pre;
                 for (size_t ai = 0; ai < m->arms.size(); ++ai) {
-                    if (ai > 0) restoreMoved(pre);
-                    checkExpr(m->arms[ai].body.get());
+                    if (hadErr) break;
+                    restoreMoved(pre);
+                    restoreLoans(preLoans);
+                    std::unordered_set<std::string> inArm;
+                    Codegen::collectVarUses(m->arms[ai].body.get(), inArm);
+                    expireLoansDeadOnArm(inArm, afterMatch);
+                    checkStmt(m->arms[ai].body.get());
+                    ends.push_back(snapshotLoans());
                     auto armState = snapshotMoved();
                     if (ai == 0) {
                         merged = armState;
@@ -18851,6 +20385,8 @@ class BorrowChecker {
                     }
                 }
                 restoreMoved(merged);
+                if (!ends.empty()) mergeLoans(ends, preLoans.loans.size());
+                else restoreLoans(preLoans);
                 break;
             }
             case NodeKind::Lambda:
@@ -18876,25 +20412,74 @@ class BorrowChecker {
                 auto* i = static_cast<IfStmtAST*>(node);
                 checkExpr(i->condition.get());
                 auto pre = snapshotMoved();
+                // NLL slice 2: loans are path-sensitive at the branch. A
+                // pre-branch loan whose holder is used neither in this
+                // arm nor after the join is dead on this arm (the NLL
+                // problem-case-#3 shape). Arm-end loan sets merge at the
+                // join, so a branch-created loan used after the join
+                // stays live there. Moves keep the existing join.
+                auto preLoans = snapshotLoans();
+                std::unordered_set<std::string> afterIf;
+                if (fnBody)
+                    Codegen::collectVarUses(fnBody, afterIf, node,
+                                            {node->loc.line, node->loc.col});
+                auto expireDead = [&](ExprAST* arm) {
+                    if (!arm) return;
+                    std::unordered_set<std::string> inArm;
+                    Codegen::collectVarUses(arm, inArm);
+                    expireLoansDeadOnArm(inArm, afterIf);
+                };
+                expireDead(i->thenBlock.get());
                 checkBlock(i->thenBlock.get());
                 auto thenState = snapshotMoved();
+                auto thenLoans = snapshotLoans();
                 restoreMoved(pre);
-                if (i->elseBlock) checkBlock(i->elseBlock.get());
+                restoreLoans(preLoans);
+                if (i->elseBlock) {
+                    expireDead(i->elseBlock.get());
+                    checkBlock(i->elseBlock.get());
+                }
                 auto elseState = snapshotMoved();
+                auto elseLoans = i->elseBlock ? snapshotLoans() : preLoans;
                 restoreMoved(pre);
                 mergeMoved(thenState, elseState);
+                mergeLoans({thenLoans, elseLoans}, preLoans.loans.size());
                 break;
             }
             case NodeKind::While: {
                 auto* w = static_cast<WhileStmtAST*>(node);
                 checkExpr(w->condition.get());
                 auto pre = snapshotMoved();
+                // NLL slice 3: pin every pre-loop loan whose holder is
+                // used in the loop (keyed by loan frame, see
+                // SymbolTable). Such a loan crosses the back edge, so
+                // textual expiry inside the body would be unsound
+                // (Rust rejects mutating the referent after the holder's
+                // last textual use in the body). A holder rebound in the
+                // body kills the pinned loan; its fresh body-frame loan
+                // expires textually as usual. A self-reborrow keeps the
+                // pinned frame, so the loan is still there when the
+                // second pass reaches the rebind at the top.
+                auto loopPre = snapshotLoans();
+                std::unordered_set<std::string> loopUsed;
+                Codegen::collectVarUses(w->condition.get(), loopUsed);
+                Codegen::collectVarUses(w->body.get(), loopUsed);
+                std::vector<std::pair<std::string,int>> loopPinned;
+                for (auto& ln : loopPre.loans)
+                    if (ln.active && !ln.holder.empty() && loopUsed.count(ln.holder)) {
+                        pinHolder(ln.holder, ln.frameId);
+                        loopPinned.emplace_back(ln.holder, ln.frameId);
+                    }
+                // NLL slice 4: segment-aware expiry (see SymbolTable).
+                pushLoop(Codegen::loopSegmentInfo(w->condition.get(), w->body.get()));
                 // Walk the body twice. A move in the first pass is visible in
                 // the second, so a use-after-move on the next iteration is
                 // rejected; a binding re-initialised before use each pass
                 // clears its own moved flag.
                 checkBlock(w->body.get());
                 checkBlock(w->body.get());
+                for (auto& h : loopPinned) unpinHolder(h.first, h.second);
+                popLoop();
                 auto bodyState = snapshotMoved();
                 // The loop may run zero times, so the state after it is the
                 // union of the entry state and the post-body state.
@@ -18917,7 +20502,7 @@ class BorrowChecker {
         if (!node || node->kind != NodeKind::Block) return;
         enterScope();
         auto* b = static_cast<BlockStmtAST*>(node);
-        for (auto& s : b->stmts) { if (hadErr) break; checkStmt(s.get()); }
+        for (auto& s : b->stmts) { if (hadErr) break; checkStmt(s.get()); expireInlineLoans(); }
         exitScope();
     }
 
@@ -18927,6 +20512,17 @@ public:
         funcName = fn->name;
         scopes.clear(); borrowRecords.clear(); mutBorrowRecords.clear();
         fieldBorrows.clear(); fieldBorrowRecords.clear();
+        loans.clear(); scopeFrameIds.clear(); lastUse.clear(); fnBody = nullptr;
+        liveInOf.clear();
+        pinnedLoans.clear();
+        loopStack.clear();
+        nextFrameId = 1; haveLastUse = false;
+        if (fn->body) {
+            lastUse = Codegen::lastUseOf(fn->body.get());
+            haveLastUse = true;
+            fnBody = fn->body.get();
+            liveInOf = Codegen::livenessOf(fn->body.get());
+        }
         enterScope();
         for (auto& p : fn->params)
             declare(p.first, p.second, false);
@@ -18950,22 +20546,308 @@ public:
 // because the main thread (or another worker) can write it concurrently.
 // Immutable globals and locals are allowed; channels/leases remain the
 // explicit synchronization boundary.
+//
+// Capability markers (SAFE-0003 slice 1): an AEGIS lease — the i64 returned
+// by flint_aegis_alloc/_move/_borrow, a helper returning one, or an alias of
+// either — is !Send: the runtime lease table is shared state, so handing the
+// handle to another thread (thread spawn/create argument, channel send)
+// lets both threads use/free it concurrently. A global holding a lease is
+// !Sync for the same reason. Scalars copied by value stay Send. A lease
+// arriving as a plain i64 parameter is indistinguishable from a scalar
+// parameter (the same ambiguity AegisChecker documents), so only
+// provenance-tracked leases are rejected here; typed channels are slice 2.
+// SAFE-0003 slice 3 (reductions): flint_parallel_reduce is the only safe
+// parallel loop -- a named capture-free fn(i64) -> i64 worker (checked
+// against mutable globals E0311 and lease globals !Sync E0339 exactly like
+// a thread target) folded by an explicit op literal; anything else at the
+// reduce boundary (lambda/fn-value worker, wrong worker signature,
+// non-literal or out-of-range op) is E0341.
 class ThreadSafetyChecker {
     const ProgramAST& prog;
     std::unordered_map<std::string, FunctionAST*> funcs;
     std::unordered_map<std::string, bool> mutableGlobals;
+    std::unordered_set<std::string> leaseGlobals;
+    std::unordered_set<std::string> leaseParamKeys;
+    std::unordered_set<std::string> atomicGlobals;
+    std::unordered_set<std::string> returnsLeaseFns;
     std::vector<std::unordered_set<std::string>> scopes;
+    std::vector<std::unordered_set<std::string>> leaseScopes;
     std::unordered_set<std::string> visiting;
+    bool scanLeaseMode = false;
     std::unordered_map<std::string, std::string> summary;
+    std::unordered_map<std::string, std::string> leaseSummary;
     std::string hit;
+    std::string hitCode;
     std::string hitTarget;
     std::string hitGlobal;
     int errLine = 0;
     int errCol = 0;
 
-    void enterScope() { scopes.emplace_back(); }
-    void exitScope() { if (!scopes.empty()) scopes.pop_back(); }
-    void declare(const std::string& n) { if (scopes.empty()) scopes.emplace_back(); scopes.back().insert(n); }
+    void enterScope() { scopes.emplace_back(); leaseScopes.emplace_back(); }
+    void exitScope() { if (!scopes.empty()) scopes.pop_back(); if (!leaseScopes.empty()) leaseScopes.pop_back(); }
+    void declare(const std::string& n, bool lease = false) {
+        if (scopes.empty()) scopes.emplace_back();
+        if (leaseScopes.size() < scopes.size()) leaseScopes.emplace_back();
+        scopes.back().insert(n);
+        if (lease) leaseScopes.back().insert(n);
+    }
+    bool isLeaseLocal(const std::string& n) const {
+        for (auto it = leaseScopes.rbegin(); it != leaseScopes.rend(); ++it)
+            if (it->count(n)) return true;
+        return false;
+    }
+    void setLease(const std::string& n, bool lease) {
+        for (size_t i = scopes.size(); i-- > 0;) {
+            if (!scopes[i].count(n)) continue;
+            if (i < leaseScopes.size()) {
+                if (lease) leaseScopes[i].insert(n);
+                else leaseScopes[i].erase(n);
+            }
+            return;
+        }
+    }
+    std::unordered_set<std::string> currentLeaseSet() const {
+        std::unordered_set<std::string> out;
+        for (auto& s : leaseScopes) out.insert(s.begin(), s.end());
+        return out;
+    }
+    bool exprIsLease(const ExprAST* e, const std::unordered_set<std::string>& leaseNames) const {
+        if (!e) return false;
+        switch (e->kind) {
+            case NodeKind::Variable:
+                return leaseNames.count(static_cast<const VariableExprAST*>(e)->name) > 0;
+            case NodeKind::Call: {
+                const std::string& c = static_cast<const CallExprAST*>(e)->callee;
+                return c == "flint_aegis_alloc" || c == "flint_aegis_move" ||
+                       c == "flint_aegis_borrow" || returnsLeaseFns.count(c) > 0;
+            }
+            case NodeKind::FieldAccess:
+                return exprIsLease(static_cast<const FieldAccessAST*>(e)->base.get(), leaseNames);
+            case NodeKind::Index:
+                return exprIsLease(static_cast<const IndexExprAST*>(e)->base.get(), leaseNames);
+            case NodeKind::Deref:
+                return exprIsLease(static_cast<const DerefExprAST*>(e)->target.get(), leaseNames);
+            case NodeKind::Ref:
+                return exprIsLease(static_cast<const RefExprAST*>(e)->target.get(), leaseNames);
+            case NodeKind::Binary: {
+                auto* b = static_cast<const BinaryExprAST*>(e);
+                return exprIsLease(b->lhs.get(), leaseNames) || exprIsLease(b->rhs.get(), leaseNames);
+            }
+            default:
+                return false;
+        }
+    }
+    bool exprIsLease(const ExprAST* e) const { return exprIsLease(e, currentLeaseSet()); }
+    void hitCrossing(const ExprAST* value, const std::string& boundary, const SourceLocation& loc) {
+        if (!hit.empty()) return;
+        std::string what = "expression";
+        if (value && value->kind == NodeKind::Variable)
+            what = "'" + static_cast<const VariableExprAST*>(value)->name + "'";
+        hit = "value " + what + " is not Send: a lease crosses the " + boundary +
+              " boundary; leases are !Send, pass a scalar result instead";
+        hitCode = "E0339";
+        errLine = loc.line;
+        errCol = loc.col;
+    }
+    void hitReduce(const std::string& reason, const SourceLocation& loc) {
+        if (!hit.empty()) return;
+        hit = "parallel reduction rejected: " + reason +
+              "; use an explicit op literal (0=sum, 1=min, 2=max, 3=product, "
+              "4=and, 5=or, 6=xor) and a named capture-free fn(i64) -> i64 worker";
+        hitCode = "E0341";
+        errLine = loc.line;
+        errCol = loc.col;
+    }
+    template <typename F>
+    void walkAll(ExprAST* e, F&& visit) {
+        if (!e) return;
+        visit(e);
+        for (auto* c : Codegen::exprChildren(e)) walkAll(c, visit);
+    }
+    void hitAsync(const std::string& reason, const SourceLocation& loc) {
+        if (!hit.empty()) return;
+        hit = "async spawn rejected: " + reason +
+              "; use a named capture-free fn(i64) -> i64 worker";
+        hitCode = "E0343";
+        errLine = loc.line;
+        errCol = loc.col;
+    }
+    std::unordered_set<std::string> collectLeaseNames(
+        FunctionAST* fn, std::unordered_set<std::string> names = {}) {
+        if (!fn || !fn->body) return names;
+        for (int pass = 0; pass < 8; pass++) {
+            size_t before = names.size();
+            walkAll(fn->body.get(), [&](ExprAST* e) {
+                if (e->kind == NodeKind::VarDecl) {
+                    auto* d = static_cast<VarDeclAST*>(e);
+                    if (exprIsLease(d->init.get(), names)) names.insert(d->varName);
+                } else if (e->kind == NodeKind::Assign) {
+                    auto* a = static_cast<AssignExprAST*>(e);
+                    if (exprIsLease(a->rhs.get(), names)) names.insert(a->varName);
+                } else if (e->kind == NodeKind::Destructure) {
+                    auto* d = static_cast<DestructureAST*>(e);
+                    if (exprIsLease(d->init.get(), names))
+                        for (auto& n : d->names) names.insert(n);
+                }
+            });
+            if (names.size() == before) break;
+        }
+        return names;
+    }
+    void computeReturnsLease() {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto& kv : funcs) {
+                FunctionAST* fn = kv.second;
+                if (returnsLeaseFns.count(fn->name) || !fn->body) continue;
+                auto names = collectLeaseNames(fn, leaseSeedNames(fn));
+                bool found = false;
+                walkAll(fn->body.get(), [&](ExprAST* e) {
+                    if (!found && e->kind == NodeKind::Return &&
+                        exprIsLease(static_cast<ReturnStmtAST*>(e)->value.get(), names))
+                        found = true;
+                });
+                if (found) { returnsLeaseFns.insert(fn->name); changed = true; }
+            }
+        }
+    }
+    static std::string leaseParamKey(const std::string& fn, size_t i) {
+        return fn + "#" + std::to_string(i);
+    }
+    std::unordered_set<std::string> leaseSeedNames(FunctionAST* fn) const {
+        std::unordered_set<std::string> names;
+        for (size_t i = 0; i < fn->params.size(); i++)
+            if (leaseParamKeys.count(leaseParamKey(fn->name, i)))
+                names.insert(fn->params[i].first);
+        return names;
+    }
+    // L1 lift (slice 1 residual): a lease is !Send even when it arrives as
+    // a plain i64 parameter. Fixpoint over call sites (Rust solves this
+    // with types; this is the name-based equivalent): a parameter is a
+    // lease parameter when any caller passes a lease-tracked expression
+    // for it, transitively. May-analysis: a callee also called with
+    // scalars keeps the marker (sound, may false-reject at a boundary).
+    void computeLeaseParams() {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto& kv : funcs) {
+                FunctionAST* fn = kv.second;
+                if (!fn->body) continue;
+                auto names = collectLeaseNames(fn, leaseSeedNames(fn));
+                walkAll(fn->body.get(), [&](ExprAST* e) {
+                    if (e->kind != NodeKind::Call) return;
+                    auto* c = static_cast<CallExprAST*>(e);
+                    auto it = funcs.find(c->callee);
+                    if (it == funcs.end()) return;
+                    for (size_t i = 0; i < c->args.size() && i < it->second->params.size(); i++) {
+                        std::string key = leaseParamKey(it->second->name, i);
+                        if (!leaseParamKeys.count(key) &&
+                            exprIsLease(c->args[i].get(), names)) {
+                            leaseParamKeys.insert(key);
+                            changed = true;
+                        }
+                    }
+                });
+            }
+        }
+    }
+    bool exprIsAtomic(const ExprAST* e,
+                      const std::unordered_set<std::string>& names) const {
+        if (!e) return false;
+        switch (e->kind) {
+            case NodeKind::Variable:
+                return names.count(static_cast<const VariableExprAST*>(e)->name) > 0;
+            case NodeKind::Call: {
+                const std::string& c = static_cast<const CallExprAST*>(e)->callee;
+                return c == "flint_atomic_new" || c == "atomic_new";
+            }
+            case NodeKind::FieldAccess:
+                return exprIsAtomic(static_cast<const FieldAccessAST*>(e)->base.get(), names);
+            case NodeKind::Index:
+                return exprIsAtomic(static_cast<const IndexExprAST*>(e)->base.get(), names);
+            case NodeKind::Deref:
+                return exprIsAtomic(static_cast<const DerefExprAST*>(e)->target.get(), names);
+            case NodeKind::Ref:
+                return exprIsAtomic(static_cast<const RefExprAST*>(e)->target.get(), names);
+            case NodeKind::Binary: {
+                auto* b = static_cast<const BinaryExprAST*>(e);
+                return exprIsAtomic(b->lhs.get(), names) || exprIsAtomic(b->rhs.get(), names);
+            }
+            default:
+                return false;
+        }
+    }
+    std::unordered_set<std::string> collectAtomicNames(FunctionAST* fn) {
+        std::unordered_set<std::string> names;
+        if (!fn || !fn->body) return names;
+        for (int pass = 0; pass < 8; pass++) {
+            size_t before = names.size();
+            walkAll(fn->body.get(), [&](ExprAST* e) {
+                if (e->kind == NodeKind::VarDecl) {
+                    auto* d = static_cast<VarDeclAST*>(e);
+                    if (exprIsAtomic(d->init.get(), names)) names.insert(d->varName);
+                } else if (e->kind == NodeKind::Assign) {
+                    auto* a = static_cast<AssignExprAST*>(e);
+                    if (exprIsAtomic(a->rhs.get(), names)) names.insert(a->varName);
+                } else if (e->kind == NodeKind::Destructure) {
+                    auto* d = static_cast<DestructureAST*>(e);
+                    if (exprIsAtomic(d->init.get(), names))
+                        for (auto& n : d->names) names.insert(n);
+                }
+            });
+            if (names.size() == before) break;
+        }
+        return names;
+    }
+    // SAFE-0003 slice 4: an atomic cell is Sync by construction (Rust's
+    // AtomicI64 is Sync; the cell operations are the synchronization).
+    // A global holding an atomic cell is therefore exempt from the
+    // mutable-global worker rejection -- the handle slot is one aligned
+    // i64-sized word; the cell contents are only touched atomically.
+    void computeAtomicGlobals() {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto& g : prog.globals)
+                if (!atomicGlobals.count(g->varName) &&
+                    exprIsAtomic(g->init.get(), atomicGlobals)) {
+                    atomicGlobals.insert(g->varName);
+                    changed = true;
+                }
+        }
+        for (auto& kv : funcs) {
+            FunctionAST* fn = kv.second;
+            if (!fn->body) continue;
+            auto names = collectAtomicNames(fn);
+            walkAll(fn->body.get(), [&](ExprAST* e) {
+                if (e->kind == NodeKind::Assign) {
+                    auto* a = static_cast<AssignExprAST*>(e);
+                    bool isGlobal = false;
+                    for (auto& g : prog.globals) if (g->varName == a->varName) { isGlobal = true; break; }
+                    if (isGlobal && exprIsAtomic(a->rhs.get(), names))
+                        atomicGlobals.insert(a->varName);
+                }
+            });
+        }
+    }
+    void computeLeaseGlobals() {
+        std::unordered_set<std::string> empty;
+        for (auto& g : prog.globals)
+            if (exprIsLease(g->init.get(), empty)) leaseGlobals.insert(g->varName);
+        for (auto& kv : funcs) {
+            FunctionAST* fn = kv.second;
+            if (!fn->body) continue;
+            auto names = collectLeaseNames(fn);
+            walkAll(fn->body.get(), [&](ExprAST* e) {
+                if (e->kind == NodeKind::Assign) {
+                    auto* a = static_cast<AssignExprAST*>(e);
+                    bool isGlobal = false;
+                    for (auto& g : prog.globals) if (g->varName == a->varName) { isGlobal = true; break; }
+                    if (isGlobal && exprIsLease(a->rhs.get(), names))
+                        leaseGlobals.insert(a->varName);
+                }
+            });
+        }
+    }
     bool isLocal(const std::string& n) const {
         for (auto it = scopes.rbegin(); it != scopes.rend(); ++it)
             if (it->count(n)) return true;
@@ -18994,11 +20876,47 @@ class ThreadSafetyChecker {
         if (!g.empty()) {
             hit = "thread target '" + name + "' accesses mutable global '" + g +
                   "'; use a channel or synchronization";
+            hitCode = "E0311";
+            hitTarget = name;
+            hitGlobal = g;
+            errLine = loc.line;
+            errCol = loc.col;
+            return;
+        }
+        g = leaseGlobalOf(it->second);
+        if (!g.empty()) {
+            hit = "thread target '" + name + "' accesses lease global '" + g +
+                  "' which is !Sync: a lease handle cannot be shared across threads";
+            hitCode = "E0339";
             hitTarget = name;
             hitGlobal = g;
             errLine = loc.line;
             errCol = loc.col;
         }
+    }
+
+    std::string leaseGlobalOf(FunctionAST* fn) {
+        if (!fn || !fn->body) return "";
+        auto cached = leaseSummary.find(fn->name);
+        if (cached != leaseSummary.end()) return cached->second;
+        if (visiting.count(fn->name)) return "";
+        visiting.insert(fn->name);
+        std::vector<std::unordered_set<std::string>> saved;
+        saved.swap(scopes);
+        std::vector<std::unordered_set<std::string>> savedLease;
+        savedLease.swap(leaseScopes);
+        bool savedMode = scanLeaseMode;
+        scanLeaseMode = true;
+        enterScope();
+        for (auto& p : fn->params) declare(p.first);
+        std::string found = scanGlobals(fn->body.get());
+        exitScope();
+        scanLeaseMode = savedMode;
+        scopes.swap(saved);
+        leaseScopes.swap(savedLease);
+        visiting.erase(fn->name);
+        leaseSummary[fn->name] = found;
+        return found;
     }
 
     std::string mutableGlobalOf(FunctionAST* fn) {
@@ -19009,11 +20927,17 @@ class ThreadSafetyChecker {
         visiting.insert(fn->name);
         std::vector<std::unordered_set<std::string>> saved;
         saved.swap(scopes);
+        std::vector<std::unordered_set<std::string>> savedLease;
+        savedLease.swap(leaseScopes);
+        bool savedMode = scanLeaseMode;
+        scanLeaseMode = false;
         enterScope();
         for (auto& p : fn->params) declare(p.first);
         std::string found = scanGlobals(fn->body.get());
         exitScope();
+        scanLeaseMode = savedMode;
         scopes.swap(saved);
+        leaseScopes.swap(savedLease);
         visiting.erase(fn->name);
         summary[fn->name] = found;
         return found;
@@ -19082,12 +21006,12 @@ class ThreadSafetyChecker {
         }
         if (e->kind == NodeKind::Variable) {
             auto* v = static_cast<VariableExprAST*>(e);
-            if (!isLocal(v->name) && mutableGlobals.count(v->name)) return v->name;
+            if (!isLocal(v->name) && (scanLeaseMode ? leaseGlobals.count(v->name) : (mutableGlobals.count(v->name) && !atomicGlobals.count(v->name)))) return v->name;
             return "";
         }
         if (e->kind == NodeKind::Assign) {
             auto* a = static_cast<AssignExprAST*>(e);
-            if (!isLocal(a->varName) && mutableGlobals.count(a->varName)) return a->varName;
+            if (!isLocal(a->varName) && (scanLeaseMode ? leaseGlobals.count(a->varName) : (mutableGlobals.count(a->varName) && !atomicGlobals.count(a->varName)))) return a->varName;
             return scanGlobals(a->rhs.get());
         }
         if (e->kind == NodeKind::Call) {
@@ -19134,7 +21058,7 @@ class ThreadSafetyChecker {
         if (e->kind == NodeKind::VarDecl) {
             auto* d = static_cast<VarDeclAST*>(e);
             scanSpawns(d->init.get());
-            declare(d->varName);
+            declare(d->varName, exprIsLease(d->init.get()));
             return;
         }
         if (e->kind == NodeKind::If) {
@@ -19173,18 +21097,65 @@ class ThreadSafetyChecker {
         if (e->kind == NodeKind::Destructure) {
             auto* d = static_cast<DestructureAST*>(e);
             scanSpawns(d->init.get());
-            for (auto& n : d->names) declare(n);
+            for (auto& n : d->names) declare(n, exprIsLease(d->init.get()));
+            return;
+        }
+        if (e->kind == NodeKind::Assign) {
+            auto* a = static_cast<AssignExprAST*>(e);
+            scanSpawns(a->rhs.get());
+            if (isLocal(a->varName)) setLease(a->varName, exprIsLease(a->rhs.get()));
             return;
         }
         if (e->kind == NodeKind::Call) {
             auto* c = static_cast<CallExprAST*>(e);
-            if (c->callee == "flint_thread_spawn" && !c->args.empty() &&
+            if ((c->callee == "flint_thread_spawn" || c->callee == "thread_spawn") && !c->args.empty() &&
                 c->args[0]->kind == NodeKind::String) {
                 checkTarget(static_cast<StringExprAST*>(c->args[0].get())->value, c->loc);
-            } else if (c->callee == "flint_thread_create" && !c->args.empty()) {
+                if (c->args.size() >= 2 && exprIsLease(c->args[1].get()))
+                    hitCrossing(c->args[1].get(), "thread spawn", c->loc);
+            } else if ((c->callee == "flint_thread_create" || c->callee == "thread_create") && !c->args.empty()) {
                 if (auto* f = targetFromArg(c->args[0].get())) checkTarget(f->name, c->loc);
+                if (c->args.size() >= 2 && exprIsLease(c->args[1].get()))
+                    hitCrossing(c->args[1].get(), "thread create", c->loc);
             } else if (c->callee == "flint_parallel_for" && c->args.size() >= 2) {
                 if (auto* f = targetFromArg(c->args[1].get())) checkTarget(f->name, c->loc);
+            } else if ((c->callee == "flint_parallel_reduce" || c->callee == "parallel_reduce") &&
+                       c->args.size() >= 4) {
+                // Op (arg 2) must be an explicit in-range integer literal, so
+                // the fold is visible at the call site, never computed.
+                ExprAST* opArg = c->args[2].get();
+                bool opOk = opArg && opArg->kind == NodeKind::Number &&
+                            static_cast<const NumberExprAST*>(opArg)->isInt &&
+                            static_cast<const NumberExprAST*>(opArg)->intValue >= 0 &&
+                            static_cast<const NumberExprAST*>(opArg)->intValue <= 6;
+                if (!opOk) {
+                    hitReduce("op is not an explicit literal in 0..6", c->loc);
+                } else if (auto* f = targetFromArg(c->args[1].get())) {
+                    checkTarget(f->name, c->loc);
+                    if (hit.empty() &&
+                        (f->params.size() != 1 ||
+                         f->params[0].second.kind != TypeKind::I64 ||
+                         f->returnType.kind != TypeKind::I64))
+                        hitReduce("worker '" + f->name + "' is not fn(i64) -> i64", c->loc);
+                } else {
+                    hitReduce("worker is not a named capture-free fn", c->loc);
+                }
+            } else if ((c->callee == "flint_async_spawn" || c->callee == "async_spawn") && c->args.size() >= 2) {
+                if (auto* f = targetFromArg(c->args[0].get())) {
+                    checkTarget(f->name, c->loc);
+                    if (hit.empty() &&
+                        (f->params.size() != 1 ||
+                         f->params[0].second.kind != TypeKind::I64 ||
+                         f->returnType.kind != TypeKind::I64))
+                        hitAsync("worker '" + f->name + "' is not fn(i64) -> i64", c->loc);
+                } else {
+                    hitAsync("worker is not a named capture-free fn", c->loc);
+                }
+                if (hit.empty() && exprIsLease(c->args[1].get()))
+                    hitCrossing(c->args[1].get(), "async spawn", c->loc);
+            } else if ((c->callee == "flint_chan_send" || c->callee == "chan_send") && c->args.size() >= 2) {
+                if (exprIsLease(c->args[1].get()))
+                    hitCrossing(c->args[1].get(), "channel send", c->loc);
             }
             for (auto& a : c->args) scanSpawns(a.get());
             return;
@@ -19198,8 +21169,14 @@ public:
             if (!fn->isDeclaration) funcs[fn->name] = fn.get();
         for (auto& g : p.globals)
             if (g->isMutable) mutableGlobals[g->varName] = true;
+        computeLeaseParams();
+        computeReturnsLease();
+        computeLeaseParams();
+        computeLeaseGlobals();
+        computeAtomicGlobals();
     }
 
+    const std::string& errorCode() const { return hitCode; }
     int errorLine() const { return errLine; }
     int errorCol() const { return errCol; }
     const std::string& targetName() const { return hitTarget; }
@@ -19209,9 +21186,13 @@ public:
         for (auto& fn : prog.functions) {
             if (fn->isDeclaration || !fn->body) continue;
             hit.clear();
+            hitCode.clear();
             scopes.clear();
+            leaseScopes.clear();
             enterScope();
-            for (auto& p : fn->params) declare(p.first);
+            for (size_t i = 0; i < fn->params.size(); i++)
+                declare(fn->params[i].first,
+                        leaseParamKeys.count(leaseParamKey(fn->name, i)) > 0);
             scanSpawns(fn->body.get());
             exitScope();
             if (!hit.empty()) { errorOut = hit; return false; }
@@ -19226,9 +21207,10 @@ bool Codegen::checkThreadSafety(const ProgramAST& prog) {
     if (checker.check(err)) return true;
     cgCurLine = checker.errorLine();
     cgCurCol = checker.errorCol();
-    codegenError("E0311", "thread target '" + checker.targetName() +
-                 "' accesses mutable global '" + checker.globalName() +
-                 "'; use a channel or synchronization");
+    if (checker.errorCode() == "E0339") codegenError("E0339", err);
+    else if (checker.errorCode() == "E0341") codegenError("E0341", err);
+    else if (checker.errorCode() == "E0343") codegenError("E0343", err);
+    else codegenError("E0311", err);
     return false;
 }
 
@@ -20797,7 +22779,7 @@ class QbeEmitter {
         if (call->callee == "print") {
             if (call->args.empty()) return "0";
             if (call->args.size() != 1) {
-                std::cerr << "error[E0001]: 'flint_print' expects 1 argument(s), got "
+                std::cerr << "error[E0337]: 'flint_print' expects 1 argument(s), got "
                           << call->args.size() << "\n";
                 return "0";
             }
@@ -21044,6 +23026,7 @@ public:
 
     bool run() {
         indexDeclarations();
+        computeReturnsChan();
         checkGlobals();
         for (auto& fn : prog.functions) {
             if (fn->isDeclaration || !fn->body) continue;
@@ -21076,6 +23059,18 @@ private:
         bool known = true;
         bool annotated = false;
         Type type;
+        // SAFE-0003 slice 2 (typed channels): when this binding holds a
+        // channel (a flint_chan_new result or an alias of one), the payload
+        // type recorded for it. The runtime buffer is i64 slots, so the
+        // payload is exactly i64 or bool; the flag separates the two,
+        // which LLVM types alone cannot (both are i64 there).
+        bool isChan = false;
+        bool chanPayloadKnown = false;
+        Type chanPayload;
+        // SAFE-0003 slice 4: this binding holds an atomic cell
+        // (a flint_atomic_new result or an alias of one). Atomic ops on a
+        // known non-atomic scalar binding are forged handles (E0342).
+        bool isAtomic = false;
     };
 
     ProgramAST& prog;
@@ -21201,6 +23196,144 @@ private:
         return nullptr;
     }
 
+    VarInfo* lookupMut(const std::string& name) {
+        for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+            auto f = it->find(name);
+            if (f != it->end()) return &f->second;
+        }
+        auto g = globals.find(name);
+        return g == globals.end() ? nullptr : &g->second;
+    }
+
+    // The channel state an expression carries: a fresh flint_chan_new
+    // (payload not yet fixed), or a variable holding a channel (copy of
+    // its recorded state, so aliases share the payload fixed so far).
+    struct ChanState {
+        bool isChan = false;
+        bool payloadKnown = false;
+        Type payload;
+        bool isAtomic = false;
+    };
+    std::unordered_set<std::string> returnsChanFns;
+    // Slice 2 limitation lift: payload state for channels reached through
+    // a non-variable expression, keyed by an origin string built from the
+    // access path (field/index/call). Same path = same recorded payload;
+    // a genuinely aliased channel via two different paths (a field and a
+    // variable) is still not unified -- that needs typed endpoints.
+    std::unordered_map<std::string, Type> chanOriginPayloads;
+    static std::string chanOriginKey(const ExprAST* e) {
+        if (!e) return "";
+        switch (e->kind) {
+            case NodeKind::Variable:
+                return "var:" + static_cast<const VariableExprAST*>(e)->name;
+            case NodeKind::FieldAccess: {
+                auto* f = static_cast<const FieldAccessAST*>(e);
+                std::string b = chanOriginKey(f->base.get());
+                return b.empty() ? "" : b + "." + f->fieldName;
+            }
+            case NodeKind::Index: {
+                auto* ix = static_cast<const IndexExprAST*>(e);
+                std::string b = chanOriginKey(ix->base.get());
+                if (b.empty()) return "";
+                std::string idx = "*";
+                if (ix->index && ix->index->kind == NodeKind::Number &&
+                    static_cast<const NumberExprAST*>(ix->index.get())->isInt)
+                    idx = std::to_string(
+                        static_cast<const NumberExprAST*>(ix->index.get())->intValue);
+                return b + "[" + idx + "]";
+            }
+            case NodeKind::Call:
+                return "call:" + static_cast<const CallExprAST*>(e)->callee;
+            case NodeKind::Ref:
+                return chanOriginKey(static_cast<const RefExprAST*>(e)->target.get());
+            case NodeKind::Deref:
+                return chanOriginKey(static_cast<const DerefExprAST*>(e)->target.get());
+            default:
+                return "";
+        }
+    }
+    ChanState chanStateOf(const ExprAST* e) {
+        ChanState s;
+        if (!e) return s;
+        if (e->kind == NodeKind::Call) {
+            const std::string& c = static_cast<const CallExprAST*>(e)->callee;
+            if (c == "flint_chan_new" || c == "chan_new") s.isChan = true;
+            else if (c == "flint_atomic_new" || c == "atomic_new") s.isAtomic = true;
+            else if (returnsChanFns.count(c)) s.isChan = true;
+            return s;
+        }
+        if (e->kind == NodeKind::Variable) {
+            const VarInfo* v = lookup(static_cast<const VariableExprAST*>(e)->name);
+            if (v && v->isChan) {
+                s.isChan = true;
+                s.payloadKnown = v->chanPayloadKnown;
+                s.payload = v->chanPayload;
+            }
+            if (v && v->isAtomic) s.isAtomic = true;
+        }
+        return s;
+    }
+    void applyChanState(VarInfo* v, const ChanState& s) {
+        if (!v) return;
+        v->isChan = s.isChan;
+        v->chanPayloadKnown = s.payloadKnown;
+        v->chanPayload = s.payload;
+        v->isAtomic = s.isAtomic;
+    }
+    // Helper-returning channels (slice 2 lift): a fn that returns a
+    // flint_chan_new result (directly or through a local alias) produces
+    // channel bindings, so chanStateOf can mark callers' variables.
+    void computeReturnsChan() {
+        auto exprIsChan = [&](const ExprAST* e,
+                              const std::unordered_set<std::string>& names) {
+            if (!e) return false;
+            if (e->kind == NodeKind::Call) {
+                const std::string& c = static_cast<const CallExprAST*>(e)->callee;
+                return c == "flint_chan_new" || c == "chan_new" ||
+                       returnsChanFns.count(c) > 0;
+            }
+            if (e->kind == NodeKind::Variable)
+                return names.count(static_cast<const VariableExprAST*>(e)->name) > 0;
+            return false;
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto& kv : userFns) {
+                FunctionAST* fn = kv.second;
+                if (!fn->body || returnsChanFns.count(fn->name)) continue;
+                std::unordered_set<std::string> names;
+                for (int pass = 0; pass < 8; pass++) {
+                    size_t before = names.size();
+                    std::vector<ExprAST*> stack{fn->body.get()};
+                    while (!stack.empty()) {
+                        ExprAST* e = stack.back(); stack.pop_back();
+                        if (!e) continue;
+                        if (e->kind == NodeKind::VarDecl) {
+                            auto* d = static_cast<VarDeclAST*>(e);
+                            if (exprIsChan(d->init.get(), names)) names.insert(d->varName);
+                        } else if (e->kind == NodeKind::Assign) {
+                            auto* a = static_cast<AssignExprAST*>(e);
+                            if (exprIsChan(a->rhs.get(), names)) names.insert(a->varName);
+                        }
+                        for (auto* ch : Codegen::exprChildren(e)) stack.push_back(ch);
+                    }
+                    if (names.size() == before) break;
+                }
+                bool found = false;
+                std::vector<ExprAST*> stack{fn->body.get()};
+                while (!stack.empty() && !found) {
+                    ExprAST* e = stack.back(); stack.pop_back();
+                    if (!e) continue;
+                    if (e->kind == NodeKind::Return &&
+                        exprIsChan(static_cast<ReturnStmtAST*>(e)->value.get(), names))
+                        found = true;
+                    for (auto* ch : Codegen::exprChildren(e)) stack.push_back(ch);
+                }
+                if (found) { returnsChanFns.insert(fn->name); changed = true; }
+            }
+        }
+    }
+
     // ---- declarations ---------------------------------------------------
 
     void indexDeclarations() {
@@ -21236,6 +23369,9 @@ private:
                 globals[g->varName].type = init.t;
                 globals[g->varName].known = true;
             }
+            // SAFE-0003 slice 2: a global channel records its state here so
+            // sends in any function check against one payload type.
+            applyChanState(&globals[g->varName], chanStateOf(g->init.get()));
         }
     }
 
@@ -21322,6 +23458,7 @@ private:
             v.type = d->varType;
             v.known = false;
         }
+        applyChanState(&v, chanStateOf(d->init.get()));
         declare(d->varName, v);
         return init;
     }
@@ -21482,7 +23619,30 @@ private:
             case NodeKind::Index: {
                 auto* ix = static_cast<IndexExprAST*>(e);
                 CType base = typeOf(ix->base.get());
-                typeOf(ix->index.get());
+                CType idxT = typeOf(ix->index.get());
+                if (base.known && idxT.known) {
+                    bool seqBase = base.t.kind == TypeKind::Array ||
+                                   base.t.kind == TypeKind::Bytes ||
+                                   base.t.kind == TypeKind::Str ||
+                                   base.t.kind == TypeKind::VecF ||
+                                   base.t.kind == TypeKind::VecP;
+                    if (seqBase && !isIntLike(idxT.t)) {
+                        typeError("E0009",
+                            "array index needs i64 (got " +
+                                std::string(idxT.t.kind == TypeKind::Str
+                                                ? "str; map keys are strings"
+                                                : typeName(idxT.t)) +
+                                ")",
+                            ix->index.get(), e,
+                            "convert the index with 'as i64' first");
+                    } else if (base.t.kind == TypeKind::Map &&
+                               idxT.t.kind != TypeKind::Str) {
+                        typeError("E0093",
+                            "map index needs a str key (map keys are strings)",
+                            ix->index.get(), e,
+                            "use a string key");
+                    }
+                }
                 if (base.known) {
                     // Arrays yield their element type (M7); bytes, str and
                     // map reads yield i64 (a byte read is zero-extended).
@@ -21501,8 +23661,18 @@ private:
             case NodeKind::Slice: {
                 auto* sl = static_cast<SliceExprAST*>(e);
                 typeOf(sl->arr.get());
-                typeOf(sl->start.get());
-                if (sl->end) typeOf(sl->end.get());
+                CType startT = sl->start ? typeOf(sl->start.get()) : mkUnknown();
+                CType endT = sl->end ? typeOf(sl->end.get()) : mkUnknown();
+                if (sl->start && startT.known && !isIntLike(startT.t))
+                    typeError("E0009",
+                        "array index needs i64 (got " + typeName(startT.t) + ")",
+                        sl->start.get(), e,
+                        "convert the slice bound with 'as i64' first");
+                if (sl->end && endT.known && !isIntLike(endT.t))
+                    typeError("E0009",
+                        "array index needs i64 (got " + typeName(endT.t) + ")",
+                        sl->end.get(), e,
+                        "convert the slice bound with 'as i64' first");
                 return mkUnknown();
             }
             case NodeKind::Ref: {
@@ -21623,6 +23793,11 @@ private:
             case NodeKind::Assign: {
                 auto* a = static_cast<AssignExprAST*>(e);
                 CType rhs = typeOf(a->rhs.get());
+                // SAFE-0003 slice 2: rebinding to a channel (or an alias)
+                // replaces the recorded state; rebinding to a non-channel
+                // clears it, exactly like the lease marker in
+                // ThreadSafetyChecker.
+                applyChanState(lookupMut(a->varName), chanStateOf(a->rhs.get()));
                 const VarInfo* v = lookup(a->varName);
                 if (v && v->known && v->annotated && rhs.known &&
                     !compatibleStore(v->type, rhs.t)) {
@@ -21687,7 +23862,136 @@ private:
                 call->callee = *canon;
         }
         const std::string& name = call->callee;
-        // The printer accepts every value type; the array/thread builtins
+        // SAFE-0003 slice 2 (typed channels): flint_chan_send/recv are
+        // checked against the payload recorded for the channel binding at
+        // creation (flint_chan_new) and fixed by its first send. The
+        // runtime carries i64 slots only, so the payload is i64 or bool;
+        // anything else (f64, str, ptr, ...) is rejected here instead of
+        // reaching codegen's LLVM signature (E0008). Lease payloads stay
+        // ThreadSafetyChecker's E0339, which runs before this checker.
+        // Slice 2 limitation lift: a channel reached through a
+        // non-variable expression (field, index, call result) now records
+        // its payload under an origin key (chanOriginKey), so mixed
+        // payloads on the same access path reject too. Expressions with
+        // no origin key stay silent.
+        if ((name == "flint_chan_send" || name == "flint_chan_recv") &&
+            !call->args.empty()) {
+            ExprAST* chArg = call->args[0].get();
+            bool isVar = chArg->kind == NodeKind::Variable;
+            std::string chName = isVar
+                ? static_cast<const VariableExprAST*>(chArg)->name
+                : chanOriginKey(chArg);
+            VarInfo* chv = isVar ? lookupMut(chName) : nullptr;
+            bool hasOrigin = !chName.empty();
+            auto oit = chanOriginPayloads.find(chName);
+            bool originKnown = hasOrigin && oit != chanOriginPayloads.end();
+            if (name == "flint_chan_send" && call->args.size() >= 2 &&
+                argv.size() >= 2 && argv[1].known &&
+                argv[1].t.kind != TypeKind::Void) {
+                Type vt = argv[1].t;
+                ExprAST* a = call->args[1].get();
+                // Slice 4: an atomic cell handle is a legal i64-slot
+                // payload (the slot carries the handle bits) -- the
+                // Sync-safe way to share a cell through a channel.
+                if (vt.kind == TypeKind::Ptr && a->kind == NodeKind::Variable) {
+                    const VarInfo* pv = lookup(
+                        static_cast<const VariableExprAST*>(a)->name);
+                    if (pv && pv->isAtomic) vt = Type::i64();
+                }
+                bool badKind = vt.kind != TypeKind::I64 && vt.kind != TypeKind::Bool;
+                bool varKnown = chv && chv->isChan && chv->chanPayloadKnown;
+                bool mismatch = (varKnown && chv->chanPayload != vt) ||
+                                (originKnown && oit->second != vt);
+                if (badKind || mismatch) {
+                    std::string carries =
+                        varKnown ? typeName(chv->chanPayload)
+                        : originKnown ? typeName(oit->second)
+                                      : std::string("i64 or bool");
+                    typeError("E0340",
+                        "typed channel '" + chName + "' carries " + carries +
+                            " values, but this send passes " + typeName(vt),
+                        a, call,
+                        "send the recorded payload type, or use a new channel");
+                } else if (varKnown || (chv && chv->isChan)) {
+                    if (chv && chv->isChan && !chv->chanPayloadKnown) {
+                        chv->chanPayload = vt;
+                        chv->chanPayloadKnown = true;
+                    }
+                } else if (originKnown) {
+                    // already fixed by an earlier send on this path
+                } else if (hasOrigin && !isVar) {
+                    chanOriginPayloads[chName] = vt;
+                }
+                return mkKnown(Type::i64());
+            }
+            if (name == "flint_chan_recv" && chv && chv->isChan &&
+                chv->chanPayloadKnown)
+                return mkKnown(chv->chanPayload);
+            if (name == "flint_chan_recv" && originKnown)
+                return mkKnown(oit->second);
+            if (name == "flint_chan_recv") return mkKnown(Type::i64());
+        }
+        // SAFE-0003 slice 4 (atomics): a known scalar binding is not an
+        // atomic cell -- passing one to an atomic op is a forged handle.
+        // A ptr-typed or unknown binding stays silent (FFI/int_to_ptr
+        // handles are the documented boundary, as with channels).
+        // *_ord variants take an explicit ordering literal (0=relaxed
+        // 1=acquire 2=release 3=acq_rel 4=seq_cst), Rust-style.
+        {
+            static const char* atomicOps[] = {
+                "flint_atomic_get", "flint_atomic_set", "flint_atomic_add",
+                "flint_atomic_sub", "flint_atomic_cas", "flint_atomic_free",
+                "flint_atomic_swap", "flint_atomic_fetch_or",
+                "flint_atomic_fetch_and", "flint_atomic_fetch_xor",
+                "flint_atomic_fetch_min", "flint_atomic_fetch_max",
+                "flint_atomic_get_ord", "flint_atomic_set_ord",
+                "flint_atomic_add_ord", "flint_atomic_sub_ord",
+                "flint_atomic_swap_ord", "flint_atomic_cas_ord"};
+            bool isAtomicOp = false;
+            for (const char* op : atomicOps) if (name == op) isAtomicOp = true;
+            if (isAtomicOp) {
+                std::string why;
+                ExprAST* whyArg = call->args.empty() ? nullptr : call->args[0].get();
+                if (!call->args.empty() &&
+                    call->args[0]->kind == NodeKind::Variable) {
+                    const std::string& hn =
+                        static_cast<const VariableExprAST*>(call->args[0].get())->name;
+                    const VarInfo* hv = lookup(hn);
+                    // Ptr and Str are this codebase's opaque-handle carrier
+                    // kinds (int_to_ptr results are str-typed); only a
+                    // known scalar (i64/bool/f64/...) is a forged handle.
+                    if (hv && hv->known && !hv->isAtomic &&
+                        hv->type.kind != TypeKind::Ptr &&
+                        hv->type.kind != TypeKind::Str &&
+                        hv->type.kind != TypeKind::TypeParam)
+                        why = "'" + hn + "' is a known " + typeName(hv->type) +
+                              " value, not an atomic cell";
+                }
+                bool isOrd = name.size() > 4 &&
+                             name.compare(name.size() - 4, 4, "_ord") == 0;
+                if (why.empty() && isOrd && !call->args.empty()) {
+                    ExprAST* ordArg = call->args.back().get();
+                    bool ordOk = ordArg && ordArg->kind == NodeKind::Number &&
+                                 static_cast<const NumberExprAST*>(ordArg)->isInt &&
+                                 static_cast<const NumberExprAST*>(ordArg)->intValue >= 0 &&
+                                 static_cast<const NumberExprAST*>(ordArg)->intValue <= 4;
+                    if (!ordOk) {
+                        why = "ordering is not an explicit literal in 0..4";
+                        whyArg = ordArg;
+                    }
+                }
+                if (!why.empty()) {
+                    typeError("E0342",
+                        "atomic operation rejected: " + why +
+                            "; use a flint_atomic_new cell (Sync by construction) "
+                            "and an explicit ordering literal for *_ord ops",
+                        whyArg ? whyArg : call->args[0].get(), call,
+                        "create the cell with flint_atomic_new and keep its handle");
+                }
+                if (name == "flint_atomic_free") return mkKnown(Type::void_());
+                return mkKnown(Type::i64());
+            }
+        }        // The printer accepts every value type; the array/thread builtins
         // are lowered by hand, so their registered LLVM signature is not
         // the call's source-level contract. Do not invent checks for them.
         if (name == "print" || name == "println") return mkKnown(Type::void_());
@@ -22249,6 +24553,9 @@ struct MirModule {
     // `s` are legitimate `%name` operands even though no local `let` defines
     // them. The verifier resolves them against this module table.
     std::unordered_set<std::string> symbols;
+    // Declared struct fields in declaration order: the SSA typing pass
+    // checks `field` results and `struct.new` arguments against them.
+    std::unordered_map<std::string, std::vector<std::pair<std::string, Type>>> structFields;
 };
 
 class MirBuilder {
@@ -22258,6 +24565,9 @@ public:
         : prog_(prog), types_(types) {}
 
     MirModule build() {
+        for (auto& s : prog_.structs)
+            for (auto& fld : s.fields)
+                module_.structFields[s.name].push_back({fld.name, fld.type});
         for (auto& f : prog_.functions) module_.symbols.insert(f->name);
         for (auto& ex : prog_.externs) module_.symbols.insert(ex.name);
         for (auto& g : prog_.globals) module_.symbols.insert(g->varName);
@@ -22282,7 +24592,9 @@ private:
     // {break target, continue target}
     std::vector<std::pair<std::string, std::string>> loops_;
 
-    std::string tmp() { return "%t" + std::to_string(nextTemp_++); }
+    // Temps carry '$' so they cannot collide with a place: a variable
+    // named t0 is the place %t0, its initializer temp is %$t0.
+    std::string tmp() { return "%$t" + std::to_string(nextTemp_++); }
 
     std::string newBlock(const std::string& prefix = "bb") {
         std::string l = prefix + std::to_string(nextBlock_++);
@@ -22744,9 +25056,12 @@ static void printMirTerm(const MirTerm& t, std::ostream& os) {
 }
 
 // SAFE-19: a small verifier is the contract that makes MIR consumable by a
-// later analysis. It checks structure and name resolution (not dominance or
-// SSA yet): unique blocks, known successors, a terminator on every block,
-// arity-correct terminators, and every `%` operand defined in the function.
+// later analysis. It checks structure and name resolution: unique blocks,
+// known successors, a terminator on every block, arity-correct terminators,
+// and every `%` operand defined in the function. It also checks dominance
+// (COMP-0001): SSA temps ("%$tN") must be defined by a dominating
+// instruction, and place operands must be defined on every path from entry
+// (must-def dataflow; params and module symbols are entry definitions).
 static bool verifyMir(const MirModule& m, std::ostream& err) {
     bool ok = true;
     auto fail = [&](const std::string& f, const std::string& msg) {
@@ -22804,7 +25119,357 @@ static bool verifyMir(const MirModule& m, std::ostream& err) {
                 for (auto& a : in.args) checkRef(a);
             for (auto& a : b.term.args) checkRef(a);
         }
-    }
+        // Dominance (COMP-0001): see the note above verifyMir.
+        {
+            int n = (int)f.blocks.size();
+            auto idxOf = [&](const std::string& l) {
+                for (int i = 0; i < n; i++)
+                    if (f.blocks[i].label == l) return i;
+                return -1;
+            };
+            std::vector<std::vector<int>> preds(n), succs(n);
+            for (int i = 0; i < n; i++)
+                for (auto& s : f.blocks[i].term.succ) {
+                    int j = idxOf(s);
+                    if (j >= 0) { succs[i].push_back(j); preds[j].push_back(i); }
+                }
+            std::vector<char> reach(n, 0);
+            if (n) {
+                std::vector<int> stack{0};
+                reach[0] = 1;
+                while (!stack.empty()) {
+                    int u = stack.back(); stack.pop_back();
+                    for (int v : succs[u])
+                        if (!reach[v]) { reach[v] = 1; stack.push_back(v); }
+                }
+            }
+            std::vector<std::unordered_set<int>> dom(n);
+            for (int i = 0; i < n; i++) if (reach[i])
+                for (int j = 0; j < n; j++) if (reach[j]) dom[i].insert(j);
+            if (n) dom[0] = {0};
+            for (bool changed = true; changed;) {
+                changed = false;
+                for (int i = 1; i < n; i++) if (reach[i]) {
+                    std::unordered_set<int> nd;
+                    bool first = true;
+                    for (int p : preds[i]) if (reach[p]) {
+                        if (first) { nd = dom[p]; first = false; }
+                        else for (auto it = nd.begin(); it != nd.end();) {
+                            if (!dom[p].count(*it)) it = nd.erase(it); else ++it;
+                        }
+                    }
+                    nd.insert(i);
+                    if (nd != dom[i]) { dom[i] = std::move(nd); changed = true; }
+                }
+            }
+            auto isTemp = [](const std::string& r) { return r.rfind("%$t", 0) == 0; };
+            std::unordered_map<std::string, std::pair<int, int>> tempDef;
+            for (int i = 0; i < n; i++)
+                for (int k = 0; k < (int)f.blocks[i].insts.size(); k++) {
+                    auto& inst = f.blocks[i].insts[k];
+                    if (!inst.dest.empty()) tempDef[inst.dest] = {i, k};
+                }
+            auto tempDomOk = [&](const std::string& r, int ub, int ui) {
+                auto it = tempDef.find(r);
+                if (it == tempDef.end()) return true; // undefined: reported above
+                if (it->second.first == ub) return it->second.second < ui;
+                return dom[ub].count(it->second.first) > 0;
+            };
+            std::unordered_set<std::string> universe, entryDefs;
+            for (auto& sym : m.symbols) { universe.insert("%" + sym); entryDefs.insert("%" + sym); }
+            for (auto& p : f.params) { universe.insert("%" + p.first); entryDefs.insert("%" + p.first); }
+            for (auto& b : f.blocks) for (auto& inst : b.insts) {
+                if (!inst.place.empty()) universe.insert(inst.place);
+                if (inst.op == "destructure")
+                    for (size_t k = 1; k < inst.args.size(); k++) universe.insert(inst.args[k]);
+            }
+            auto blockOut = [&](int i, const std::unordered_set<std::string>& in) {
+                auto cur = in;
+                for (auto& inst : f.blocks[i].insts) {
+                    if (!inst.place.empty()) cur.insert(inst.place);
+                    if (inst.op == "destructure")
+                        for (size_t k = 1; k < inst.args.size(); k++) cur.insert(inst.args[k]);
+                }
+                return cur;
+            };
+            std::vector<std::unordered_set<std::string>> inSet(n), outSet(n);
+            for (int i = 0; i < n; i++) outSet[i] = universe;
+            if (n) inSet[0] = entryDefs;
+            for (bool changed = true; changed;) {
+                changed = false;
+                if (n) {
+                    auto o = blockOut(0, entryDefs);
+                    if (o != outSet[0]) { outSet[0] = o; changed = true; }
+                }
+                for (int i = 1; i < n; i++) if (reach[i]) {
+                    std::unordered_set<std::string> ni;
+                    bool first = true;
+                    for (int p : preds[i]) if (reach[p]) {
+                        if (first) { ni = outSet[p]; first = false; }
+                        else for (auto it = ni.begin(); it != ni.end();) {
+                            if (!outSet[p].count(*it)) it = ni.erase(it); else ++it;
+                        }
+                    }
+                    if (first) ni = universe;
+                    auto o = blockOut(i, ni);
+                    if (ni != inSet[i] || o != outSet[i]) {
+                        inSet[i] = ni; outSet[i] = std::move(o); changed = true;
+                    }
+                }
+            }
+            for (int i = 0; i < n; i++) if (reach[i]) {
+                std::unordered_set<std::string> avail = (i == 0 ? entryDefs : inSet[i]);
+                auto checkUse = [&](const std::string& r, int ui) {
+                    if (r.empty() || r[0] != '%') return;
+                    if (isTemp(r)) {
+                        if (!tempDomOk(r, i, ui))
+                            fail(f.name, "use of '" + r + "' not dominated by its definition in block '" + f.blocks[i].label + "'");
+                    } else if (defs.count(r) && !avail.count(r)) {
+                        fail(f.name, "use of place '" + r + "' not defined on every path to block '" + f.blocks[i].label + "'");
+                    }
+                };
+                for (int k = 0; k < (int)f.blocks[i].insts.size(); k++) {
+                    auto& inst = f.blocks[i].insts[k];
+                    for (size_t a = 0; a < inst.args.size(); a++) {
+                        if (inst.op == "destructure" && a >= 1) continue; // bound places, not uses
+                        checkUse(inst.args[a], k);
+                    }
+                    if (!inst.place.empty()) avail.insert(inst.place);
+                    if (inst.op == "destructure")
+                        for (size_t a = 1; a < inst.args.size(); a++) avail.insert(inst.args[a]);
+                }
+                for (auto& a : f.blocks[i].term.args)
+                    checkUse(a, (int)f.blocks[i].insts.size());
+            }
+        }        // SSA typing (COMP-0001): every percent-value whose type the checker
+        // recorded (temps, params, let places) must be USED at that type.
+        // A use is only judged when both sides are known concrete types:
+        // untyped values (checker models no type), TypeParam-bearing types
+        // (generic instantiations are not in this MIR) and Ptr (Flint's
+        // generic pointer) are unknown here, never errors. Places defined
+        // with two different types (shadowing) become unknown, not errors.
+        {
+            std::function<bool(const Type&)> hasTypeParam =
+                [&](const Type& t) -> bool {
+                if (t.kind == TypeKind::TypeParam) return true;
+                return t.elemType && hasTypeParam(*t.elemType);
+            };
+            std::unordered_map<std::string, Type> valType;
+            std::unordered_set<std::string> ambiguous;
+            auto noteType = [&](const std::string& ref, const Type& t) {
+                if (ref.empty() || hasTypeParam(t) || ambiguous.count(ref)) return;
+                auto it = valType.find(ref);
+                if (it == valType.end()) valType[ref] = t;
+                else if (it->second != t) {
+                    valType.erase(it);
+                    ambiguous.insert(ref);
+                }
+            };
+            for (auto& p : f.params) noteType("%" + p.first, p.second);
+            for (auto& b : f.blocks)
+                for (auto& in : b.insts) {
+                    if (!in.dest.empty() && in.typed) noteType(in.dest, in.type);
+                    if (!in.place.empty() && in.typed &&
+                        (in.op == "let" || in.op == "store"))
+                        noteType(in.place, in.type);
+                }
+            auto known = [&](const std::string& ref) -> const Type* {
+                auto it = valType.find(ref);
+                return it == valType.end() ? nullptr : &it->second;
+            };
+            auto mismatch = [&](const Type& a, const Type& b) {
+                if (hasTypeParam(a) || hasTypeParam(b)) return false;
+                if (a.kind == TypeKind::Ptr || b.kind == TypeKind::Ptr) return false;
+                // Checker facts record bool as i64 (Flint bool-as-i64):
+                // the two kinds are one MIR type, never a mismatch.
+                auto rank = [](const Type& t) {
+                    return t.kind == TypeKind::Bool ? TypeKind::I64 : t.kind;
+                };
+                if (rank(a) == TypeKind::I64 && rank(b) == TypeKind::I64)
+                    return false;
+                return !(a == b);
+            };
+            auto checkUse = [&](const Type& want, const std::string& ref,
+                                const std::string& what) {
+                const Type* got = known(ref);
+                if (got && mismatch(want, *got))
+                    fail(f.name, what + " operand '" + ref + "' has type " +
+                                     irTypeName(*got) + ", want " +
+                                     irTypeName(want));
+            };
+            std::unordered_map<std::string, const MirFunction*> fnByName;
+            for (auto& mf : m.funcs) fnByName[mf.name] = &mf;
+            auto fieldType = [&](const std::string& sname, const std::string& fname) -> const Type* {
+                auto it = m.structFields.find(sname);
+                if (it == m.structFields.end()) return nullptr;
+                for (auto& fd : it->second)
+                    if (fd.first == fname) return &fd.second;
+                return nullptr;
+            };
+            for (auto& b : f.blocks) {
+                for (auto& in : b.insts) {
+                    const Type* result = in.dest.empty() ? nullptr : known(in.dest);
+                    if (in.op == "bin" && in.args.size() == 2 && result) {
+                        const Type *lt = known(in.args[0]), *rt = known(in.args[1]);
+                        // Int-to-float promotion is Flint binop semantics:
+                        // an i64 operand of an f64 result is not a mismatch.
+                        // String interpolation lowers to str binops whose
+                        // operands are stringified (i64 count into a str
+                        // template): a str result judges no operand.
+                        auto promoted = [&](const Type* t) {
+                            return t && (result->kind == TypeKind::Str ||
+                                         (result->kind == TypeKind::F64 &&
+                                          (t->kind == TypeKind::I64 || t->kind == TypeKind::F64)));
+                        };
+                        if (lt && rt && !promoted(lt) && !promoted(rt) && mismatch(*lt, *rt))
+                            fail(f.name, "bin operands disagree: '" + in.args[0] +
+                                         "' : " + irTypeName(*lt) + ", '" +
+                                         in.args[1] + "' : " + irTypeName(*rt));
+                        if (!promoted(lt)) checkUse(*result, in.args[0], "bin");
+                        if (!promoted(rt)) checkUse(*result, in.args[1], "bin");
+                    } else if (in.op == "cmp" && in.args.size() == 2) {
+                        if (result && result->kind != TypeKind::Bool &&
+                            result->kind != TypeKind::I64)
+                            fail(f.name, "cmp result '" + in.dest + "' : " +
+                                         irTypeName(*result) + ", want bool");
+                        const Type *lt = known(in.args[0]), *rt = known(in.args[1]);
+                        // Str is Flint's opaque-handle pointer: comparing a
+                        // handle against 0 is the null-check idiom, not a
+                        // type error. Only numeric disagreements are judged.
+                        auto numeric = [](const Type* t) {
+                            return t && (t->kind == TypeKind::I64 ||
+                                         t->kind == TypeKind::F64 ||
+                                         t->kind == TypeKind::Bool);
+                        };
+                        if (lt && rt && numeric(lt) && numeric(rt) && mismatch(*lt, *rt))
+                            fail(f.name, "cmp operands disagree: '" + in.args[0] +
+                                         "' : " + irTypeName(*lt) + ", '" +
+                                         in.args[1] + "' : " + irTypeName(*rt));
+                    } else if (in.op == "const.str") {
+                        if (result && mismatch(*result, Type::str()))
+                            fail(f.name, "const.str '" + in.dest + "' : " +
+                                         irTypeName(*result) + ", want str");
+                    } else if (in.op == "let") {
+                        if (in.typed && !in.args.empty())
+                            checkUse(in.type, in.args[0], "let");
+                    } else if (in.op == "store") {
+                        const Type* pt = known(in.place);
+                        if (pt && !in.args.empty())
+                            checkUse(*pt, in.args[0], "store");
+                    } else if (in.op == "call") {
+                        auto fit = fnByName.find(in.text);
+                        if (fit != fnByName.end() &&
+                            fit->second->params.size() == in.args.size())
+                            for (size_t i = 0; i < in.args.size(); i++)
+                                checkUse(fit->second->params[i].second, in.args[i],
+                                         "call to '" + in.text + "'");
+                    } else if (in.op == "index" && in.args.size() == 2) {
+                        const Type* baseT = known(in.args[0]);
+                        const Type* it2 = known(in.args[1]);
+                        bool seqBase = baseT && (baseT->kind == TypeKind::Array ||
+                                                 baseT->kind == TypeKind::Bytes ||
+                                                 baseT->kind == TypeKind::Str ||
+                                                 baseT->kind == TypeKind::VecF ||
+                                                 baseT->kind == TypeKind::VecP);
+                        if (seqBase && it2 && it2->kind != TypeKind::I64)
+                            fail(f.name, "index operand '" + in.args[1] + "' : " +
+                                         irTypeName(*it2) + ", want i64");
+                        const Type* bt = known(in.args[0]);
+                        if (bt && bt->kind == TypeKind::Array && bt->elemType &&
+                            result && mismatch(*bt->elemType, *result))
+                            fail(f.name, "index result '" + in.dest + "' : " +
+                                         irTypeName(*result) + ", want " +
+                                         irTypeName(*bt->elemType));
+                    } else if (in.op == "slice" && in.args.size() == 3) {
+                        for (size_t i = 1; i < 3; i++) {
+                            const Type* st = known(in.args[i]);
+                            if (st && st->kind != TypeKind::I64)
+                                fail(f.name, "slice bound '" + in.args[i] + "' : " +
+                                             irTypeName(*st) + ", want i64");
+                        }
+                    } else if (in.op == "ref" && in.args.size() == 1 && result &&
+                               result->kind == TypeKind::Ref && result->elemType) {
+                        checkUse(*result->elemType, in.args[0], "ref");
+                    } else if (in.op == "deref" && in.args.size() == 1 && result) {
+                        const Type* at = known(in.args[0]);
+                        if (at && at->kind == TypeKind::Ref && at->elemType)
+                            checkUse(*at->elemType, in.dest, "deref");
+                    } else if (in.op == "cast") {
+                        if (result && !in.text.empty() &&
+                            irTypeName(*result) != in.text)
+                            fail(f.name, "cast result '" + in.dest + "' : " +
+                                         irTypeName(*result) + ", want " + in.text);
+                    } else if (in.op == "field" && in.args.size() == 1 && result) {
+                        const Type* bt = known(in.args[0]);
+                        if (bt && bt->kind == TypeKind::Struct) {
+                            const Type* ft = fieldType(bt->structName, in.text);
+                            if (ft && mismatch(*ft, *result))
+                                fail(f.name, "field '" + in.text + "' result '" +
+                                             in.dest + "' : " + irTypeName(*result) +
+                                             ", want " + irTypeName(*ft));
+                        }
+                    } else if (in.op == "struct.new") {
+                        if (result && result->kind == TypeKind::Struct &&
+                            result->structName != in.text)
+                            fail(f.name, "struct.new result '" + in.dest + "' : " +
+                                         irTypeName(*result) + ", want " + in.text);
+                        auto sit = m.structFields.find(in.text);
+                        if (sit != m.structFields.end()) {
+                            size_t nf = std::min(sit->second.size(), in.args.size());
+                            for (size_t i = 0; i < nf; i++)
+                                checkUse(sit->second[i].second, in.args[i],
+                                         "struct.new field '" + sit->second[i].first + "'");
+                        }
+                    } else if (in.op == "enum.new") {
+                        std::string en = in.text.substr(0, in.text.find("::"));
+                        if (result && result->kind == TypeKind::Enum &&
+                            result->structName != en)
+                            fail(f.name, "enum.new result '" + in.dest + "' : " +
+                                         irTypeName(*result) + ", want " + en);
+                    } else if (in.op == "array.new" && result &&
+                               result->kind == TypeKind::Array && result->elemType) {
+                        for (auto& a : in.args) {
+                            // A spread element ([...base, x]) carries the
+                            // array type, not the element type.
+                            const Type* at = known(a);
+                            if (at && at->kind == TypeKind::Array) continue;
+                            checkUse(*result->elemType, a, "array.new element");
+                        }
+                    } else if (in.op == "func.value") {
+                        auto fit = fnByName.find(in.text);
+                        if (fit != fnByName.end() && result &&
+                            result->kind == TypeKind::Func && result->funcRet &&
+                            !hasTypeParam(*result)) {
+                            std::vector<Type> ps;
+                            for (auto& p : fit->second->params) ps.push_back(p.second);
+                            Type want = Type::fn_(ps, fit->second->ret);
+                            if (mismatch(want, *result))
+                                fail(f.name, "func.value '" + in.dest + "' : " +
+                                         irTypeName(*result) + ", want " +
+                                         irTypeName(want));
+                        }
+                    }
+                }
+                if (b.term.op == "br" && b.term.args.size() == 1) {
+                    const Type* ct = known(b.term.args[0]);
+                    if (ct && ct->kind != TypeKind::Bool && ct->kind != TypeKind::I64)
+                        fail(f.name, "br condition '" + b.term.args[0] + "' : " +
+                                     irTypeName(*ct) + ", want bool");
+                } else if (b.term.op == "case" && b.term.args.size() == 1) {
+                    const Type* st = known(b.term.args[0]);
+                    if (st && st->kind != TypeKind::Enum)
+                        fail(f.name, "case scrutinee '" + b.term.args[0] + "' : " +
+                                     irTypeName(*st) + ", want enum");
+                } else if (b.term.op == "ret" && f.retTyped &&
+                           b.term.args.size() == 1) {
+                    // A void trailing expression in a typed function is
+                    // Flint fall-through, not a returned value.
+                    const Type* at = known(b.term.args[0]);
+                    if (!at || at->kind != TypeKind::Void)
+                        checkUse(f.ret, b.term.args[0], "ret");
+                }
+            }
+        }    }
     return ok;
 }
 
@@ -22838,7 +25503,7 @@ int main(int argc, char* argv[]) {
         std::cerr << "       flintc --emit-signatures <input.fl> <output.sig>\n";
         std::cerr << "       flintc --emit-hir <input.fl>       (typed HIR to stdout)\n";
         std::cerr << "       flintc --emit-mir <input.fl>       (MIR + CFG to stdout)\n";
-        std::cerr << "       flintc --verify-mir <input.fl>     (verify MIR structure + names)\n";
+        std::cerr << "       flintc --verify-mir <input.fl>     (verify MIR structure, names, dominance)\n";
         std::cerr << "       flintc --use-interface <file.flint.bc> <input.fl> <output> [--use-interface ...]\n";
         std::cerr << "       flintc --parallel <N> <input.fl> <output> [--link ...]\n";
         std::cerr << "       flintc --opt-level <0|1|2|3> <input.fl> <output> [--link ...]\n";
@@ -23140,7 +25805,7 @@ int main(int argc, char* argv[]) {
             << "  flintc --emit-signatures <input.fl> <out.sig>\n"
             << "  flintc --emit-hir <input.fl>         (typed HIR to stdout)\n"
             << "  flintc --emit-mir <input.fl>         (MIR + CFG to stdout)\n"
-            << "  flintc --verify-mir <input.fl>       (verify MIR structure + names)\n"
+            << "  flintc --verify-mir <input.fl>       (verify MIR structure, names, dominance)\n"
             << "  flintc --use-interface <in.flint.bc> <input.fl> <out> [--link flags]\n"
             << "  flintc --api               (machine-readable manifest: builtins, signatures, flags)\n\n"
             << "A bare `flintc main.fl` compiles and runs in one step via the ORC\n"
@@ -23165,7 +25830,7 @@ int main(int argc, char* argv[]) {
             << "  --emit-signatures        Write resolved fn signatures (query mode)\n"
             << "  --emit-hir               Dump typed HIR to stdout and exit (query mode)\n"
             << "  --emit-mir               Dump MIR/CFG to stdout and exit (query mode)\n"
-            << "  --verify-mir             Verify MIR structure/name resolution and exit\n"
+            << "  --verify-mir             Verify MIR structure/names/dominance/typing and exit\n"
             << "  --use-interface <path>   Reuse an emitted interface (repeatable)\n\n"
             << "CODEGEN\n"
             << "  --opt-level <0|1|2|3>    Optimization level (default 2)\n"

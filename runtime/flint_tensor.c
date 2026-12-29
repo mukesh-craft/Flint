@@ -7,6 +7,19 @@
 // runtime.c's panic path: cold and never returns. Declaring the attribute here
 // keeps the compiler from assuming control continues after an OOM panic.
 extern void flint_panic(const char* msg) __attribute__((cold, noreturn));
+// Runtime RNG in [0,1), seeded by flt_srand programs: dropout masks draw
+// from the same stream as flt_dropout, so seeded runs reproduce.
+extern double flint_rand_f64(void);
+extern void flint_srand(uint64_t seed); // runtime.c stream (see flt_srand)
+
+// Batch 11 attention helpers (defined below; used by earlier autograd paths).
+static int _attn_dims(int64_t qnd, const int64_t* qsh, int64_t knd, const int64_t* ksh,
+                      int64_t vnd, const int64_t* vsh, int64_t hd,
+                      int64_t* Tq, int64_t* Tk, int64_t* Dq, int64_t* Dk);
+static void _attn_bwd_all(const double* qv, const double* kv, const double* vv,
+                          const double* mv, int has_mask, const double* gout,
+                          int64_t Tq, int64_t Tk, int64_t Dq, int64_t Dk, int64_t hd,
+                          double* dq, double* dk, double* dv);
 
 // =========================================================================
 // Internal helpers
@@ -763,6 +776,28 @@ static FlintTensor* _ag_reg_get(int64_t id) {
     return ag_reg[id];
 }
 
+// Output-id -> node index (Batch 12). _find_node used to linear-scan the
+// whole tape per lookup; ag_backward does one lookup per input per node,
+// so training cost grew quadratically with tape length (a 120-epoch GRU
+// fixture took minutes). Ids are assigned sequentially, so a dense
+// growable array gives O(1) lookup; the linear scan remains as fallback
+// for externally recorded nodes with arbitrary ids.
+static AGNode** ag_node_reg = NULL;
+static int64_t ag_node_reg_n = 0;
+static void _ag_node_reg_set(int64_t id, AGNode* n) {
+    if (id < 0 || id > (1 << 26)) return;
+    if (id >= ag_node_reg_n) {
+        int64_t cap = ag_node_reg_n ? ag_node_reg_n : 1024;
+        while (cap <= id) cap *= 2;
+        AGNode** nr = (AGNode**)realloc(ag_node_reg, (size_t)cap * sizeof(AGNode*));
+        if (!nr) return;
+        memset(nr + ag_node_reg_n, 0, (size_t)(cap - ag_node_reg_n) * sizeof(AGNode*));
+        ag_node_reg = nr;
+        ag_node_reg_n = cap;
+    }
+    ag_node_reg[id] = n;
+}
+
 // Track tensor: assign a grad_id and allocate gradient buffer
 int64_t ag_track_tensor(void* tensor) {
     if (!ag_initialized) ag_init();
@@ -798,6 +833,9 @@ void ag_cleanup(void) {
     ag_graph = NULL;
     ag_graph_last = NULL;
     ag_next_id = 0;
+    free(ag_node_reg);
+    ag_node_reg = NULL;
+    ag_node_reg_n = 0;
 }
 
 // Snapshot the input tensors' data into the node.
@@ -855,6 +893,7 @@ void ag_record(int64_t op_type, int64_t output_id, int64_t* input_ids,
     if (ag_graph_last) ag_graph_last->next = n;
     else ag_graph = n;
     ag_graph_last = n;
+    _ag_node_reg_set(output_id, n);
 }
 
 // Record an op together with a snapshot of its operands, which is what makes a
@@ -933,6 +972,14 @@ void ag_seed(void* grad) {
     g_seed_tensor = g;
 }
 static AGNode* _find_node(int64_t output_id) {
+    if (output_id < 0) return NULL; // untracked operand: never scan the tape
+    if (output_id >= 0 && output_id < ag_node_reg_n && ag_node_reg) {
+        // Every recorded node registers its slot (ag_record), so an
+        // in-range NULL slot is authoritative: a leaf with no creator.
+        // Scanning for it instead costs O(tape) per leaf lookup.
+        AGNode* n = ag_node_reg[output_id];
+        if (!n || n->output_id == output_id) return n;
+    }
     AGNode* n = ag_graph;
     while (n) { if (n->output_id == output_id) return n; n = n->next; }
     return NULL;
@@ -953,6 +1000,14 @@ static const double* _ag_expand_operand(AGNode* node, int idx, int64_t flat_n, i
 static double* _ag_reduce_broadcast(AGNode* node, const double* gk, int64_t nk, FlintTensor* leaf);
 static double _ag_extra_double(AGNode* node, double dflt);
 static int _ag_restore_checkpointed(AGNode* root);
+// Batch 11 helpers (defined with the forwards below).
+static int _attn_dims(int64_t qnd, const int64_t* qsh, int64_t knd, const int64_t* ksh,
+                      int64_t vnd, const int64_t* vsh, int64_t hd,
+                      int64_t* Tq, int64_t* Tk, int64_t* Dq, int64_t* Dk);
+static void _attn_bwd_all(const double* qv, const double* kv, const double* vv,
+                          const double* mv, int has_mask, const double* gout,
+                          int64_t Tq, int64_t Tk, int64_t Dq, int64_t Dk, int64_t hd,
+                          double* dq, double* dk, double* dv);
 
 static int _ag_all_f32(AGNode* node) {
     for (int k = 0; k < node->n_inputs; k++) {
@@ -1005,7 +1060,8 @@ void ag_backward(int64_t output_id) {
     if (g_seed_tensor && g_seed_tensor->size == seed_n) {
         // ag_seed supplied dL/doutput. This is the value that must enter the
         // graph; seeding ones instead silently trained a fabricated objective.
-        memcpy(seed, g_seed_tensor->data, (size_t)seed_n * sizeof(double));
+        for (int64_t i = 0; i < seed_n; i++)
+            seed[i] = flt_get(g_seed_tensor, i);
         g_seed_tensor = NULL;   // consumed: one seed per backward
     } else {
         g_seed_tensor = NULL;
@@ -1494,6 +1550,216 @@ void ag_backward(int64_t output_id) {
                 grad_inputs = gi;
                 break;
             }
+            case AG_MSE: case AG_MAE: case AG_HUBER: {
+                // dL/dpred for mean losses; the target chain is skipped in
+                // propagation (targets are not differentiable operands).
+                int64_t asz = 0, and_ = 0; const int64_t* ash = NULL;
+                const double* av = _ag_operand(node, 0, &asz, &and_, &ash);
+                int64_t ysz = 0, ynd = 0; const int64_t* ysh = NULL;
+                const double* yv = _ag_operand(node, 1, &ysz, &ynd, &ysh);
+                if (asz > 0) n_grad = asz;
+                double* gi = (double*)malloc((size_t)n_grad * sizeof(double));
+                grad_inputs_owned = 1;
+                double delta = _ag_extra_double(node, 1.0);
+                for (int64_t i = 0; i < n_grad; i++) {
+                    double pv = (av && i < asz) ? av[i] : 0.0;
+                    double y = (yv && i < ysz) ? yv[i] : 0.0;
+                    double d = pv - y, der = 0.0;
+                    if (node->op == AG_MSE) der = 2.0 * d;
+                    else if (node->op == AG_MAE) der = (d > 0.0) ? 1.0 : (d < 0.0 ? -1.0 : 0.0);
+                    else { double ad = fabs(d); der = (ad <= delta) ? d : (d > 0.0 ? delta : -delta); }
+                    gi[i] = grad_out[0] * der / (double)(n_grad > 0 ? n_grad : 1);
+                }
+                grad_inputs = gi;
+                break;
+            }
+            case AG_DROPOUT: {
+                // out = in * mask (mask in extra), so dIn = grad * mask.
+                n_grad = node->extra_int > 0 ? node->extra_int : 1;
+                const double* mask = (const double*)node->extra;
+                double* gi = (double*)malloc((size_t)n_grad * sizeof(double));
+                grad_inputs_owned = 1;
+                for (int64_t i = 0; i < n_grad; i++) gi[i] = grad_out[i] * (mask ? mask[i] : 1.0);
+                grad_inputs = gi;
+                break;
+            }
+            case AG_CONV2D: {
+                // dIn = transposed convolution of grad_out with w. The
+                // weight/bias chains are built in propagation below.
+                int64_t isz = 0, ind = 0; const int64_t* ish = NULL;
+                const double* iv = _ag_operand(node, 0, &isz, &ind, &ish);
+                int64_t wsz = 0, wnd = 0; const int64_t* wsh = NULL;
+                const double* wv = _ag_operand(node, 1, &wsz, &wnd, &wsh);
+                (void)iv; (void)isz;
+                const int64_t* ex = (const int64_t*)node->extra;
+                int64_t stride = ex ? ex[0] : 1, padding = ex ? ex[1] : 0;
+                double* gi = NULL;
+                if (ind == 4 && wnd == 4 && ish && wsh && stride >= 1 && padding >= 0) {
+                    int64_t N = ish[0], IC = ish[1], IH = ish[2], IW = ish[3];
+                    int64_t OC = wsh[0], KH = wsh[2], KW = wsh[3];
+                    int64_t OH = (IH + 2 * padding - KH) / stride + 1;
+                    int64_t OW = (IW + 2 * padding - KW) / stride + 1;
+                    if (OH > 0 && OW > 0 && wv) {
+                        gi = (double*)calloc((size_t)(isz > 0 ? isz : 1), sizeof(double));
+                        if (gi) {
+                            grad_inputs_owned = 1; n_grad = isz;
+                            for (int64_t n = 0; n < N; n++)
+                                for (int64_t oc = 0; oc < OC; oc++)
+                                    for (int64_t oh = 0; oh < OH; oh++)
+                                        for (int64_t ow = 0; ow < OW; ow++) {
+                                            double g = grad_out[((n * OC + oc) * OH + oh) * OW + ow];
+                                            if (g == 0.0) continue;
+                                            for (int64_t ic = 0; ic < IC; ic++)
+                                                for (int64_t kh = 0; kh < KH; kh++) {
+                                                    int64_t ih = oh * stride + kh - padding;
+                                                    if (ih < 0 || ih >= IH) continue;
+                                                    for (int64_t kw = 0; kw < KW; kw++) {
+                                                        int64_t iw2 = ow * stride + kw - padding;
+                                                        if (iw2 < 0 || iw2 >= IW) continue;
+                                                        gi[((n * IC + ic) * IH + ih) * IW + iw2] += g * wv[((oc * IC + ic) * KH + kh) * KW + kw];
+                                                    }
+                                                }
+                                        }
+                        }
+                    }
+                }
+                if (!gi) {
+                    n_grad = node->extra_int > 0 ? node->extra_int : 1;
+                    gi = (double*)malloc((size_t)n_grad * sizeof(double));
+                    grad_inputs_owned = 1;
+                    for (int64_t i = 0; i < n_grad; i++) gi[i] = grad_out[i];
+                }
+                grad_inputs = gi;
+                break;
+            }
+            case AG_ATTENTION: {
+                // dQ chain; dK/dV are built per-input in propagation (the
+                // helper computes all three, this case keeps dQ).
+                int64_t qsz = 0, qnd = 0; const int64_t* qsh = NULL;
+                const double* qv = _ag_operand(node, 0, &qsz, &qnd, &qsh);
+                int64_t ksz = 0, knd = 0; const int64_t* ksh = NULL;
+                const double* kv = _ag_operand(node, 1, &ksz, &knd, &ksh);
+                int64_t vsz = 0, vnd = 0; const int64_t* vsh = NULL;
+                const double* vv = _ag_operand(node, 2, &vsz, &vnd, &vsh);
+                const double* mv = NULL;
+                int has_mask = 0;
+                int64_t Tq = 0, Tk = 0, Dq = 0, Dk = 0;
+                int64_t hd11 = node->extra ? ((const int64_t*)node->extra)[0] : 0;
+                int dims_ok = qv && kv && vv && _attn_dims(qnd, qsh, knd, ksh, vnd, vsh, hd11, &Tq, &Tk, &Dq, &Dk);
+                if (dims_ok && node->n_inputs > 3) {
+                    int64_t msz = 0, mnd = 0; const int64_t* msh = NULL;
+                    mv = _ag_operand(node, 3, &msz, &mnd, &msh);
+                    if (mv && mnd == 2 && msz == Tq * Tk) has_mask = 1;
+                }
+                double* gi = NULL;
+                if (dims_ok) {
+                    double* dq = (double*)calloc((size_t)qsz, sizeof(double));
+                    double* dk = (double*)calloc((size_t)ksz, sizeof(double));
+                    double* dv = (double*)calloc((size_t)vsz, sizeof(double));
+                    if (dq && dk && dv) {
+                        _attn_bwd_all(qv, kv, vv, mv, has_mask, grad_out, Tq, Tk, Dq, Dk, hd11, dq, dk, dv);
+                        gi = dq;
+                    }
+                    free(dk); free(dv);
+                }
+                if (!gi) {
+                    n_grad = node->extra_int > 0 ? node->extra_int : 1;
+                    gi = (double*)malloc((size_t)n_grad * sizeof(double));
+                    for (int64_t i = 0; i < n_grad; i++) gi[i] = grad_out[i];
+                } else n_grad = qsz;
+                grad_inputs_owned = 1;
+                grad_inputs = gi;
+                break;
+            }
+            case AG_ROPE: {
+                // Inverse-rotate the incoming gradient per pair; cos/sin
+                // chains are skipped in propagation.
+                int64_t xsz = 0, xnd = 0; const int64_t* xsh = NULL;
+                const double* xv = _ag_operand(node, 0, &xsz, &xnd, &xsh);
+                (void)xv;
+                int64_t csz = 0, cnd = 0; const int64_t* csh = NULL;
+                const double* cv = _ag_operand(node, 1, &csz, &cnd, &csh);
+                int64_t ssz = 0, snd = 0; const int64_t* ssh = NULL;
+                const double* sv = _ag_operand(node, 2, &ssz, &snd, &ssh);
+                int64_t hd11 = node->extra ? ((const int64_t*)node->extra)[0] : 0;
+                double* gi = NULL;
+                if (xnd == 2 && cnd == 2 && snd == 2 && xsh && csh && ssh && hd11 > 0 && (hd11 % 2) == 0 && cv && sv) {
+                    int64_t T11 = xsh[0], D11 = xsh[1];
+                    if (D11 % hd11 == 0 && csh[0] == T11 && csh[1] == hd11 / 2 && ssh[0] == T11 && ssh[1] == hd11 / 2) {
+                        gi = (double*)malloc((size_t)xsz * sizeof(double));
+                        if (gi) {
+                            int64_t half = hd11 / 2, nh = D11 / hd11;
+                            for (int64_t t = 0; t < T11; t++)
+                                for (int64_t h = 0; h < nh; h++)
+                                    for (int64_t i = 0; i < half; i++) {
+                                        int64_t b = h * hd11 + 2 * i;
+                                        double g0 = grad_out[t * D11 + b], g1 = grad_out[t * D11 + b + 1];
+                                        double co = cv[t * half + i], si = sv[t * half + i];
+                                        gi[t * D11 + b] = g0 * co + g1 * si;
+                                        gi[t * D11 + b + 1] = g1 * co - g0 * si;
+                                    }
+                        }
+                    }
+                }
+                if (!gi) {
+                    n_grad = node->extra_int > 0 ? node->extra_int : 1;
+                    gi = (double*)malloc((size_t)n_grad * sizeof(double));
+                    for (int64_t i = 0; i < n_grad; i++) gi[i] = grad_out[i];
+                } else n_grad = xsz;
+                grad_inputs_owned = 1;
+                grad_inputs = gi;
+                break;
+            }
+            case AG_MAXPOOL2D: case AG_AVGPOOL2D: {
+                // dX: avgpool spreads g/(k*k); maxpool routes g to the
+                // snapshot argmax (first maximum wins, matching forward).
+                int64_t xsz = 0, xnd = 0; const int64_t* xsh = NULL;
+                const double* xv = _ag_operand(node, 0, &xsz, &xnd, &xsh);
+                const int64_t* ex = (const int64_t*)node->extra;
+                int64_t kk = ex ? ex[0] : 2, ss = ex ? ex[1] : 2;
+                double* gi = NULL;
+                if (xv && xnd == 4 && xsh && kk >= 1 && ss >= 1) {
+                    int64_t N = xsh[0], C = xsh[1], H = xsh[2], W = xsh[3];
+                    int64_t OH = (H - kk) / ss + 1, OW = (W - kk) / ss + 1;
+                    if (OH > 0 && OW > 0) {
+                        gi = (double*)calloc((size_t)(xsz > 0 ? xsz : 1), sizeof(double));
+                        if (gi) {
+                            double inv = 1.0 / ((double)kk * (double)kk);
+                            for (int64_t n = 0; n < N; n++)
+                                for (int64_t c = 0; c < C; c++)
+                                    for (int64_t oh = 0; oh < OH; oh++)
+                                        for (int64_t ow = 0; ow < OW; ow++) {
+                                            double g = grad_out[((n * C + c) * OH + oh) * OW + ow];
+                                            if (node->op == AG_AVGPOOL2D) {
+                                                for (int64_t kh = 0; kh < kk; kh++)
+                                                    for (int64_t kw = 0; kw < kk; kw++) {
+                                                        int64_t ih = oh * ss + kh, iw = ow * ss + kw;
+                                                        gi[((n * C + c) * H + ih) * W + iw] += g * inv;
+                                                    }
+                                            } else {
+                                                double best = -1e300;
+                                                int64_t bih = oh * ss, biw = ow * ss;
+                                                for (int64_t kh = 0; kh < kk; kh++)
+                                                    for (int64_t kw = 0; kw < kk; kw++) {
+                                                        int64_t ih = oh * ss + kh, iw = ow * ss + kw;
+                                                        double v = xv[((n * C + c) * H + ih) * W + iw];
+                                                        if (v > best) { best = v; bih = ih; biw = iw; }
+                                                    }
+                                                gi[((n * C + c) * H + bih) * W + biw] += g;
+                                            }
+                                        }
+                        }
+                    }
+                }
+                if (!gi) {
+                    n_grad = node->extra_int > 0 ? node->extra_int : 1;
+                    gi = (double*)malloc((size_t)n_grad * sizeof(double));
+                    for (int64_t i = 0; i < n_grad; i++) gi[i] = grad_out[i];
+                } else n_grad = xsz;
+                grad_inputs_owned = 1;
+                grad_inputs = gi;
+                break;
+            }
             case AG_EMBEDDING: {
                 int64_t asz = 0, and_ = 0; const int64_t* ash = NULL;
                 const double* av = _ag_operand(node, 0, &asz, &and_, &ash);
@@ -1623,6 +1889,104 @@ void ag_backward(int64_t output_id) {
                         }
                     }
                 }
+            } else if ((node->op == AG_MSE || node->op == AG_MAE || node->op == AG_HUBER) && k == 1) {
+                continue; // loss targets are not differentiable operands
+            } else if (node->op == AG_CONV2D && k == 1) {
+                int64_t isz3 = 0, ind3 = 0; const int64_t* ish3 = NULL;
+                const double* iv3 = _ag_operand(node, 0, &isz3, &ind3, &ish3);
+                int64_t wsz3 = 0, wnd3 = 0; const int64_t* wsh3 = NULL;
+                (void)_ag_operand(node, 1, &wsz3, &wnd3, &wsh3);
+                const int64_t* ex3 = (const int64_t*)node->extra;
+                int64_t stride3 = ex3 ? ex3[0] : 1, padding3 = ex3 ? ex3[1] : 0;
+                gk = (double*)calloc((size_t)(wsz3 > 0 ? wsz3 : 1), sizeof(double));
+                if (gk) {
+                    gk_owned = 1; nk = wsz3; _handled = 1;
+                    if (ind3 == 4 && wnd3 == 4 && ish3 && wsh3 && iv3 && stride3 >= 1 && padding3 >= 0) {
+                        int64_t N3 = ish3[0], IC3 = ish3[1], IH3 = ish3[2], IW3 = ish3[3];
+                        int64_t OC3 = wsh3[0], KH3 = wsh3[2], KW3 = wsh3[3];
+                        int64_t OH3 = (IH3 + 2 * padding3 - KH3) / stride3 + 1;
+                        int64_t OW3 = (IW3 + 2 * padding3 - KW3) / stride3 + 1;
+                        if (OH3 > 0 && OW3 > 0) {
+                            for (int64_t n = 0; n < N3; n++)
+                                for (int64_t oc = 0; oc < OC3; oc++)
+                                    for (int64_t oh = 0; oh < OH3; oh++)
+                                        for (int64_t ow = 0; ow < OW3; ow++) {
+                                            double g = grad_out[((n * OC3 + oc) * OH3 + oh) * OW3 + ow];
+                                            if (g == 0.0) continue;
+                                            for (int64_t ic = 0; ic < IC3; ic++)
+                                                for (int64_t kh = 0; kh < KH3; kh++) {
+                                                    int64_t ih = oh * stride3 + kh - padding3;
+                                                    if (ih < 0 || ih >= IH3) continue;
+                                                    for (int64_t kw = 0; kw < KW3; kw++) {
+                                                        int64_t iw2 = ow * stride3 + kw - padding3;
+                                                        if (iw2 < 0 || iw2 >= IW3) continue;
+                                                        gk[((oc * IC3 + ic) * KH3 + kh) * KW3 + kw] += g * iv3[((n * IC3 + ic) * IH3 + ih) * IW3 + iw2];
+                                                    }
+                                                }
+                                        }
+                        }
+                    }
+                }
+            } else if (node->op == AG_CONV2D && k == 2) {
+                int64_t wsz4 = 0, wnd4 = 0; const int64_t* wsh4 = NULL;
+                (void)_ag_operand(node, 1, &wsz4, &wnd4, &wsh4);
+                int64_t bsz4 = 0, bnd4 = 0; const int64_t* bsh4 = NULL;
+                (void)_ag_operand(node, 2, &bsz4, &bnd4, &bsh4);
+                if (bsz4 <= 0 || wnd4 != 4 || !wsh4) continue; // no-bias conv
+                const int64_t* ex4 = (const int64_t*)node->extra;
+                int64_t bstride = ex4 ? ex4[0] : 1, bpadding = ex4 ? ex4[1] : 0;
+                int64_t isz4 = 0, ind4 = 0; const int64_t* ish4 = NULL;
+                (void)_ag_operand(node, 0, &isz4, &ind4, &ish4);
+                gk = (double*)calloc((size_t)bsz4, sizeof(double));
+                if (gk) {
+                    gk_owned = 1; nk = bsz4; _handled = 1;
+                    if (ind4 == 4 && ish4 && bstride >= 1 && bpadding >= 0) {
+                        int64_t N4 = ish4[0], IH4 = ish4[2], IW4 = ish4[3];
+                        int64_t OC4 = wsh4[0], KH4 = wsh4[2], KW4 = wsh4[3];
+                        int64_t OH4 = (IH4 + 2 * bpadding - KH4) / bstride + 1;
+                        int64_t OW4 = (IW4 + 2 * bpadding - KW4) / bstride + 1;
+                        if (OH4 > 0 && OW4 > 0) {
+                            for (int64_t n = 0; n < N4; n++)
+                                for (int64_t oc = 0; oc < OC4; oc++) {
+                                    double s = 0.0;
+                                    for (int64_t i = 0; i < OH4 * OW4; i++) s += grad_out[((n * OC4 + oc) * OH4 * OW4) + i];
+                                    gk[oc] += s;
+                                }
+                        }
+                    }
+                }
+            } else if (node->op == AG_ATTENTION && k >= 1) {
+                if (k == 3) continue; // mask is a constant operand
+                int64_t qsz5 = 0, qnd5 = 0; const int64_t* qsh5 = NULL;
+                const double* qv5 = _ag_operand(node, 0, &qsz5, &qnd5, &qsh5);
+                int64_t ksz5 = 0, knd5 = 0; const int64_t* ksh5 = NULL;
+                const double* kv5 = _ag_operand(node, 1, &ksz5, &knd5, &ksh5);
+                int64_t vsz5 = 0, vnd5 = 0; const int64_t* vsh5 = NULL;
+                const double* vv5 = _ag_operand(node, 2, &vsz5, &vnd5, &vsh5);
+                int64_t hd5 = node->extra ? ((const int64_t*)node->extra)[0] : 0;
+                int64_t Tq5 = 0, Tk5 = 0, Dq5 = 0, Dk5 = 0;
+                if (qv5 && kv5 && vv5 && _attn_dims(qnd5, qsh5, knd5, ksh5, vnd5, vsh5, hd5, &Tq5, &Tk5, &Dq5, &Dk5)) {
+                    const double* mv5 = NULL;
+                    int has_mask5 = 0;
+                    if (node->n_inputs > 3) {
+                        int64_t msz5 = 0, mnd5 = 0; const int64_t* msh5 = NULL;
+                        mv5 = _ag_operand(node, 3, &msz5, &mnd5, &msh5);
+                        if (mv5 && mnd5 == 2 && msz5 == Tq5 * Tk5) has_mask5 = 1;
+                    }
+                    double* dq5 = (double*)calloc((size_t)qsz5, sizeof(double));
+                    double* dk5 = (double*)calloc((size_t)ksz5, sizeof(double));
+                    double* dv5 = (double*)calloc((size_t)vsz5, sizeof(double));
+                    if (dq5 && dk5 && dv5) {
+                        _attn_bwd_all(qv5, kv5, vv5, mv5, has_mask5, grad_out, Tq5, Tk5, Dq5, Dk5, hd5, dq5, dk5, dv5);
+                        gk = (k == 1) ? dk5 : dv5;
+                        nk = (k == 1) ? ksz5 : vsz5;
+                        gk_owned = 1; _handled = 1;
+                        free(dq5);
+                        if (k == 1) free(dv5); else free(dk5);
+                    } else { free(dq5); free(dk5); free(dv5); }
+                }
+            } else if (node->op == AG_ROPE && k >= 1) {
+                continue; // cos/sin are constant operands
             } else if (node->op == AG_EMBEDDING && k == 1) {
                 continue; // indices are not differentiable: no chain to accumulate
             }
@@ -1917,6 +2281,252 @@ static void* _fwd_bce(void* pred_, void* target_) {
     return out;
 }
 
+// ---- Batch 10: MSE / MAE / Huber / dropout / conv2d forwards ---------------
+// Elementwise losses share the BCE shape contract: equal sizes, scalar
+// {1,1} output, target is a non-differentiable operand.
+static int _loss_shapes_ok(FlintTensor* p, FlintTensor* t, const char* name) {
+    if (!p || !t || p->size != t->size || p->size <= 0) {
+        fprintf(stderr, "%s: shape mismatch\n", name); return 0;
+    }
+    return 1;
+}
+static void* _fwd_mse(void* pred_, void* target_) {
+    FlintTensor* pr = _as_tensor(pred_);
+    FlintTensor* tg = _as_tensor(target_);
+    if (!_loss_shapes_ok(pr, tg, "mse")) return NULL;
+    double total = 0.0;
+    for (int64_t i = 0; i < pr->size; i++) { double d = _get_d(pr, i) - _get_d(tg, i); total += d * d; }
+    int64_t shape[2] = {1, 1};
+    FlintTensor* out = _alloc(2, shape, pr->dtype == FLT_F32);
+    if (out) _set_d(out, 0, total / (double)pr->size);
+    return out;
+}
+static void* _fwd_mae(void* pred_, void* target_) {
+    FlintTensor* pr = _as_tensor(pred_);
+    FlintTensor* tg = _as_tensor(target_);
+    if (!_loss_shapes_ok(pr, tg, "mae")) return NULL;
+    double total = 0.0;
+    for (int64_t i = 0; i < pr->size; i++) total += fabs(_get_d(pr, i) - _get_d(tg, i));
+    int64_t shape[2] = {1, 1};
+    FlintTensor* out = _alloc(2, shape, pr->dtype == FLT_F32);
+    if (out) _set_d(out, 0, total / (double)pr->size);
+    return out;
+}
+static void* _fwd_huber(void* pred_, void* target_, double delta) {
+    FlintTensor* pr = _as_tensor(pred_);
+    FlintTensor* tg = _as_tensor(target_);
+    if (!_loss_shapes_ok(pr, tg, "huber")) return NULL;
+    if (!(delta > 0.0) || !isfinite(delta)) { fprintf(stderr, "huber: delta must be positive and finite\n"); return NULL; }
+    double total = 0.0;
+    for (int64_t i = 0; i < pr->size; i++) {
+        double d = _get_d(pr, i) - _get_d(tg, i), ad = fabs(d);
+        total += (ad <= delta) ? 0.5 * d * d : delta * (ad - 0.5 * delta);
+    }
+    int64_t shape[2] = {1, 1};
+    FlintTensor* out = _alloc(2, shape, pr->dtype == FLT_F32);
+    if (out) _set_d(out, 0, total / (double)pr->size);
+    return out;
+}
+// Dropout forward from a recorded mask of per-element scales (0 or
+// 1/(1-p)). A NULL mask is the identity (eval-mode replay).
+static void* _fwd_dropout_mask(void* in_, const double* mask) {
+    FlintTensor* in = _as_tensor(in_);
+    if (!in) return NULL;
+    FlintTensor* out = _as_tensor(flt_clone(in));
+    if (!out) return NULL;
+    if (mask) for (int64_t i = 0; i < in->size; i++) _set_d(out, i, _get_d(in, i) * mask[i]);
+    return out;
+}
+// Conv forward with shape sanity: a bias whose size is not OC (e.g. the
+// placeholder a checkpoint restore builds for a NULL bias operand) is
+// treated as no bias rather than read out of bounds.
+static void* _fwd_conv2d(void* in, void* w, void* bias, int64_t stride, int64_t padding) {
+    FlintTensor* iw = _as_tensor(in);
+    FlintTensor* ww = _as_tensor(w);
+    if (!iw || !ww || iw->ndim != 4 || ww->ndim != 4) { fprintf(stderr, "conv2d: need 4D input and weights\n"); return NULL; }
+    if (stride < 1 || padding < 0) { fprintf(stderr, "conv2d: stride>=1 and padding>=0 required\n"); return NULL; }
+    if (ww->shape[1] != iw->shape[1]) { fprintf(stderr, "conv2d: weight/input channel mismatch\n"); return NULL; }
+    void* b = bias;
+    if (b) {
+        FlintTensor* bt = _as_tensor(b);
+        if (!bt || bt->size != ww->shape[0]) b = NULL;
+    }
+    return flt_conv2d(in, w, b, stride, padding);
+}
+
+// ---- Batch 11: attention (2-D, internal head split) + RoPE -----------------
+// q (Tq,Dq), k/v (Tk,Dk). Hq = Dq/head_dim, Hk = Dk/head_dim, Hq % Hk == 0
+// (GQA repeat). Per head: softmax(QK^T/sqrt(Dh) + mask) @ V, heads
+// concatenated back to (Tq,Dq). Optional additive mask (Tq,Tk).
+static int _attn_dims(int64_t qnd, const int64_t* qsh, int64_t knd, const int64_t* ksh,
+                      int64_t vnd, const int64_t* vsh, int64_t hd,
+                      int64_t* Tq, int64_t* Tk, int64_t* Dq, int64_t* Dk) {
+    if (qnd != 2 || knd != 2 || vnd != 2 || hd <= 0) return 0;
+    if (qsh[0] <= 0 || qsh[1] <= 0 || ksh[0] <= 0 || ksh[1] <= 0) return 0;
+    if (vsh[0] != ksh[0] || vsh[1] != ksh[1]) return 0;
+    if (qsh[1] % hd != 0 || ksh[1] % hd != 0) return 0;
+    int64_t Hq = qsh[1] / hd, Hk = ksh[1] / hd;
+    if (Hk <= 0 || Hq % Hk != 0) return 0;
+    *Tq = qsh[0]; *Tk = ksh[0]; *Dq = qsh[1]; *Dk = ksh[1];
+    return 1;
+}
+static void* _fwd_attention(void* q_, void* k_, void* v_, void* mask_, int64_t hd) {
+    FlintTensor* q = _as_tensor(q_);
+    FlintTensor* k = _as_tensor(k_);
+    FlintTensor* v = _as_tensor(v_);
+    FlintTensor* mask = mask_ ? _as_tensor(mask_) : NULL;
+    int64_t Tq = 0, Tk = 0, Dq = 0, Dk = 0;
+    if (!q || !k || !v ||
+        !_attn_dims(q->ndim, q->shape, k->ndim, k->shape, v->ndim, v->shape, hd, &Tq, &Tk, &Dq, &Dk)) {
+        fprintf(stderr, "attention: bad shapes (need 2-D q/k/v, head_dim dividing D)\n");
+        return NULL;
+    }
+    if (mask && (mask->ndim != 2 || mask->shape[0] != Tq || mask->shape[1] != Tk)) {
+        fprintf(stderr, "attention: mask shape must be (Tq,Tk)\n");
+        return NULL;
+    }
+    int64_t Hq = Dq / hd, Hk = Dk / hd, rep = Hq / Hk;
+    double scale = 1.0 / sqrt((double)hd);
+    FlintTensor* out = _alloc(2, q->shape, q->dtype == FLT_F32);
+    if (!out) return NULL;
+    // Batch 12: fused Metal SDPA forward for all-f32 operands.
+    if (q->dtype == FLT_F32 && k->dtype == FLT_F32 && v->dtype == FLT_F32 &&
+        (!mask || mask->dtype == FLT_F32) &&
+        flint_metal_attention(q, k, v, mask, out, hd)) {
+        return out;
+    }
+    double* S = (double*)malloc((size_t)Tq * (size_t)Tk * sizeof(double));
+    if (!S) { flt_destroy(out); return NULL; }
+    for (int64_t h = 0; h < Hq; h++) {
+        int64_t hk = h / rep;
+        for (int64_t i = 0; i < Tq; i++) {
+            double mx = -1e300;
+            for (int64_t j = 0; j < Tk; j++) {
+                double acc = 0.0;
+                for (int64_t d = 0; d < hd; d++)
+                    acc += _get_d(q, i * Dq + h * hd + d) * _get_d(k, j * Dk + hk * hd + d);
+                double s = acc * scale + (mask ? _get_d(mask, i * Tk + j) : 0.0);
+                S[i * Tk + j] = s;
+                if (s > mx) mx = s;
+            }
+            double se = 0.0;
+            for (int64_t j = 0; j < Tk; j++) { S[i * Tk + j] = exp(S[i * Tk + j] - mx); se += S[i * Tk + j]; }
+            for (int64_t j = 0; j < Tk; j++) S[i * Tk + j] /= se;
+        }
+        for (int64_t i = 0; i < Tq; i++)
+            for (int64_t d = 0; d < hd; d++) {
+                double acc = 0.0;
+                for (int64_t j = 0; j < Tk; j++)
+                    acc += S[i * Tk + j] * _get_d(v, j * Dk + hk * hd + d);
+                _set_d(out, i * Dq + h * hd + d, acc);
+            }
+    }
+    free(S);
+    return out;
+}
+// Full dQ/dK/dV on snapshot doubles (outputs pre-zeroed by caller).
+static void _attn_bwd_all(const double* qv, const double* kv, const double* vv,
+                          const double* mv, int has_mask, const double* gout,
+                          int64_t Tq, int64_t Tk, int64_t Dq, int64_t Dk, int64_t hd,
+                          double* dq, double* dk, double* dv) {
+    int64_t Hq = Dq / hd, Hk = Dk / hd, rep = Hq / Hk;
+    double scale = 1.0 / sqrt((double)hd);
+    double* P = (double*)malloc((size_t)Tq * (size_t)Tk * sizeof(double));
+    double* dP = (double*)malloc((size_t)Tq * (size_t)Tk * sizeof(double));
+    if (!P || !dP) { free(P); free(dP); return; }
+    for (int64_t h = 0; h < Hq; h++) {
+        int64_t hk = h / rep;
+        for (int64_t i = 0; i < Tq; i++) {
+            double mx = -1e300;
+            for (int64_t j = 0; j < Tk; j++) {
+                double acc = 0.0;
+                for (int64_t d = 0; d < hd; d++)
+                    acc += qv[i * Dq + h * hd + d] * kv[j * Dk + hk * hd + d];
+                double s = acc * scale + (has_mask ? mv[i * Tk + j] : 0.0);
+                P[i * Tk + j] = s;
+                if (s > mx) mx = s;
+            }
+            double se = 0.0;
+            for (int64_t j = 0; j < Tk; j++) { P[i * Tk + j] = exp(P[i * Tk + j] - mx); se += P[i * Tk + j]; }
+            for (int64_t j = 0; j < Tk; j++) P[i * Tk + j] /= se;
+        }
+        // dV += P^T @ dO ; dP = dO @ V^T
+        for (int64_t j = 0; j < Tk; j++)
+            for (int64_t d = 0; d < hd; d++) {
+                double acc = 0.0;
+                for (int64_t i = 0; i < Tq; i++)
+                    acc += P[i * Tk + j] * gout[i * Dq + h * hd + d];
+                dv[j * Dk + hk * hd + d] += acc;
+            }
+        for (int64_t i = 0; i < Tq; i++)
+            for (int64_t j = 0; j < Tk; j++) {
+                double acc = 0.0;
+                for (int64_t d = 0; d < hd; d++)
+                    acc += gout[i * Dq + h * hd + d] * vv[j * Dk + hk * hd + d];
+                dP[i * Tk + j] = acc;
+            }
+        // dS = P * (dP - rowdot(dP, P)); dQ = dS@K * scale; dK += dS^T@Q * scale
+        for (int64_t i = 0; i < Tq; i++) {
+            double rs = 0.0;
+            for (int64_t j = 0; j < Tk; j++) rs += dP[i * Tk + j] * P[i * Tk + j];
+            for (int64_t j = 0; j < Tk; j++) P[i * Tk + j] *= (dP[i * Tk + j] - rs); // now dS
+        }
+        for (int64_t i = 0; i < Tq; i++)
+            for (int64_t d = 0; d < hd; d++) {
+                double acc = 0.0;
+                for (int64_t j = 0; j < Tk; j++)
+                    acc += P[i * Tk + j] * kv[j * Dk + hk * hd + d];
+                dq[i * Dq + h * hd + d] += acc * scale;
+            }
+        for (int64_t j = 0; j < Tk; j++)
+            for (int64_t d = 0; d < hd; d++) {
+                double acc = 0.0;
+                for (int64_t i = 0; i < Tq; i++)
+                    acc += P[i * Tk + j] * qv[i * Dq + h * hd + d];
+                dk[j * Dk + hk * hd + d] += acc * scale;
+            }
+    }
+    free(P);
+    free(dP);
+}
+// RoPE: interleaved pair rotation inside each head_dim block of a 2-D
+// (T,D) tensor. cos/sin are (T, head_dim/2), shared across heads.
+static int _rope_dims(FlintTensor* x, FlintTensor* c, FlintTensor* s, int64_t hd,
+                      int64_t* T, int64_t* D) {
+    if (!x || !c || !s || x->ndim != 2 || hd <= 0 || (hd % 2) != 0) return 0;
+    if (x->shape[1] % hd != 0) return 0;
+    if (c->ndim != 2 || s->ndim != 2) return 0;
+    if (c->shape[0] != x->shape[0] || c->shape[1] != hd / 2) return 0;
+    if (s->shape[0] != x->shape[0] || s->shape[1] != hd / 2) return 0;
+    *T = x->shape[0];
+    *D = x->shape[1];
+    return 1;
+}
+static void* _fwd_rope(void* x_, void* cos_, void* sin_, int64_t hd) {
+    FlintTensor* x = _as_tensor(x_);
+    FlintTensor* c = _as_tensor(cos_);
+    FlintTensor* s = _as_tensor(sin_);
+    int64_t T = 0, D = 0;
+    if (!_rope_dims(x, c, s, hd, &T, &D)) {
+        fprintf(stderr, "rope: bad shapes (need x (T,D), cos/sin (T,head_dim/2))\n");
+        return NULL;
+    }
+    FlintTensor* out = _alloc(2, x->shape, x->dtype == FLT_F32);
+    if (!out) return NULL;
+    int64_t half = hd / 2, nheads = D / hd;
+    for (int64_t t = 0; t < T; t++)
+        for (int64_t h = 0; h < nheads; h++)
+            for (int64_t i = 0; i < half; i++) {
+                int64_t b = h * hd + 2 * i;
+                double x0 = _get_d(x, t * D + b), x1 = _get_d(x, t * D + b + 1);
+                double co = _get_d(c, t * half + i), si = _get_d(s, t * half + i);
+                _set_d(out, t * D + b, x0 * co - x1 * si);
+                _set_d(out, t * D + b + 1, x1 * co + x0 * si);
+            }
+    return out;
+}
+
+
 static void* _fwd_embedding(void* table_, void* idx_) {
     FlintTensor* tb = _as_tensor(table_);
     FlintTensor* ix = _as_tensor(idx_);
@@ -2033,6 +2643,23 @@ static void* _ag_wrap3(void* a, void* b, void* c, AGOpType op, void* out, void* 
     return out;
 }
 
+static void* _ag_wrap4(void* a, void* b, void* c, void* d, AGOpType op, void* out, void* extra) {
+    FlintTensor* ta = _as_tensor(a);
+    FlintTensor* tb = _as_tensor(b);
+    FlintTensor* tc = _as_tensor(c);
+    FlintTensor* td = _as_tensor(d);
+    if (!out) { free(extra); return NULL; }
+    if ((ta && ta->grad_id >= 0) || (tb && tb->grad_id >= 0) || (tc && tc->grad_id >= 0) || (td && td->grad_id >= 0)) {
+        FlintTensor* tout = _as_tensor(out);
+        tout->grad_id = ag_next_id++;
+        _ag_reg_set(tout->grad_id, tout);
+        int64_t ids[4] = {ta ? ta->grad_id : -1, tb ? tb->grad_id : -1, tc ? tc->grad_id : -1, td ? td->grad_id : -1};
+        void* tt[4] = {ta, tb, tc, td};
+        ag_record_values(op, tout->grad_id, ids, 4, extra, (int)tout->size, tt);
+    } else free(extra);
+    return out;
+}
+
 void* ag_div(void* a, void* b) { return _ag_wrap2(a, b, AG_DIV, flt_div_tt(a, b), NULL); }
 void* ag_sqrt(void* a) { return _ag_wrap1(a, AG_SQRT, flt_sqrt(a), NULL); }
 void* ag_pow(void* a, double e) {
@@ -2065,6 +2692,66 @@ void* ag_bce(void* pred, void* target) {
 }
 void* ag_embedding(void* table, void* idx) {
     return _ag_wrap2(table, idx, AG_EMBEDDING, _fwd_embedding(table, idx), NULL);
+}
+void* ag_mse(void* pred, void* target) {
+    return _ag_wrap2(pred, target, AG_MSE, _fwd_mse(pred, target), NULL);
+}
+void* ag_mae(void* pred, void* target) {
+    return _ag_wrap2(pred, target, AG_MAE, _fwd_mae(pred, target), NULL);
+}
+void* ag_huber(void* pred, void* target, double delta) {
+    if (!(delta > 0.0) || !isfinite(delta)) { fprintf(stderr, "huber: delta must be positive and finite\n"); return NULL; }
+    double* ex = (double*)malloc(sizeof(double)); if (!ex) return NULL; *ex = delta;
+    return _ag_wrap2(pred, target, AG_HUBER, _fwd_huber(pred, target, delta), ex);
+}
+void* ag_dropout(void* a, double p) {
+    FlintTensor* ta = _as_tensor(a);
+    if (!ta || !isfinite(p) || p < 0.0 || p >= 1.0) { fprintf(stderr, "dropout: p must be in [0,1)\n"); return NULL; }
+    double* mask = (double*)malloc((size_t)(ta->size > 0 ? ta->size : 1) * sizeof(double));
+    if (!mask) return NULL;
+    double keep = 1.0 / (1.0 - p);
+    for (int64_t i = 0; i < ta->size; i++) mask[i] = (flint_rand_f64() < p) ? 0.0 : keep;
+    // The mask rides in `extra` (owned by the node, freed at cleanup) so
+    // backward and checkpoint-restore replay reuse this exact draw.
+    return _ag_wrap1(a, AG_DROPOUT, _fwd_dropout_mask(a, mask), mask);
+}
+void* ag_attention(void* q, void* k, void* v, void* mask, int64_t head_dim) {
+    int64_t* ex = (int64_t*)malloc(sizeof(int64_t));
+    if (!ex) return NULL;
+    *ex = head_dim;
+    return _ag_wrap4(q, k, v, mask, AG_ATTENTION, _fwd_attention(q, k, v, mask, head_dim), ex);
+}
+void* ag_rope(void* x, void* cos_t, void* sin_t, int64_t head_dim) {
+    int64_t* ex = (int64_t*)malloc(sizeof(int64_t));
+    if (!ex) return NULL;
+    *ex = head_dim;
+    return _ag_wrap3(x, cos_t, sin_t, AG_ROPE, _fwd_rope(x, cos_t, sin_t, head_dim), ex);
+}
+static void* _fwd_pool2d(void* x_, int64_t k, int64_t stride, int want_max) {
+    FlintTensor* x = _as_tensor(x_);
+    if (!x || x->ndim != 4 || k < 1 || stride < 1) { fprintf(stderr, "pool2d: need 4-D input, k>=1, stride>=1\n"); return NULL; }
+    int64_t OH = (x->shape[2] - k) / stride + 1;
+    int64_t OW = (x->shape[3] - k) / stride + 1;
+    if (OH <= 0 || OW <= 0) { fprintf(stderr, "pool2d: kernel larger than input\n"); return NULL; }
+    return want_max ? flt_maxpool2d(x, k, stride) : flt_avgpool2d(x, k, stride);
+}
+void* ag_maxpool2d(void* x, int64_t k, int64_t stride) {
+    int64_t* ex = (int64_t*)malloc(2 * sizeof(int64_t));
+    if (!ex) return NULL;
+    ex[0] = k; ex[1] = stride;
+    return _ag_wrap1(x, AG_MAXPOOL2D, _fwd_pool2d(x, k, stride, 1), ex);
+}
+void* ag_avgpool2d(void* x, int64_t k, int64_t stride) {
+    int64_t* ex = (int64_t*)malloc(2 * sizeof(int64_t));
+    if (!ex) return NULL;
+    ex[0] = k; ex[1] = stride;
+    return _ag_wrap1(x, AG_AVGPOOL2D, _fwd_pool2d(x, k, stride, 0), ex);
+}
+void* ag_conv2d(void* in, void* w, void* bias, int64_t stride, int64_t padding) {
+    int64_t* ex = (int64_t*)malloc(2 * sizeof(int64_t));
+    if (!ex) return NULL;
+    ex[0] = stride; ex[1] = padding;
+    return _ag_wrap3(in, w, bias, AG_CONV2D, _fwd_conv2d(in, w, bias, stride, padding), ex);
 }
 
 
@@ -2116,6 +2803,15 @@ void* ag_forward_node(int op_, void** inputs, int64_t n_inputs, void* extra) {
         case AG_RMSNORM: return _fwd_rmsnorm(inputs[0], inputs[1], extra ? ((double*)extra)[0] : 1e-5);
         case AG_CROSS_ENTROPY: return _fwd_cross_entropy(inputs[0], inputs[1]);
         case AG_BCE: return _fwd_bce(inputs[0], inputs[1]);
+        case AG_MSE: return _fwd_mse(inputs[0], inputs[1]);
+        case AG_MAE: return _fwd_mae(inputs[0], inputs[1]);
+        case AG_HUBER: return _fwd_huber(inputs[0], inputs[1], extra ? ((double*)extra)[0] : 1.0);
+        case AG_DROPOUT: return _fwd_dropout_mask(inputs[0], (const double*)extra);
+        case AG_CONV2D: return _fwd_conv2d(inputs[0], inputs[1], n_inputs > 2 ? inputs[2] : NULL, extra ? ((const int64_t*)extra)[0] : 1, extra ? ((const int64_t*)extra)[1] : 0);
+        case AG_ATTENTION: return _fwd_attention(inputs[0], inputs[1], inputs[2], n_inputs > 3 ? inputs[3] : NULL, extra ? ((const int64_t*)extra)[0] : 0);
+        case AG_ROPE: return _fwd_rope(inputs[0], inputs[1], inputs[2], extra ? ((const int64_t*)extra)[0] : 0);
+        case AG_MAXPOOL2D: return _fwd_pool2d(inputs[0], extra ? ((const int64_t*)extra)[0] : 2, extra ? ((const int64_t*)extra)[1] : 2, 1);
+        case AG_AVGPOOL2D: return _fwd_pool2d(inputs[0], extra ? ((const int64_t*)extra)[0] : 2, extra ? ((const int64_t*)extra)[1] : 2, 0);
         case AG_EMBEDDING: return _fwd_embedding(inputs[0], inputs[1]);
         case AG_SUM: case AG_MEAN: {
             FlintTensor* ta = _as_tensor(inputs[0]);
@@ -2186,6 +2882,8 @@ static int _ag_op_supported(int op) {
         case AG_RELU: case AG_SIGMOID: case AG_TANH: case AG_GELU: case AG_SILU:
         case AG_SOFTMAX: case AG_LAYERNORM: case AG_RMSNORM: case AG_CROSS_ENTROPY:
         case AG_BCE: case AG_EMBEDDING: case AG_TRANSPOSE: case AG_RESHAPE:
+        case AG_MSE: case AG_MAE: case AG_HUBER: case AG_DROPOUT: case AG_CONV2D:
+        case AG_ATTENTION: case AG_ROPE: case AG_MAXPOOL2D: case AG_AVGPOOL2D:
         case AG_SUM: case AG_MEAN:
             return 1;
         default: return 0;
@@ -2652,10 +3350,13 @@ void sgd_add_param(SGDState* s, int64_t grad_id, int64_t size) {
     s->ids[s->n_params++] = grad_id;
     // Velocities are one contiguous buffer with per-param slices (same
     // layout as Adam moments); size it for the cumulative total up front
-    // instead of lazily at the first param size in sgd_step.
+    // instead of lazily at the first param size in sgd_step. Only the new
+    // slice is zeroed: zeroing the whole buffer (the old code) wiped every
+    // earlier parameter's velocity on each add_param.
+    int64_t old_total = s->total_elems;
     s->total_elems += (size > 0 ? size : 1);
     s->velocities = (double*)realloc(s->velocities, (size_t)s->total_elems * sizeof(double));
-    if (s->velocities) memset(s->velocities, 0, (size_t)s->total_elems * sizeof(double));
+    if (s->velocities) memset(s->velocities + old_total, 0, (size_t)(s->total_elems - old_total) * sizeof(double));
 }
 
 void sgd_step(SGDState* s) {
@@ -2674,6 +3375,193 @@ void sgd_step(SGDState* s) {
     }
 }
 void sgd_destroy(SGDState* s) { free(s->ids); free(s->velocities); free(s); }
+
+// =========================================================================
+// Optimizer-state checkpoints (Batch 10)
+// -------------------------------------------------------------------------
+// File layout (little-endian, host order like FLWT):
+//   Adam "KXAD": magic, u32 ver=1, f64 lr,beta1,beta2,eps,weight_decay,
+//     i64 t, i64 n_params, i64 total_elems, i64 sizes[n], m[total], v[total]
+//   SGD  "KXSG": magic, u32 ver=1, f64 lr,momentum,
+//     i64 n_params, i64 total_elems, i64 sizes[n], velocities[total]
+// Sizes are the parameter tensors' sizes in registration order. Load
+// requires the target optimizer to have exactly those params (count and
+// sizes); a mismatch is rejected before anything is mutated, so a
+// half-applied resume cannot corrupt moments. Every count is capped
+// and every read is exact: truncated/hand-mutated files fail clean.
+// =========================================================================
+static int _opt_write_exact(FILE* fp, const void* p, size_t bytes) {
+    return bytes == 0 || fwrite(p, 1, bytes, fp) == bytes;
+}
+static int _opt_read_exact(FILE* fp, void* p, size_t bytes) {
+    return bytes == 0 || fread(p, 1, bytes, fp) == bytes;
+}
+static int _opt_sizes_match(int64_t* ids, int n, const int64_t* sizes) {
+    for (int i = 0; i < n; i++) {
+        FlintTensor* t = _ag_reg_get(ids[i]);
+        if (!t || t->size != sizes[i]) return 0;
+    }
+    return 1;
+}
+static int64_t* _opt_param_sizes(int64_t* ids, int n, int64_t* total_out) {
+    int64_t* sizes = (int64_t*)malloc((size_t)(n > 0 ? n : 1) * sizeof(int64_t));
+    if (!sizes) return NULL;
+    __int128 total = 0;
+    for (int i = 0; i < n; i++) {
+        FlintTensor* t = _ag_reg_get(ids[i]);
+        if (!t) { free(sizes); return NULL; }
+        sizes[i] = t->size;
+        total += t->size;
+        if (total > ((__int128)1 << 31)) { free(sizes); return NULL; }
+    }
+    *total_out = (int64_t)total;
+    return sizes;
+}
+static int _opt_read_header(FILE* fp, const char* magic, uint32_t* ver) {
+    char m[4];
+    if (!_opt_read_exact(fp, m, 4) || memcmp(m, magic, 4) != 0) return 0;
+    if (!_opt_read_exact(fp, ver, sizeof(uint32_t)) || *ver != 1) return 0;
+    return 1;
+}
+static int _opt_counts_ok(int64_t n, int64_t total) {
+    return n >= 0 && n <= (1 << 20) && total >= 0 && total <= ((int64_t)1 << 31);
+}
+
+int64_t adam_save_state(const char* path, AdamState* s) {
+    if (!path || !s) { fprintf(stderr, "adam_save_state: invalid args\n"); return 0; }
+    int64_t total = 0;
+    int64_t* sizes = _opt_param_sizes(s->ids, s->n_params, &total);
+    if (!sizes) { fprintf(stderr, "adam_save_state: parameter tensors unavailable\n"); return 0; }
+    FILE* fp = fopen(path, "wb");
+    int ok = fp != NULL;
+    if (ok) {
+        uint32_t ver = 1;
+        int64_t t64 = s->t, n64 = s->n_params;
+        ok = _opt_write_exact(fp, "KXAD", 4) && _opt_write_exact(fp, &ver, 4)
+          && _opt_write_exact(fp, &s->lr, 8) && _opt_write_exact(fp, &s->beta1, 8)
+          && _opt_write_exact(fp, &s->beta2, 8) && _opt_write_exact(fp, &s->eps, 8)
+          && _opt_write_exact(fp, &s->weight_decay, 8) && _opt_write_exact(fp, &t64, 8)
+          && _opt_write_exact(fp, &n64, 8) && _opt_write_exact(fp, &total, 8)
+          && _opt_write_exact(fp, sizes, (size_t)s->n_params * sizeof(int64_t));
+        if (ok && total > 0) {
+            if (s->m) ok = _opt_write_exact(fp, s->m, (size_t)total * sizeof(double));
+            else { double z = 0.0; for (int64_t i = 0; ok && i < total; i++) ok = _opt_write_exact(fp, &z, 8); }
+        }
+        if (ok && total > 0) {
+            if (s->v) ok = _opt_write_exact(fp, s->v, (size_t)total * sizeof(double));
+            else { double z = 0.0; for (int64_t i = 0; ok && i < total; i++) ok = _opt_write_exact(fp, &z, 8); }
+        }
+        fclose(fp);
+    }
+    free(sizes);
+    if (!ok) fprintf(stderr, "adam_save_state: write failed on %s\n", path);
+    return ok ? 1 : 0;
+}
+
+int64_t adam_load_state(const char* path, AdamState* s) {
+    if (!path || !s) { fprintf(stderr, "adam_load_state: invalid args\n"); return 0; }
+    FILE* fp = fopen(path, "rb");
+    if (!fp) { fprintf(stderr, "adam_load_state: cannot open %s\n", path); return 0; }
+    uint32_t ver = 0;
+    double lr = 0, b1 = 0, b2 = 0, eps = 0, wd = 0;
+    int64_t t64 = 0, n64 = 0, total = 0;
+    int ok = _opt_read_header(fp, "KXAD", &ver)
+      && _opt_read_exact(fp, &lr, 8) && _opt_read_exact(fp, &b1, 8)
+      && _opt_read_exact(fp, &b2, 8) && _opt_read_exact(fp, &eps, 8)
+      && _opt_read_exact(fp, &wd, 8) && _opt_read_exact(fp, &t64, 8)
+      && _opt_read_exact(fp, &n64, 8) && _opt_read_exact(fp, &total, 8)
+      && _opt_counts_ok(n64, total);
+    int64_t* sizes = NULL;
+    if (ok) {
+        sizes = (int64_t*)malloc((size_t)(n64 > 0 ? n64 : 1) * sizeof(int64_t));
+        ok = sizes && _opt_read_exact(fp, sizes, (size_t)n64 * sizeof(int64_t));
+    }
+    if (ok) {
+        __int128 sum = 0;
+        for (int64_t i = 0; i < n64; i++) { if (sizes[i] < 0) { ok = 0; break; } sum += sizes[i]; }
+        if (ok && (sum != total || n64 != s->n_params || !_opt_sizes_match(s->ids, s->n_params, sizes))) ok = 0;
+    }
+    if (ok) {
+        _adam_reserve(s, total > 0 ? total : 1);
+        ok = s->m && s->v
+          && _opt_read_exact(fp, s->m, (size_t)total * sizeof(double))
+          && _opt_read_exact(fp, s->v, (size_t)total * sizeof(double));
+        if (ok) {
+            // Reject trailing garbage: the file must end here.
+            ok = fgetc(fp) == EOF;
+        }
+    }
+    fclose(fp);
+    free(sizes);
+    if (!ok) { fprintf(stderr, "adam_load_state: bad or mismatched state file %s\n", path); return 0; }
+    s->lr = lr; s->beta1 = b1; s->beta2 = b2; s->eps = eps; s->weight_decay = wd; s->t = (int)t64;
+    return 1;
+}
+
+int64_t sgd_save_state(const char* path, SGDState* s) {
+    if (!path || !s) { fprintf(stderr, "sgd_save_state: invalid args\n"); return 0; }
+    int64_t total = 0;
+    int64_t* sizes = _opt_param_sizes(s->ids, s->n_params, &total);
+    if (!sizes) { fprintf(stderr, "sgd_save_state: parameter tensors unavailable\n"); return 0; }
+    FILE* fp = fopen(path, "wb");
+    int ok = fp != NULL;
+    if (ok) {
+        uint32_t ver = 1;
+        int64_t n64 = s->n_params;
+        ok = _opt_write_exact(fp, "KXSG", 4) && _opt_write_exact(fp, &ver, 4)
+          && _opt_write_exact(fp, &s->lr, 8) && _opt_write_exact(fp, &s->momentum, 8)
+          && _opt_write_exact(fp, &n64, 8) && _opt_write_exact(fp, &total, 8)
+          && _opt_write_exact(fp, sizes, (size_t)s->n_params * sizeof(int64_t));
+        if (ok && total > 0) {
+            if (s->velocities) ok = _opt_write_exact(fp, s->velocities, (size_t)total * sizeof(double));
+            else { double z = 0.0; for (int64_t i = 0; ok && i < total; i++) ok = _opt_write_exact(fp, &z, 8); }
+        }
+        fclose(fp);
+    }
+    free(sizes);
+    if (!ok) fprintf(stderr, "sgd_save_state: write failed on %s\n", path);
+    return ok ? 1 : 0;
+}
+
+int64_t sgd_load_state(const char* path, SGDState* s) {
+    if (!path || !s) { fprintf(stderr, "sgd_load_state: invalid args\n"); return 0; }
+    FILE* fp = fopen(path, "rb");
+    if (!fp) { fprintf(stderr, "sgd_load_state: cannot open %s\n", path); return 0; }
+    uint32_t ver = 0;
+    double lr = 0, momentum = 0;
+    int64_t n64 = 0, total = 0;
+    int ok = _opt_read_header(fp, "KXSG", &ver)
+      && _opt_read_exact(fp, &lr, 8) && _opt_read_exact(fp, &momentum, 8)
+      && _opt_read_exact(fp, &n64, 8) && _opt_read_exact(fp, &total, 8)
+      && _opt_counts_ok(n64, total);
+    int64_t* sizes = NULL;
+    double* vel = NULL;
+    if (ok) {
+        sizes = (int64_t*)malloc((size_t)(n64 > 0 ? n64 : 1) * sizeof(int64_t));
+        vel = (double*)malloc((size_t)(total > 0 ? total : 1) * sizeof(double));
+        ok = sizes && vel && _opt_read_exact(fp, sizes, (size_t)n64 * sizeof(int64_t))
+          && _opt_read_exact(fp, vel, (size_t)total * sizeof(double))
+          && fgetc(fp) == EOF;
+    }
+    if (ok) {
+        __int128 sum = 0;
+        for (int64_t i = 0; i < n64; i++) { if (sizes[i] < 0) { ok = 0; break; } sum += sizes[i]; }
+        if (ok && (sum != total || n64 != s->n_params || !_opt_sizes_match(s->ids, s->n_params, sizes))) ok = 0;
+    }
+    fclose(fp);
+    free(sizes);
+    if (!ok) { free(vel); fprintf(stderr, "sgd_load_state: bad or mismatched state file %s\n", path); return 0; }
+    if (total > 0) {
+        double* nv = (double*)realloc(s->velocities, (size_t)total * sizeof(double));
+        if (!nv) { free(vel); fprintf(stderr, "sgd_load_state: out of memory\n"); return 0; }
+        s->velocities = nv;
+        memcpy(s->velocities, vel, (size_t)total * sizeof(double));
+    }
+    free(vel);
+    s->lr = lr; s->momentum = momentum;
+    return 1;
+}
+
 
 // Gradient clipping helpers and seeding (Batch 5). Gradients live in the
 // tensor's own double buffer whatever its dtype, so these are dtype-free.
@@ -2696,7 +3584,15 @@ void ag_grad_scale(void* tensor, double scale) {
     for (int64_t i = 0; i < t->size; i++) t->grad[i] *= scale;
 }
 
-void flt_srand(int64_t seed) { srand((unsigned int)seed); }
+void flt_srand(int64_t seed) {
+    // Seed BOTH streams: C rand() backs flt_randn/flt_rand, while the
+    // runtime xorshift backs flint_rand_f64 (xavier/he init, dropout
+    // masks). Seeding only C rand left the xorshift at its zero fixed
+    // point in tensor programs: constant xavier fills and dropout
+    // masks that dropped everything (rand==0 < p always true).
+    srand((unsigned int)seed);
+    flint_srand((uint64_t)seed);
+}
 
 // =========================================================================
 // Utility for Flint: print tensor
@@ -2722,6 +3618,7 @@ void flt_print_shape(void* t) {
     }
     printf("]\n");
 }
+
 
 // =========================================================================
 // Weight checkpoints (FLWT v1) — inspectable, versioned tensor serialization.

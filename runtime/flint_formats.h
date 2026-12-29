@@ -4,8 +4,10 @@
 // priority order: Safetensors (primary, mmap zero-copy, sharded index
 // supported), GGUF (quantized llama.cpp weights), native KXCF (our own
 // checkpoint format). ONNX lives in flint_infer.c (graph import, not a
-// weight source). PyTorch .pt/.bin are deliberately NOT a source: they
-// are pickle containers and are never deserialized here (spec 10).
+// weight source). Batch 10 adds a PyTorch .pt source: zip torch.save
+// only (STORE/DEFLATE), parsed by a bounded pickle-subset VM that
+// builds tensor values only - it never executes pickle callables
+// (spec 10). Legacy non-zip .pt and TF SavedModel are clean errors.
 //
 // All parsers treat files as untrusted: every offset/length/count is
 // bounds- and overflow-checked against the mapped file size before use;
@@ -41,12 +43,14 @@ typedef struct KxTensorSource KxTensorSource;
 
 // Open a file or directory. Directory resolution order:
 // model.safetensors.index.json, model.safetensors, weights.kx,
-// model.gguf, sole *.gguf in the directory.
+// model.gguf, pytorch_model.bin / model.pt / model.pth / weights.pt,
+// sole *.gguf in the directory. Files dispatch by magic/extension:
+// GGUF, KXCF, safetensors, zip .pt/.pth/.bin.
 // On failure returns 0 and writes a human-readable reason (no secrets in
 // it beyond paths the caller supplied) into errbuf when provided.
 int kx_source_open(const char* path, KxTensorSource** out, char* errbuf, size_t errcap);
 void kx_source_close(KxTensorSource* src);
-const char* kx_source_format(KxTensorSource* src); // "safetensors" | "gguf" | "kx"
+const char* kx_source_format(KxTensorSource* src); // "safetensors" | "gguf" | "kx" | "pytorch"
 int kx_source_count(KxTensorSource* src);
 const KxTensorInfo* kx_source_tensor(KxTensorSource* src, int idx);
 int kx_source_find(KxTensorSource* src, const char* name); // -1 if absent
@@ -77,6 +81,13 @@ typedef struct {
     int64_t ndim;
     const void* data;
 } KxWriteTensor;
+// Named state_dict save/load over FlintValue registry arrays
+// (Batch 12): names are string values, tensors are i64 ptr bits.
+// Load is strict (every name present, equal shape) and returns the
+// loaded count or -1; save returns 1/0. Dense dtypes only.
+int64_t kx_save_state_dict(const char* path, const char* config_json,
+                           void* names_arr, void* tensors_arr);
+int64_t kx_load_state_dict(const char* path, void* names_arr, void* tensors_arr);
 int kx_write_native(const char* path, const char* config_json,
                     const KxWriteTensor* tensors, int n_tensors,
                     char* errbuf, size_t errcap);

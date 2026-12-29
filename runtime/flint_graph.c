@@ -149,12 +149,20 @@ static uint64_t _gx_mix(uint64_t h, uint64_t v) {
 }
 static uint64_t _gx_extra_bits(int op, void* extra) {
     if (!extra) return 0;
-    if (op == AG_POW || op == AG_LAYERNORM || op == AG_RMSNORM) {
+    if (op == AG_POW || op == AG_LAYERNORM || op == AG_RMSNORM || op == AG_HUBER) {
         uint64_t bits = 0;
         memcpy(&bits, extra, sizeof(double));
         return bits;
     }
-    if (op == AG_RESHAPE) {
+    if (op == AG_ATTENTION || op == AG_ROPE) {
+        return _gx_mix(1469598103934665603ULL, (uint64_t)((int64_t*)extra)[0]);
+    }
+    if (op == AG_DROPOUT) {
+        // The mask is per-element state: mix its identity so two dropout
+        // draws on the same input never CSE-merge.
+        return (uint64_t)(uintptr_t)extra;
+    }
+    if (op == AG_RESHAPE || op == AG_CONV2D || op == AG_MAXPOOL2D || op == AG_AVGPOOL2D) {
         uint64_t h = 1469598103934665603ULL;
         h = _gx_mix(h, (uint64_t)((int64_t*)extra)[0]);
         h = _gx_mix(h, (uint64_t)((int64_t*)extra)[1]);
@@ -162,14 +170,26 @@ static uint64_t _gx_extra_bits(int op, void* extra) {
     }
     return 0;
 }
-static void* _gx_extra_copy(int op, void* extra) {
+static void* _gx_extra_copy(int op, void* extra, int64_t value_len) {
     if (!extra) return NULL;
-    if (op == AG_POW || op == AG_LAYERNORM || op == AG_RMSNORM) {
+    if (op == AG_POW || op == AG_LAYERNORM || op == AG_RMSNORM || op == AG_HUBER) {
         double* r = (double*)malloc(sizeof(double));
         memcpy(r, extra, sizeof(double));
         return r;
     }
-    if (op == AG_RESHAPE) {
+    if (op == AG_ATTENTION || op == AG_ROPE) {
+        int64_t* r = (int64_t*)malloc(sizeof(int64_t));
+        if (r) memcpy(r, extra, sizeof(int64_t));
+        return r;
+    }
+    if (op == AG_DROPOUT) {
+        // value_len is the tape node's recorded output (= input) size.
+        if (value_len <= 0) return NULL;
+        double* r = (double*)malloc((size_t)value_len * sizeof(double));
+        if (r) memcpy(r, extra, (size_t)value_len * sizeof(double));
+        return r;
+    }
+    if (op == AG_RESHAPE || op == AG_CONV2D || op == AG_MAXPOOL2D || op == AG_AVGPOOL2D) {
         int64_t* r = (int64_t*)malloc(2 * sizeof(int64_t));
         memcpy(r, extra, 2 * sizeof(int64_t));
         return r;
@@ -653,6 +673,9 @@ FlintGraph* flint_graph_compile(int64_t output_id) {
     int failed = 0;
     for (int64_t ni = 0; ni < n_anc && !failed; ni++) {
         AGNode* node = anc[ni];
+        // GXNode holds at most 3 inputs; 4-input ops (attention+mask)
+        // fail the build here and fall back to eager execution.
+        if (node->n_inputs > 3) { failed = 1; break; }
         int in_vals[3] = {-1, -1, -1};
         FlintTensor* in_tensors[3] = {NULL, NULL, NULL};
         int all_const = node->n_inputs > 0;
@@ -746,7 +769,7 @@ FlintGraph* flint_graph_compile(int64_t output_id) {
         gn->fused = GX_PLAIN;
         gn->n_in = node->n_inputs;
         for (int k = 0; k < node->n_inputs; k++) gn->in[k] = in_vals[k];
-        gn->extra = _gx_extra_copy(node->op, node->extra);
+        gn->extra = _gx_extra_copy(node->op, node->extra, node->extra_int);
         int ov = _gx_new_value(g, GX_VAL_NODE, NULL, out_shape, out_nd, out_f32, &vcap);
         gn->out_val = ov;
         gn->out_slot = -1;

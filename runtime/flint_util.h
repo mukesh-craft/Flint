@@ -70,6 +70,20 @@ int64_t flint_atomic_sub(void* cell, int64_t delta);
 // Returns 1 if the swap happened, 0 if the cell was not `expected`.
 int64_t flint_atomic_cas(void* cell, int64_t expected, int64_t desired);
 void    flint_atomic_free(void* cell);
+// Slice 4: swap/fetch ops return the previous value; *_ord take an explicit
+// ordering code (0=relaxed 1=acquire 2=release 3=acq_rel 4=seq_cst).
+int64_t flint_atomic_swap(void* cell, int64_t v);
+int64_t flint_atomic_fetch_or(void* cell, int64_t d);
+int64_t flint_atomic_fetch_and(void* cell, int64_t d);
+int64_t flint_atomic_fetch_xor(void* cell, int64_t d);
+int64_t flint_atomic_fetch_min(void* cell, int64_t d);
+int64_t flint_atomic_fetch_max(void* cell, int64_t d);
+int64_t flint_atomic_get_ord(void* cell, int64_t ord);
+int64_t flint_atomic_set_ord(void* cell, int64_t v, int64_t ord);
+int64_t flint_atomic_add_ord(void* cell, int64_t d, int64_t ord);
+int64_t flint_atomic_sub_ord(void* cell, int64_t d, int64_t ord);
+int64_t flint_atomic_swap_ord(void* cell, int64_t v, int64_t ord);
+int64_t flint_atomic_cas_ord(void* cell, int64_t expected, int64_t desired, int64_t ord);
 
 // ---- read/write lock ----------------------------------------------------
 // Many readers OR one writer. A plain mutex serialises readers against each

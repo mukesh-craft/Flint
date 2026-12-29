@@ -79,7 +79,7 @@ fn dv_strip_fl(path: str) -> str {
 fn dv_shell_quote(path: str) -> str {
     "\"" + path + "\""
 }
-# Run cmd via shell; die loud on nonzero exit. Returns 1.
+# Run cmd (tokenized argv exec, no shell); die loud on nonzero. Returns 1.
 fn dv_run(cmd: str, what: str) -> i64 {
     rc = command(cmd)
     if rc == 0 {
@@ -114,8 +114,27 @@ fn dv_discover(flagval: str, name: str, selfdir: str) -> str {
 }
 # ---- import collection (recursive, cycle-safe via DVSEEN) ----
 fn dv_collect_file(flpath: str, sexppath: str, parsebin: str) -> i64 {
-    cmd = dv_shell_quote(parsebin) + " " + dv_shell_quote(flpath) + " > " + dv_shell_quote(sexppath)
-    dv_run(cmd, parsebin)
+    # No shell: capture the parser's stdout and write the sexp file here.
+    # (The old form used shell `>` redirection, which argv-exec runtimes
+    # do not provide.) command_output trims trailing newlines; the sexp
+    # ends in `)` so nothing significant is lost.
+    txt = command_output(dv_shell_quote(parsebin) + " " + dv_shell_quote(flpath))
+    if err_occurred() == 1 {
+        print("flintc: parser failed")
+        print(parsebin)
+        exit(1)
+        0
+    } else {
+        wrc = write_file(sexppath, txt)
+        if wrc != 0 {
+            print("flintc: cannot write sexp")
+            print(sexppath)
+            exit(1)
+            0
+        } else {
+            1
+        }
+    }
 }
 fn dv_collect(sexp_path: str, srcdir: str, parsebin: str, tmpdir: str) -> i64 {
     txt = read_file(sexp_path)

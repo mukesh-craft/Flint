@@ -168,6 +168,7 @@ FATensor* fa_relu(FArena* a, FATensor* x);
 
 // out = sigmoid(x)            — fused sigmoid
 FATensor* fa_sigmoid(FArena* a, FATensor* x);
+FATensor* fa_tanh(FArena* a, FATensor* x);
 
 // out = x + y                 — element-wise add (broadcast)
 FATensor* fa_add(FArena* a, FATensor* x, FATensor* y);

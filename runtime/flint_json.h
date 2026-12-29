@@ -28,7 +28,7 @@ typedef struct JVal {
 } JVal;
 
 // Parse [text, text+len). Returns NULL on any malformed input.
-JVal* json_parse(const char* text, size_t len);
+JVal* flint_json_parse_dom(const char* text, size_t len);
 void json_free(JVal* v);
 
 // Object lookup (NULL if absent or not an object). Borrowed result.

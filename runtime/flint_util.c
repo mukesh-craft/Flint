@@ -282,6 +282,102 @@ int64_t flint_atomic_cas(void* p, int64_t expected, int64_t desired) {
 }
 void flint_atomic_free(void* p) { free(p); }
 
+// SAFE-0003 slice 4 additions: swap and fetch ops (all return the PREVIOUS
+// value, like Rust fetch_*), plus explicit-ordering variants. Ordering
+// codes: 0=relaxed 1=acquire 2=release 3=acq_rel 4=seq_cst (the plain ops
+// above are seq_cst, the Go model: strongest, kernel-cheap on arm64/x86).
+// The compiler rejects non-literal/out-of-range ordering args (E0342);
+// unknown codes fall back to seq_cst here, never to a weaker order.
+int64_t flint_atomic_swap(void* p, int64_t v) {
+    int64_t* c = (int64_t*)p;
+    return c ? __atomic_exchange_n(c, v, __ATOMIC_SEQ_CST) : 0;
+}
+int64_t flint_atomic_fetch_or(void* p, int64_t d) {
+    int64_t* c = (int64_t*)p;
+    return c ? __atomic_fetch_or(c, d, __ATOMIC_SEQ_CST) : 0;
+}
+int64_t flint_atomic_fetch_and(void* p, int64_t d) {
+    int64_t* c = (int64_t*)p;
+    return c ? __atomic_fetch_and(c, d, __ATOMIC_SEQ_CST) : 0;
+}
+int64_t flint_atomic_fetch_xor(void* p, int64_t d) {
+    int64_t* c = (int64_t*)p;
+    return c ? __atomic_fetch_xor(c, d, __ATOMIC_SEQ_CST) : 0;
+}
+int64_t flint_atomic_fetch_min(void* p, int64_t d) {
+    int64_t* c = (int64_t*)p;
+    return c ? __atomic_fetch_min(c, d, __ATOMIC_SEQ_CST) : 0;
+}
+int64_t flint_atomic_fetch_max(void* p, int64_t d) {
+    int64_t* c = (int64_t*)p;
+    return c ? __atomic_fetch_max(c, d, __ATOMIC_SEQ_CST) : 0;
+}
+
+int64_t flint_atomic_get_ord(void* p, int64_t ord) {
+    int64_t* c = (int64_t*)p;
+    if (!c) return 0;
+    switch (ord) {
+        case 0: return __atomic_load_n(c, __ATOMIC_RELAXED);
+        case 1: return __atomic_load_n(c, __ATOMIC_ACQUIRE);
+        default: return __atomic_load_n(c, __ATOMIC_SEQ_CST);
+    }
+}
+int64_t flint_atomic_set_ord(void* p, int64_t v, int64_t ord) {
+    int64_t* c = (int64_t*)p;
+    if (!c) return 0;
+    switch (ord) {
+        case 0: __atomic_store_n(c, v, __ATOMIC_RELAXED); break;
+        case 2: __atomic_store_n(c, v, __ATOMIC_RELEASE); break;
+        default: __atomic_store_n(c, v, __ATOMIC_SEQ_CST); break;
+    }
+    return v;
+}
+int64_t flint_atomic_add_ord(void* p, int64_t d, int64_t ord) {
+    int64_t* c = (int64_t*)p;
+    if (!c) return 0;
+    switch (ord) {
+        case 0: return __atomic_fetch_add(c, d, __ATOMIC_RELAXED);
+        case 1: return __atomic_fetch_add(c, d, __ATOMIC_ACQUIRE);
+        case 2: return __atomic_fetch_add(c, d, __ATOMIC_RELEASE);
+        case 3: return __atomic_fetch_add(c, d, __ATOMIC_ACQ_REL);
+        default: return __atomic_fetch_add(c, d, __ATOMIC_SEQ_CST);
+    }
+}
+int64_t flint_atomic_sub_ord(void* p, int64_t d, int64_t ord) {
+    int64_t* c = (int64_t*)p;
+    if (!c) return 0;
+    switch (ord) {
+        case 0: return __atomic_fetch_sub(c, d, __ATOMIC_RELAXED);
+        case 1: return __atomic_fetch_sub(c, d, __ATOMIC_ACQUIRE);
+        case 2: return __atomic_fetch_sub(c, d, __ATOMIC_RELEASE);
+        case 3: return __atomic_fetch_sub(c, d, __ATOMIC_ACQ_REL);
+        default: return __atomic_fetch_sub(c, d, __ATOMIC_SEQ_CST);
+    }
+}
+int64_t flint_atomic_swap_ord(void* p, int64_t v, int64_t ord) {
+    int64_t* c = (int64_t*)p;
+    if (!c) return 0;
+    switch (ord) {
+        case 0: return __atomic_exchange_n(c, v, __ATOMIC_RELAXED);
+        case 1: return __atomic_exchange_n(c, v, __ATOMIC_ACQUIRE);
+        case 2: return __atomic_exchange_n(c, v, __ATOMIC_RELEASE);
+        case 3: return __atomic_exchange_n(c, v, __ATOMIC_ACQ_REL);
+        default: return __atomic_exchange_n(c, v, __ATOMIC_SEQ_CST);
+    }
+}
+int64_t flint_atomic_cas_ord(void* p, int64_t expected, int64_t desired, int64_t ord) {
+    int64_t* c = (int64_t*)p;
+    if (!c) return 0;
+    // C11/Rust pairing: a release success may pair with a relaxed failure.
+    switch (ord) {
+        case 0: return __atomic_compare_exchange_n(c, &expected, desired, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED) ? 1 : 0;
+        case 1: return __atomic_compare_exchange_n(c, &expected, desired, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE) ? 1 : 0;
+        case 2: return __atomic_compare_exchange_n(c, &expected, desired, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED) ? 1 : 0;
+        case 3: return __atomic_compare_exchange_n(c, &expected, desired, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 1 : 0;
+        default: return __atomic_compare_exchange_n(c, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
+    }
+}
+
 // =========================================================================
 // CSPRNG: xoshiro256-star-star (the 256-bit variant).
 // =========================================================================

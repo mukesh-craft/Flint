@@ -247,7 +247,7 @@ static JVal* _jvalue(JParse* p, int depth) {
     }
 }
 
-JVal* json_parse(const char* text, size_t len) {
+JVal* flint_json_parse_dom(const char* text, size_t len) {
     if (!text) return NULL;
     JParse p;
     p.s = text; p.len = len; p.pos = 0; p.failed = 0;

@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <ctype.h>
+#include <signal.h>
 // PORT: sys/wait.h (WEXITSTATUS) is POSIX-only. Windows system() already
 // returns the exit code, so the header + macro are skipped there.
 #ifndef _WIN32
@@ -595,6 +596,48 @@ static int flint_thread_joined[FLINT_MAX_THREADS];
 static int flint_thread_count = 0;
 static pthread_mutex_t flint_thread_mtx = PTHREAD_MUTEX_INITIALIZER;
 
+// SAFE-0002: escaped-closure env boxes. A box allocated on the heap at an
+// escape site (promotion or an escaping literal) is registered here;
+// flint_lambox_free releases it only when registered, so freeing a static
+// (capture-less / named-function) or stack box through the same call is a
+// no-op instead of freeing a non-heap pointer. Codegen tracks which fn
+// bindings OWN a box and calls this at overwrite, scope exit, return, and
+// discarded-result sites; unregistered pointers are never touched.
+static void** flint_lamboxes = NULL;
+static size_t flint_lambox_count = 0;
+static size_t flint_lambox_cap = 0;
+static pthread_mutex_t flint_lambox_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+void* flint_lambox_alloc(int64_t size) {
+    void* p = flint_malloc(size);
+    if (!p) return NULL;
+    pthread_mutex_lock(&flint_lambox_mtx);
+    if (flint_lambox_count == flint_lambox_cap) {
+        size_t ncap = flint_lambox_cap ? flint_lambox_cap * 2 : 64;
+        void** nb = (void**)realloc(flint_lamboxes, ncap * sizeof(void*));
+        if (!nb) { pthread_mutex_unlock(&flint_lambox_mtx); return p; }
+        flint_lamboxes = nb;
+        flint_lambox_cap = ncap;
+    }
+    flint_lamboxes[flint_lambox_count++] = p;
+    pthread_mutex_unlock(&flint_lambox_mtx);
+    return p;
+}
+
+void flint_lambox_free(void* ptr) {
+    if (!ptr) return;
+    pthread_mutex_lock(&flint_lambox_mtx);
+    for (size_t i = 0; i < flint_lambox_count; i++) {
+        if (flint_lamboxes[i] == ptr) {
+            flint_lamboxes[i] = flint_lamboxes[--flint_lambox_count];
+            pthread_mutex_unlock(&flint_lambox_mtx);
+            flint_free(ptr);
+            return;
+        }
+    }
+    pthread_mutex_unlock(&flint_lambox_mtx);
+}
+
 int64_t flint_thread_create(void* func, int64_t arg) {
     pthread_mutex_lock(&flint_thread_mtx);
     // Recycle joined slots: without this the pool exhausted after
@@ -638,6 +681,108 @@ int64_t flint_thread_join(int64_t tid) {
     return (int64_t)(intptr_t)retval;
 }
 
+// ---- Async tasks (SAFE-0003 slice 5): bounded executor pool ----
+// flint_async_spawn(fn, arg) enqueues a capture-free named fn(i64) -> i64
+// on a lazily started pool of 4 workers and returns an opaque handle;
+// flint_await blocks until the task stores its result (repeatable);
+// flint_async_done polls completion without blocking. This is the Rust
+// executor shape (spawn + poll/await) backed by pthreads instead of a
+// poll state machine -- B6's "capture-free builtins, not syntax sugar".
+// The compiler capability-checks the worker exactly like a thread target
+// (mutable global E0311, lease global !Sync E0339, lease arg !Send E0339,
+// non-named worker E0343). Tasks are never freed (a handle may be awaited
+// more than once); a task nobody awaits runs to completion, it is not
+// cancelled -- dropping a handle is NOT cancellation. A forged handle is
+// the FFI boundary, same as every other opaque handle in the runtime.
+typedef struct AsyncTask {
+    void* func;
+    int64_t arg;
+    int64_t result;
+    int done;
+    pthread_mutex_t mtx;
+    pthread_cond_t cond;
+    struct AsyncTask* next;
+} AsyncTask;
+
+static pthread_mutex_t flint_async_pool_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t flint_async_pool_cond = PTHREAD_COND_INITIALIZER;
+static AsyncTask* flint_async_qhead = NULL;
+static AsyncTask* flint_async_qtail = NULL;
+static int flint_async_workers_started = 0;
+
+static void* flint_async_worker(void* unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&flint_async_pool_mtx);
+        while (!flint_async_qhead)
+            pthread_cond_wait(&flint_async_pool_cond, &flint_async_pool_mtx);
+        AsyncTask* t = flint_async_qhead;
+        flint_async_qhead = t->next;
+        if (!flint_async_qhead) flint_async_qtail = NULL;
+        pthread_mutex_unlock(&flint_async_pool_mtx);
+        int64_t (*fn)(int64_t) = (int64_t (*)(int64_t))t->func;
+        int64_t r = fn(t->arg);
+        pthread_mutex_lock(&t->mtx);
+        t->result = r;
+        t->done = 1;
+        pthread_cond_broadcast(&t->cond);
+        pthread_mutex_unlock(&t->mtx);
+    }
+    return NULL;
+}
+
+int64_t flint_async_spawn(void* fn, int64_t arg) {
+    if (!fn) flint_panic("async_spawn: null function");
+    AsyncTask* t = (AsyncTask*)malloc(sizeof(AsyncTask));
+    if (!t) flint_panic("async_spawn: out of memory");
+    t->func = fn;
+    t->arg = arg;
+    t->result = 0;
+    t->done = 0;
+    t->next = NULL;
+    pthread_mutex_init(&t->mtx, NULL);
+    pthread_cond_init(&t->cond, NULL);
+    pthread_mutex_lock(&flint_async_pool_mtx);
+    if (!flint_async_workers_started) {
+        flint_async_workers_started = 1;
+        for (int i = 0; i < 4; i++) {
+            pthread_t th;
+            if (pthread_create(&th, NULL, flint_async_worker, NULL) == 0)
+                pthread_detach(th);
+        }
+    }
+    if (flint_async_qtail) flint_async_qtail->next = t;
+    else flint_async_qhead = t;
+    flint_async_qtail = t;
+    pthread_cond_signal(&flint_async_pool_cond);
+    pthread_mutex_unlock(&flint_async_pool_mtx);
+    return (int64_t)(uintptr_t)t;
+}
+
+static AsyncTask* flint_async_task(int64_t h, const char* what) {
+    AsyncTask* t = (AsyncTask*)(uintptr_t)h;
+    if (!t) flint_panic(what);
+    return t;
+}
+
+int64_t flint_async_done(int64_t h) {
+    AsyncTask* t = flint_async_task(h, "async_done: null handle");
+    pthread_mutex_lock(&t->mtx);
+    int d = t->done;
+    pthread_mutex_unlock(&t->mtx);
+    return d;
+}
+
+int64_t flint_await(int64_t h) {
+    AsyncTask* t = flint_async_task(h, "await: null handle");
+    pthread_mutex_lock(&t->mtx);
+    while (!t->done)
+        pthread_cond_wait(&t->cond, &t->mtx);
+    int64_t r = t->result;
+    pthread_mutex_unlock(&t->mtx);
+    return r;
+}
+
 // ---- Parallel For (thread pool) ----
 typedef struct {
     void* func;          // Flint function pointer (i64(i64))
@@ -660,6 +805,90 @@ static void* parallel_worker(void* arg) {
 
 // Run a Flint function over range [0, n) in parallel.
 // fn must have signature i64(i64) — called as fn(iteration_index).
+// SAFE-0003 slice 3: parallel reduction. The worker is a capture-free
+// named fn(i64) -> i64 (the compiler rejects lambdas and fn values at this
+// boundary, E0341); each thread folds its chunk from the op identity and
+// partials combine in thread order, so the result is deterministic.
+// Ops are explicit literals at the call site: 0=sum 1=min 2=max
+// 3=product 4=and 5=or 6=xor. Sum/product combine with wrapping (unsigned)
+// arithmetic so no signed-overflow UB can occur in the runtime fold.
+static int64_t flint_reduce_identity(int64_t op) {
+    switch (op) {
+        case 1: return INT64_MAX;
+        case 2: return INT64_MIN;
+        case 3: return 1;
+        case 4: return -1;
+        default: return 0;
+    }
+}
+
+static int64_t flint_reduce_combine(int64_t op, int64_t a, int64_t b) {
+    switch (op) {
+        case 0: return (int64_t)((uint64_t)a + (uint64_t)b);
+        case 1: return a < b ? a : b;
+        case 2: return a > b ? a : b;
+        case 3: return (int64_t)((uint64_t)a * (uint64_t)b);
+        case 4: return a & b;
+        case 5: return a | b;
+        default: return a ^ b;
+    }
+}
+
+typedef struct {
+    void* func;
+    int64_t start;
+    int64_t end;
+    int64_t op;
+    int64_t partial;
+} ReduceCtx;
+
+static void* parallel_reduce_worker(void* arg) {
+    ReduceCtx* rc = (ReduceCtx*)arg;
+    int64_t (*fn)(int64_t) = (int64_t (*)(int64_t))rc->func;
+    int64_t acc = flint_reduce_identity(rc->op);
+    for (int64_t i = rc->start; i < rc->end; i++)
+        acc = flint_reduce_combine(rc->op, acc, fn(i));
+    rc->partial = acc;
+    return NULL;
+}
+
+int64_t flint_parallel_reduce(int64_t n, void* fn, int64_t op, int64_t num_threads) {
+    if (op < 0 || op > 6) return flint_reduce_identity(op);
+    if (n <= 0) return flint_reduce_identity(op);
+    if (num_threads < 1) {
+#ifdef _WIN32
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        long hw = (long)si.dwNumberOfProcessors;
+#else
+        long hw = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+        num_threads = hw > 0 ? hw : 4;
+    }
+    if (num_threads > FLINT_MAX_THREADS) num_threads = FLINT_MAX_THREADS;
+    if (num_threads > n) num_threads = n;
+
+    pthread_t threads[FLINT_MAX_THREADS];
+    ReduceCtx ctxs[FLINT_MAX_THREADS];
+    int started[FLINT_MAX_THREADS];
+    int64_t chunk = (n + num_threads - 1) / num_threads;
+    for (int64_t t = 0; t < num_threads; t++) {
+        int64_t start = t * chunk;
+        int64_t end = start + chunk;
+        if (end > n) end = n;
+        ctxs[t] = (ReduceCtx){fn, start, end, op, flint_reduce_identity(op)};
+        started[t] = pthread_create(&threads[t], NULL, parallel_reduce_worker, &ctxs[t]) == 0;
+        if (!started[t])
+            parallel_reduce_worker(&ctxs[t]);
+    }
+    int64_t result = flint_reduce_identity(op);
+    for (int64_t t = 0; t < num_threads; t++) {
+        if (started[t]) pthread_join(threads[t], NULL);
+        result = flint_reduce_combine(op, result, ctxs[t].partial);
+    }
+    return result;
+}
+
 int64_t flint_parallel_for(int64_t n, void* fn, int64_t num_threads) {
     if (num_threads < 1) {
 #ifdef _WIN32
@@ -739,12 +968,15 @@ double flint_tanh(double x) { return tanh(x); }
 
 // ==================== PRNG ====================
 
-static uint64_t flint_rng_state = 0;
+// Nonzero default: xorshift has a fixed point at 0, so a zero initial
+// state would make every draw 0 until explicitly seeded.
+static uint64_t flint_rng_state = 0x9E3779B97F4A7C15ULL;
 
 void flint_srand(uint64_t seed) { flint_rng_state = seed ? seed : 1; }
 
 static uint64_t flint_rand_u64(void) {
     uint64_t x = flint_rng_state;
+    if (x == 0) x = 0x9E3779B97F4A7C15ULL; // never emit from the fixed point
     x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
     flint_rng_state = x;
     return x * 0x2545F4914F6CDD1DULL;
@@ -1598,11 +1830,100 @@ char* flint_temp_dir(void) {
 }
 
 // ==================== PROCESS SPAWNING ====================
-// SECURITY: system()/popen() invoke /bin/sh — callers must never pass
-// untrusted Flint user input directly. Defense-in-depth caps applied here.
+// SECURITY: on POSIX the command string is tokenized and execvp'd
+// directly -- no shell ever sees it, so metacharacters ($, ;, |, >, ...)
+// are literal argument bytes, never syntax. Tokenization understands
+// single/double quotes and backslash escapes; anything else (pipes,
+// redirects, expansions) is passed through as plain arguments. On
+// Windows there is no fork/exec equivalent used here, so the legacy
+// system()/popen() path remains and callers must sanitize input there.
+// Defense-in-depth caps applied on both paths.
 #define FLINT_MAX_CMD_LEN 32768
 #define FLINT_MAX_CMD_OUT (4 * 1024 * 1024)
 
+#ifndef _WIN32
+#define FLINT_MAX_CMD_ARGS 256
+
+static void flint_free_argv(char** argv, int n) {
+    for (int i = 0; i < n; i++) free(argv[i]);
+    free(argv);
+}
+
+// Split cmd into a NULL-terminated argv (malloc'd; caller frees with
+// flint_free_argv). Returns argc, or -1 on parse error / no tokens.
+static int flint_parse_cmdline(const char* cmd, char*** out) {
+    *out = NULL;
+    char** argv = (char**)calloc(FLINT_MAX_CMD_ARGS + 1, sizeof(char*));
+    if (!argv) return -1;
+    int n = 0;
+    const char* p = cmd;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+        if (!*p) break;
+        if (n >= FLINT_MAX_CMD_ARGS) { flint_free_argv(argv, n); return -1; }
+        size_t cap = 32, len = 0;
+        char* tok = (char*)malloc(cap);
+        if (!tok) { flint_free_argv(argv, n); return -1; }
+        int quote = 0, bad = 0;
+        while (*p) {
+            char c = *p;
+            if (quote == 0 && (c == ' ' || c == '\t' || c == '\n' || c == '\r')) break;
+            if (quote == 0 && (c == '\'' || c == '"')) { quote = c; p++; continue; }
+            if (quote && c == quote) { quote = 0; p++; continue; }
+            if (c == '\\' && quote != '\'') {
+                p++;
+                if (!*p) { bad = 1; break; }
+                c = *p;
+            }
+            if (len + 1 >= cap) {
+                cap *= 2;
+                char* nt = (char*)realloc(tok, cap);
+                if (!nt) { free(tok); flint_free_argv(argv, n); return -1; }
+                tok = nt;
+            }
+            tok[len++] = c;
+            p++;
+        }
+        if (quote || bad) { free(tok); flint_free_argv(argv, n); return -1; }
+        tok[len] = '\0';
+        argv[n++] = tok;
+    }
+    if (n == 0) { free(argv); return -1; }
+    argv[n] = NULL;
+    *out = argv;
+    return n;
+}
+
+static int flint_wait_status(pid_t pid) {
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    if (WIFSIGNALED(st)) return 128 + WTERMSIG(st);
+    return -1;
+}
+#endif
+
+#ifndef _WIN32
+int64_t flint_command(const char* cmd) {
+    if (!cmd) { flint_set_err(1); return -1; }
+    if (cmd[0] == '\0' || strlen(cmd) > FLINT_MAX_CMD_LEN) { flint_set_err(1); return -1; }
+    char** argv = NULL;
+    int argc = flint_parse_cmdline(cmd, &argv);
+    if (argc < 0) { flint_set_err(1); return -1; }
+    pid_t pid = fork();
+    if (pid < 0) { flint_free_argv(argv, argc); flint_set_err(1); return -1; }
+    if (pid == 0) {
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int rc = flint_wait_status(pid);
+    flint_free_argv(argv, argc);
+    if (rc < 0) { flint_set_err(1); return -1; }
+    return rc;
+}
+#else
 int64_t flint_command(const char* cmd) {
     if (!cmd) { flint_set_err(1); return -1; }
     if (cmd[0] == '\0' || strlen(cmd) > FLINT_MAX_CMD_LEN) { flint_set_err(1); return -1; }
@@ -1614,7 +1935,51 @@ int64_t flint_command(const char* cmd) {
     return (int64_t)WEXITSTATUS(ret);
 #endif
 }
+#endif
 
+#ifndef _WIN32
+char* flint_command_output(const char* cmd) {
+    if (!cmd) { flint_set_err(1); return NULL; }
+    if (cmd[0] == '\0' || strlen(cmd) > FLINT_MAX_CMD_LEN) { flint_set_err(1); return NULL; }
+    char** argv = NULL;
+    int argc = flint_parse_cmdline(cmd, &argv);
+    if (argc < 0) { flint_set_err(1); return NULL; }
+    int fds[2];
+    if (pipe(fds) != 0) { flint_free_argv(argv, argc); flint_set_err(1); return NULL; }
+    pid_t pid = fork();
+    if (pid < 0) { close(fds[0]); close(fds[1]); flint_free_argv(argv, argc); flint_set_err(1); return NULL; }
+    if (pid == 0) {
+        dup2(fds[1], STDOUT_FILENO);
+        close(fds[0]); close(fds[1]);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    close(fds[1]);
+    FILE* pipe = fdopen(fds[0], "r");
+    if (!pipe) { close(fds[0]); kill(pid, SIGKILL); flint_wait_status(pid); flint_free_argv(argv, argc); flint_set_err(1); return NULL; }
+    FlintStrBuilder* sb = flint_sb_new();
+    if (!sb) { fclose(pipe); kill(pid, SIGKILL); flint_wait_status(pid); flint_free_argv(argv, argc); flint_set_err(1); return NULL; }
+    char buf[4096];
+    size_t total = 0;
+    int too_big = 0;
+    while (fgets(buf, sizeof(buf), pipe)) {
+        total += strlen(buf);
+        if (total > FLINT_MAX_CMD_OUT) { too_big = 1; break; }
+        flint_sb_append(sb, buf);
+    }
+    fclose(pipe);
+    int rc = flint_wait_status(pid);
+    flint_free_argv(argv, argc);
+    if (too_big || rc < 0) { flint_sb_free(sb); flint_set_err(1); return NULL; }
+    char* result = flint_sb_build(sb);
+    flint_sb_free(sb);
+    if (result) {
+        size_t len = strlen(result);
+        while (len > 0 && result[len - 1] == '\n') result[--len] = '\0';
+    }
+    return result;
+}
+#else
 char* flint_command_output(const char* cmd) {
     if (!cmd) { flint_set_err(1); return NULL; }
     if (cmd[0] == '\0' || strlen(cmd) > FLINT_MAX_CMD_LEN) { flint_set_err(1); return NULL; }
@@ -1640,6 +2005,7 @@ char* flint_command_output(const char* cmd) {
     }
     return result;
 }
+#endif // _WIN32 command_output fallback
 
 // ==================== REGEX ====================
 

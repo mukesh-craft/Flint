@@ -71,6 +71,10 @@ int flint_metal_matmul_gradB(const double* grad, const double* av,
 // Backward dispatches served by Metal (profiler / test gate).
 int64_t flint_metal_bwd_calls(void);
 
+// Batch 12: fused SDPA forward (all-f32 2-D projections, optional f32
+// additive mask). Returns 1 when served by Metal, 0 for CPU fallback.
+int flint_metal_attention(void* q, void* k, void* v, void* mask, void* out, int64_t hd);
+
 // Cache maintenance: drop the resident handle for a tensor (mutation or
 // free). Called from flint_tensor.c mutators; safe to call any time.
 void flint_metal_invalidate(void* t);
