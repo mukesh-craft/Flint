@@ -1,0 +1,103 @@
+struct Pt {
+    x: i64,
+    y: i64
+}
+enum Opt {
+    None,
+    Some(i64)
+}
+enum Color {
+    Red,
+    Green
+}
+
+fn helper(n: i64) -> i64 {
+    helper2 = n * 2
+    helper2 + 1
+}
+fn main() -> i64 {
+    mut v1: str = "x"
+    mut w2: i64 = 0
+    while w2 < 3 {
+        w2 = w2 + 1
+    }
+    if (42 && 3) > 3 {
+    mut v3: str = "{{q}}"
+    p4 = Pt { x: ((100 / 2) || (1 + 0)), y: 0 }
+    print(p4.x + p4.y)
+    p5 = Pt { x: 10, y: ((2 && 1) > 42) }
+    print(p5.x + p5.y)
+    } else {
+    mut v6: str = "a\nb".trim()
+    if ((3 && 0) && (2 && 7)) > 3 {
+    mut w7: i64 = 0
+    while w7 < 3 {
+        w7 = w7 + 1
+    }
+    mut w8: i64 = 0
+    while w8 < 3 {
+        w8 = w8 + 1
+    }
+    mut s10: i64 = 0
+    for i9 in 1..4 {
+        s10 = s10 + i9
+    }
+    } else {
+    mut v11: i64 = 42
+    mut v12: i64 = (v11 > 0)
+    }
+    }
+    mut s14: i64 = 0
+    for i13 in 0..4 {
+        s14 = s14 + i13
+    }
+    print(helper((1 + 100)))
+    mut v15: i64 = 10
+    v15 += (10 < ((v15 && 3) != (v15 > v15)))
+    mut v16: i64 = (7 || ((0 && 0) || (2 % 5)))
+    if v16 > 3 {
+    v16 += ((v15 || v16) + v15)
+    mut v17: i64 = v15
+    if (3 * (0 == v17)) > 3 {
+    mut v18: str = v1
+    p19 = Pt { x: v16, y: (v16 % 5) }
+    print(p19.x + p19.y)
+    mut s21: i64 = 0
+    for i20 in 0..4 {
+        s21 = s21 + i20
+    }
+    } else {
+    mut v22: i64 = 100
+    if (100 / 1) > 3 {
+    mut w23: i64 = 0
+    while w23 < 3 {
+        w23 = w23 + 1
+    }
+    mut v24: [i64] = [1, 5]
+    mut v25: i64 = v16
+    } else {
+    m26 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m26)
+    m27 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m27)
+    }
+    }
+    } else {
+    mut s29: i64 = 0
+    for i28 in 0..4 {
+        s29 = s29 + i28
+    }
+    print(v1)
+    }
+    mut v30: [i64] = [0, 1, 7, 2]
+    mut v31: str = "a\nb".upper()
+    v15 += (2 - ((v16 && 100) + (0 == v15)))
+    print(helper(21))
+    0
+}

@@ -23,6 +23,25 @@ with_timeout() {
   fi
 }
 FLINTC="${1:-./flintc}"
+# Match the LLVM the compiler was built with: bare llvm-as/opt/clang may be an
+# older default that cannot parse current IR (e.g. Apple clang 21 vs the
+# LLVM 23 attribute groups flintc emits). Mirror build.sh: honor
+# $LLVM_CONFIG, else probe newest llvm-config, else versioned PATH names.
+LLVM_BIN=""
+for _lc in "${LLVM_CONFIG:-}" llvm-config-23 llvm-config-22 llvm-config-21 llvm-config-20 llvm-config-19 llvm-config; do
+  [ -n "$_lc" ] || continue
+  if command -v "$_lc" >/dev/null 2>&1; then LLVM_BIN="$("$_lc" --bindir 2>/dev/null)"; break; fi
+done
+if [ -z "$LLVM_BIN" ]; then
+  for _d in /opt/homebrew/opt/llvm@23/bin /opt/homebrew/opt/llvm@22/bin /opt/homebrew/opt/llvm@21/bin /opt/homebrew/opt/llvm@20/bin /opt/homebrew/opt/llvm@19/bin /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin; do
+    if [ -x "$_d/llvm-as" ]; then LLVM_BIN="$_d"; break; fi
+  done
+fi
+pick_llvm() {
+  if [ -n "$LLVM_BIN" ] && [ -x "$LLVM_BIN/$1" ]; then printf '%s' "$LLVM_BIN/$1";
+  else command -v "$1-23" || command -v "$1-22" || command -v "$1-21" || command -v "$1-20" || command -v "$1" || printf '%s' "$1"; fi
+}
+CLANG_BIN="$(pick_llvm clang)"
 # C2 hermetic tmp: $TMPDIR honored; fallback is the historical path (unchanged default).
 _TMPBASE="${TMPDIR:-/tmp}"
 TMPD="$_TMPBASE/slipstream/sanitizers"
@@ -38,7 +57,7 @@ build_run() { # $1=label $2=fl $3=want_exit $4=want_grep(optional)
   # flint_std.o carries the array primitives (runtime/rust/src/array.rs),
   # so an emit that calls flint_array_* cannot link against runtime.c
   # alone -- the same link line the differential gate uses.
-  if ! clang -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+  if ! "$CLANG_BIN" -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
       "$TMPD/t.ll" runtime/runtime.c runtime/flint_aegis.c flint_std.o \
       -lsqlite3 -lcurl -lm -o "$TMPD/t.bin" 2> "$TMPD/build.err"; then
     echo "FAIL $label (sanitizer build)"; head -n 3 "$TMPD/build.err"; fail=$((fail+1)); return
@@ -56,10 +75,13 @@ build_run() { # $1=label $2=fl $3=want_exit $4=want_grep(optional)
   echo "PASS $label"; pass=$((pass+1))
 }
 # Memory-heavy but finite: arrays, strings, sieve, concat builder.
-build_run "sum_array" benchmarks/sum_array.fl 0 "sum: 99999990000000"
+# print("...") appends a newline after the label, so expectations key on
+# the value itself (still an exact-value check:
+# "sum: \n99999990000000", "pi = \n3.14159", "checksum: \n5044012").
+build_run "sum_array" benchmarks/sum_array.fl 0 "99999990000000"
 build_run "primes" benchmarks/primes.fl 0 "664579"
-build_run "pi" benchmarks/pi.fl 0 "pi = 3.14159"
-build_run "strrev" benchmarks/strrev.fl 0 "checksum: 5044012"
+build_run "pi" benchmarks/pi.fl 0 "3.14159"
+build_run "strrev" benchmarks/strrev.fl 0 "5044012"
 build_run "fib2" benchmarks/fib2.fl 0 "55"
 build_run "strings-ex" examples/strings.fl 0 ""
 build_run "arrays-ex" examples/arrays.fl 0 ""
@@ -73,7 +95,7 @@ panic_run() { # $1=label $2=fl $3=message
   # flint_std.o carries the array primitives (runtime/rust/src/array.rs),
   # so an emit that calls flint_array_* cannot link against runtime.c
   # alone -- the same link line the differential gate uses.
-  if ! clang -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+  if ! "$CLANG_BIN" -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
       "$TMPD/t.ll" runtime/runtime.c runtime/flint_aegis.c flint_std.o \
       -lsqlite3 -lcurl -lm -o "$TMPD/t.bin" 2> "$TMPD/build.err"; then
     echo "FAIL $label (sanitizer build)"; head -n 3 "$TMPD/build.err"; fail=$((fail+1)); return

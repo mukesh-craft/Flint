@@ -28,12 +28,21 @@ check() { # name expected actual
 }
 
 "$FLINTC" tests/t_hello.fl --emit-llvm -o "$TMPD/host.ll" > /dev/null 2>&1
-check "host triple" \
-  'target triple = "aarch64-unknown-linux-android24"' \
-  "$(grep 'target triple' "$TMPD/host.ll")"
-check "host datalayout" \
-  'target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"' \
-  "$(grep 'target datalayout' "$TMPD/host.ll")"
+# Host expectation: canonical for THIS host, from clang (flintc's module
+# triple/layout must match what clang emits for the host). Android clang
+# reports aarch64-linux-androidNN while LLVM's default triple uses the
+# "unknown" vendor, so the Android spelling stays pinned.
+host_machine="$(clang -dumpmachine 2>/dev/null)"
+case "$host_machine" in
+  *android*)
+    want_host_triple='target triple = "aarch64-unknown-linux-android24"'
+    want_host_layout='target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32"' ;;
+  *)
+    want_host_triple="target triple = \"$host_machine\""
+    want_host_layout="$(echo 'int x;' | clang -x c - -S -emit-llvm -o - 2>/dev/null | grep 'target datalayout')" ;;
+esac
+check "host triple" "$want_host_triple" "$(grep 'target triple' "$TMPD/host.ll")"
+check "host datalayout" "$want_host_layout" "$(grep 'target datalayout' "$TMPD/host.ll")"
 
 "$FLINTC" tests/t_hello.fl --target x86_64-pc-linux-gnu --emit-llvm -o "$TMPD/x86.ll" > /dev/null 2>&1
 check "x86 triple" \

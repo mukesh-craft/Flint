@@ -42,6 +42,7 @@ struct SumParams   { uint32_t n, nGroups, stride, pad; };
 struct RowParams   { uint32_t cols; float scale; float eps; uint32_t has_second, pad; };
 struct EmbParams   { uint32_t num, dim, pad0, pad1; };
 struct AttnParams  { uint32_t S, D; float scale; uint32_t causal, pad0, pad1, pad2; };
+struct Sdpa2dParams { uint32_t Tq, Tk, Dq, Dk, hd, rep; float scale; uint32_t has_mask; };
 struct ConvParams  { uint32_t N, Cin, H, W, Cout, KH, KW, Ho, Wo, stride, pad, act, has_bias; };
 struct UnaryBwdParams { uint32_t n; int32_t mode; uint32_t pad0, pad1; float aux; };
 struct ColSumParams { uint32_t M, N, pad0, pad1; };
@@ -73,6 +74,12 @@ struct Ctx {
     };
     std::map<uint64_t, Batch> batches;
     uint64_t nextBatch = 1;
+    // Batch 12 session: one retained command buffer for a run of
+    // host-pointer ops; copybacks defer to kx_metal_batch_end.
+    id<MTLCommandBuffer> sessionCb = nil;
+    std::vector<id<MTLBuffer>> sessionHeld;
+    struct SessionCopy { void* dst; id<MTLBuffer> src; size_t bytes; };
+    std::vector<SessionCopy> sessionCopies;
 };
 
 Ctx& CX() { static Ctx c; return c; }
@@ -210,6 +217,14 @@ bool validAct(int act) {
 id<MTLBuffer> acquireLocked(size_t bytes) {
     Ctx& c = CX();
     size_t cls = roundUp(bytes, 256);
+    if (c.sessionCb) {
+        // Session buffers are never pooled/reused mid-session: a
+        // deferred copyback may still read them at batch end.
+        id<MTLBuffer> b = [c.dev newBufferWithLength:cls options:MTLResourceStorageModeShared];
+        if (!b) fail("kx_metal: buffer allocation failed");
+        else c.sessionHeld.push_back(b);
+        return b;
+    }
     auto it = c.pool.find(cls);
     if (it != c.pool.end() && !it->second.empty()) {
         id<MTLBuffer> b = it->second.back();
@@ -242,11 +257,25 @@ static size_t poolCapBytes() {
 void releaseLocked(id<MTLBuffer> b) {
     if (!b) return;
     Ctx& c = CX();
+    if (c.sessionCb) return; // held until kx_metal_batch_end
     size_t cls = (size_t)[b length];
     size_t cap = poolCapBytes();
     if (cap != SIZE_MAX && c.poolBytes + cls > cap) return; // drop: ARC releases it
     c.pool[cls].push_back(b);
     c.poolBytes += cls;
+}
+
+// Host copyback of a GPU result buffer. Inside a session the copy
+// is deferred to kx_metal_batch_end (the GPU has not run yet);
+// outside, it copies immediately after the per-op wait.
+void copyBackLocked(id<MTLBuffer> buf, void* dst, size_t bytes) {
+    if (!buf || !dst || !bytes) return;
+    Ctx& c = CX();
+    if (c.sessionCb) {
+        c.sessionCopies.push_back({dst, buf, bytes});
+        return;
+    }
+    memcpy(dst, [buf contents], bytes);
 }
 
 id<MTLBuffer> uploadLocked(const void* src, size_t bytes) {
@@ -268,8 +297,9 @@ bool runLocked(const std::string& name, MTLSize groups, MTLSize threads, EncodeF
         return false;
     }
     @autoreleasepool {
-        if (batchCb) {
-            id<MTLComputeCommandEncoder> enc = [batchCb computeCommandEncoder];
+        id<MTLCommandBuffer> useCb = batchCb ? batchCb : c.sessionCb;
+        if (useCb) {
+            id<MTLComputeCommandEncoder> enc = [useCb computeCommandEncoder];
             [enc setComputePipelineState:ps];
             encode(enc);
             [enc dispatchThreadgroups:groups threadsPerThreadgroup:threads];
@@ -442,7 +472,7 @@ int kx_buf_read(uint64_t h, void* dst, size_t bytes) {
     std::lock_guard<std::mutex> lock(CX().mtx);
     id<MTLBuffer> b = resolveHandle(h);
     if (!b || !dst || bytes > CX().handleBytes[h]) { fail("kx_metal: kx_buf_read bad handle/args"); return 0; }
-    memcpy(dst, [b contents], bytes);
+    copyBackLocked(b, dst, bytes);
     return 1;
 }
 
@@ -497,7 +527,7 @@ static int matmulHost(uint32_t M, uint32_t K, uint32_t N, const float* A, const 
         return 0;
     }
     bool ok = gemmLocked(M, K, N, aB, bB, biasB, cB, t, act);
-    if (ok) memcpy(C, [cB contents], cBytes);
+    if (ok) copyBackLocked(cB, C, cBytes);
     releaseLocked(aB); releaseLocked(bB); releaseLocked(cB);
     if (biasB) releaseLocked(biasB);
     return ok ? 1 : 0;
@@ -543,7 +573,7 @@ int kx_metal_batched_matmul_f32(uint32_t batch, uint32_t M, uint32_t K, uint32_t
         [enc setBuffer:cB offset:0 atIndex:3];
         [enc setBytes:&p length:sizeof(p) atIndex:4];
     });
-    if (ok) memcpy(C, [cB contents], cBytes);
+    if (ok) copyBackLocked(cB, C, cBytes);
     releaseLocked(aB); releaseLocked(bB); releaseLocked(cB);
     return ok ? 1 : 0;
 }
@@ -577,7 +607,7 @@ int kx_metal_gemv_f32(uint32_t rows, uint32_t K, const float* W, const float* x,
     if (bias) biasB = uploadLocked(bias, yBytes);
     if (!wB || !xB || !yB || (bias && !biasB)) return 0;
     bool ok = gemvLocked(rows, K, wB, xB, biasB, yB, act);
-    if (ok) memcpy(y, [yB contents], yBytes);
+    if (ok) copyBackLocked(yB, y, yBytes);
     releaseLocked(wB); releaseLocked(xB); releaseLocked(yB);
     if (biasB) releaseLocked(biasB);
     return ok ? 1 : 0;
@@ -613,7 +643,7 @@ static int quantHost(uint32_t M, uint32_t K, uint32_t N, const float* A,
         [enc setBuffer:cB offset:0 atIndex:4];
         [enc setBytes:&p length:sizeof(p) atIndex:5];
     });
-    if (ok) memcpy(C, [cB contents], cBytes);
+    if (ok) copyBackLocked(cB, C, cBytes);
     releaseLocked(aB); releaseLocked(wB); releaseLocked(sB); releaseLocked(cB);
     if (biasB) releaseLocked(biasB);
     return ok ? 1 : 0;
@@ -651,7 +681,7 @@ static int binaryHost(const char* name, uint32_t n, const float* a, const float*
         [enc setBuffer:oB offset:0 atIndex:2];
         [enc setBytes:&p length:sizeof(p) atIndex:3];
     });
-    if (ok) memcpy(o, [oB contents], bytes);
+    if (ok) copyBackLocked(oB, o, bytes);
     releaseLocked(aB); releaseLocked(bB); releaseLocked(oB);
     return ok ? 1 : 0;
 }
@@ -678,7 +708,7 @@ int kx_metal_act_f32(uint32_t n, const float* a, float* o, int act) {
         [enc setBuffer:oB offset:0 atIndex:1];
         [enc setBytes:&p length:sizeof(p) atIndex:2];
     });
-    if (ok) memcpy(o, [oB contents], bytes);
+    if (ok) copyBackLocked(oB, o, bytes);
     releaseLocked(aB); releaseLocked(oB);
     return ok ? 1 : 0;
 }
@@ -703,7 +733,7 @@ int kx_metal_add_bias_act_f32(uint32_t M, uint32_t N, const float* x,
         [enc setBuffer:oB offset:0 atIndex:2];
         [enc setBytes:&p length:sizeof(p) atIndex:3];
     });
-    if (ok) memcpy(o, [oB contents], bytes);
+    if (ok) copyBackLocked(oB, o, bytes);
     releaseLocked(xB); releaseLocked(bB); releaseLocked(oB);
     return ok ? 1 : 0;
 }
@@ -737,7 +767,7 @@ int kx_metal_sum_f32(uint32_t n, const float* a, float* out) {
             [enc setBytes:&p2 length:sizeof(p2) atIndex:2];
         });
     }
-    if (ok) memcpy(out, [oB contents], sizeof(float));
+    if (ok) copyBackLocked(oB, out, sizeof(float));
     releaseLocked(aB); releaseLocked(pB); releaseLocked(oB);
     return ok ? 1 : 0;
 }
@@ -786,7 +816,7 @@ static int rowOpHost(const char* name, uint32_t M, uint32_t N, const float* x,
             [enc setBytes:&p length:sizeof(p) atIndex:3];
         }
     });
-    if (ok) memcpy(out, [oB contents], bytes);
+    if (ok) copyBackLocked(oB, out, bytes);
     releaseLocked(xB); releaseLocked(oB);
     if (sB) releaseLocked(sB);
     if (tB) releaseLocked(tB);
@@ -834,7 +864,7 @@ int kx_metal_embedding_f32(uint32_t num, uint32_t dim, uint32_t tableRows,
         [enc setBuffer:oB offset:0 atIndex:2];
         [enc setBytes:&p length:sizeof(p) atIndex:3];
     });
-    if (ok) memcpy(out, [oB contents], outBytes);
+    if (ok) copyBackLocked(oB, out, outBytes);
     releaseLocked(tB); releaseLocked(iB); releaseLocked(oB);
     return ok ? 1 : 0;
 }
@@ -890,7 +920,7 @@ int kx_metal_matmul_f16(uint32_t M, uint32_t K, uint32_t N,
     if (!ok)
         ok = runLocked(t ? "kx_matmul_tiled_f16in_transb_f32out" : "kx_matmul_tiled_f16in_f32out",
                        grid64(M, N), MTLSizeMake(16, 16, 1), encodeF16);
-    if (ok) memcpy(C, [cB contents], cBytes);
+    if (ok) copyBackLocked(cB, C, cBytes);
     releaseLocked(aB); releaseLocked(bB); releaseLocked(cB);
     return ok ? 1 : 0;
 }
@@ -920,8 +950,46 @@ int kx_metal_attention_f32(uint32_t BH, uint32_t S, uint32_t D,
         [enc setBuffer:oB offset:0 atIndex:3];
         [enc setBytes:&prm length:sizeof(prm) atIndex:4];
     });
-    if (ok) memcpy(O, [oB contents], bytes);
+    if (ok) copyBackLocked(oB, O, bytes);
     releaseLocked(qB); releaseLocked(kB); releaseLocked(vB); releaseLocked(oB);
+    return ok ? 1 : 0;
+}
+
+int kx_metal_sdpa2d_f32(uint32_t Tq, uint32_t Tk, uint32_t Dq, uint32_t Dk, uint32_t hd,
+                          const float* Q, const float* K, const float* V,
+                          const float* Mask, float* O) {
+    std::lock_guard<std::mutex> lock(CX().mtx);
+    if (!initLocked()) return 0;
+    if (!Tq || !Tk || !Dq || !Dk || !hd) { fail("kx_metal: sdpa2d zero dimension"); return 0; }
+    if (hd > 128) { fail("kx_metal: sdpa2d head_dim>128 not supported"); return 0; }
+    if (Dq % hd != 0 || Dk % hd != 0) { fail("kx_metal: sdpa2d head_dim must divide Dq/Dk"); return 0; }
+    uint32_t Hq = Dq / hd, Hk = Dk / hd;
+    if (Hq % Hk != 0) { fail("kx_metal: sdpa2d kv heads must divide q heads"); return 0; }
+    if (!needPtr(Q, "Q") || !needPtr(K, "K") || !needPtr(V, "V") || !needPtr(O, "O")) return 0;
+    size_t bQ, bK, bM;
+    if (!checkedBytes((uint64_t)Tq * Dq, 4, bQ, "sdpa2d Q") ||
+        !checkedBytes((uint64_t)Tk * Dk, 4, bK, "sdpa2d K") ||
+        (Mask && !checkedBytes((uint64_t)Tq * Tk, 4, bM, "sdpa2d mask"))) return 0;
+    id<MTLBuffer> qB = uploadLocked(Q, bQ);
+    id<MTLBuffer> kB = uploadLocked(K, bK);
+    id<MTLBuffer> vB = uploadLocked(V, bK);
+    id<MTLBuffer> mB = Mask ? uploadLocked(Mask, bM) : CX().dummy;
+    id<MTLBuffer> oB = acquireLocked(bQ);
+    if (!qB || !kB || !vB || !oB || (Mask && !mB)) return 0;
+    Sdpa2dParams prm{Tq, Tk, Dq, Dk, hd, Hq / Hk, (float)(1.0 / sqrt((double)hd)), Mask ? 1u : 0u};
+    bool ok = runLocked("kx_sdpa2d_f32", MTLSizeMake(Tq, Hq, 1), MTLSizeMake(32, 1, 1),
+                        ^(id<MTLComputeCommandEncoder> enc) {
+        [enc setBuffer:qB offset:0 atIndex:0];
+        [enc setBuffer:kB offset:0 atIndex:1];
+        [enc setBuffer:vB offset:0 atIndex:2];
+        [enc setBuffer:mB offset:0 atIndex:3];
+        [enc setBuffer:oB offset:0 atIndex:4];
+        [enc setBytes:&prm length:sizeof(prm) atIndex:5];
+    });
+    if (ok) copyBackLocked(oB, O, bQ);
+    releaseLocked(qB); releaseLocked(kB); releaseLocked(vB);
+    if (Mask) releaseLocked(mB);
+    releaseLocked(oB);
     return ok ? 1 : 0;
 }
 
@@ -958,7 +1026,7 @@ int kx_metal_conv2d_f32(uint32_t N, uint32_t Cin, uint32_t H, uint32_t W,
         [enc setBuffer:oB offset:0 atIndex:3];
         [enc setBytes:&prm length:sizeof(prm) atIndex:4];
     });
-    if (ok) memcpy(O, [oB contents], oBytes);
+    if (ok) copyBackLocked(oB, O, oBytes);
     releaseLocked(xB); releaseLocked(wB); releaseLocked(oB);
     if (bB) releaseLocked(bB);
     return ok ? 1 : 0;
@@ -1067,6 +1135,56 @@ static int batchFinish(uint64_t batch, bool copyBack) {
 int kx_batch_commit(uint64_t batch) { return batchFinish(batch, true); }
 void kx_batch_cancel(uint64_t batch) { batchFinish(batch, false); }
 
+// ---- Batch 12 session batching ------------------------------------------
+// kx_metal_batch_begin() routes subsequent host-pointer ops onto one
+// retained command buffer: one commit+wait total instead of one per
+// op. Buffers are freshly allocated and held (never pool-reused
+// mid-session) and result copybacks defer to kx_metal_batch_end, so
+// results are NOT readable until end returns 1. Correct uses are
+// runs of independent ops (or GPU-chained multi-dispatch ops); ops
+// that read host memory between dispatches must end the session
+// first. Do not mix with kx_batch_* handles or kx_buf_host_ptr reads.
+int kx_metal_batch_begin(void) {
+    std::lock_guard<std::mutex> lock(CX().mtx);
+    if (!initLocked()) return 0;
+    Ctx& c = CX();
+    if (c.sessionCb) { fail("kx_metal: batch session already active"); return 0; }
+    c.sessionCb = [[c.queue commandBuffer] retain];
+    if (!c.sessionCb) { fail("kx_metal: session command buffer failed"); return 0; }
+    c.sessionHeld.clear();
+    c.sessionCopies.clear();
+    return 1;
+}
+
+int kx_metal_batch_end(void) {
+    std::lock_guard<std::mutex> lock(CX().mtx);
+    Ctx& c = CX();
+    if (!c.sessionCb) { fail("kx_metal: no active batch session"); return 0; }
+    id<MTLCommandBuffer> cb = c.sessionCb;
+    c.sessionCb = nil;
+    std::vector<id<MTLBuffer>> held = c.sessionHeld;
+    std::vector<Ctx::SessionCopy> copies = c.sessionCopies;
+    c.sessionHeld.clear();
+    c.sessionCopies.clear();
+    @autoreleasepool {
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status == MTLCommandBufferStatusError) {
+            fail(std::string("kx_metal: session command buffer error: ") +
+                 (cb.error ? [[cb.error localizedDescription] UTF8String] : "?"));
+            [cb release];
+            for (id<MTLBuffer> buf : held) releaseLocked(buf);
+            return 0;
+        }
+        double gs = cb.GPUStartTime, ge = cb.GPUEndTime;
+        if (ge > gs && gs > 0) c.lastGpuMs = (ge - gs) * 1000.0;
+    }
+    [cb release];
+    for (auto& cp : copies) memcpy(cp.dst, [cp.src contents], cp.bytes);
+    for (id<MTLBuffer> buf : held) releaseLocked(buf);
+    return 1;
+}
+
 
 // ---- Batch 4 public API -------------------------------------------------------
 
@@ -1095,7 +1213,7 @@ int kx_metal_matmul_op_f32(uint32_t M, uint32_t K, uint32_t N,
         [enc setBuffer:cB offset:0 atIndex:3];
         [enc setBytes:&prm length:sizeof(prm) atIndex:4];
     });
-    if (ok) memcpy(C, [cB contents], cBytes);
+    if (ok) copyBackLocked(cB, C, cBytes);
     releaseLocked(aB); releaseLocked(bB); releaseLocked(cB);
     return ok ? 1 : 0;
 }
@@ -1123,7 +1241,7 @@ int kx_metal_unary_bwd_f32(uint32_t n, const float* grad, const float* x,
         [enc setBuffer:oB offset:0 atIndex:2];
         [enc setBytes:&prm length:sizeof(prm) atIndex:3];
     });
-    if (ok) memcpy(out, [oB contents], bytes);
+    if (ok) copyBackLocked(oB, out, bytes);
     releaseLocked(gB); releaseLocked(oB);
     if (xB) releaseLocked(xB);
     return ok ? 1 : 0;
@@ -1153,7 +1271,7 @@ int kx_metal_unary_bwd_ex(uint32_t n, const float* grad, const float* x,
         [enc setBuffer:oB offset:0 atIndex:2];
         [enc setBytes:&prm length:sizeof(prm) atIndex:3];
     });
-    if (ok) memcpy(out, [oB contents], bytes);
+    if (ok) copyBackLocked(oB, out, bytes);
     releaseLocked(gB); releaseLocked(oB);
     if (xB) releaseLocked(xB);
     return ok ? 1 : 0;
@@ -1177,7 +1295,7 @@ int kx_metal_colsum_f32(uint32_t M, uint32_t N, const float* in, float* out) {
         [enc setBuffer:oB offset:0 atIndex:1];
         [enc setBytes:&prm length:sizeof(prm) atIndex:2];
     });
-    if (ok) memcpy(out, [oB contents], outBytes);
+    if (ok) copyBackLocked(oB, out, outBytes);
     releaseLocked(iB); releaseLocked(oB);
     return ok ? 1 : 0;
 }
@@ -1214,7 +1332,7 @@ int kx_metal_matmul_ggufq_f32(uint32_t M, uint32_t K, uint32_t N,
         [enc setBuffer:cB offset:0 atIndex:3];
         [enc setBytes:&prm length:sizeof(prm) atIndex:4];
     });
-    if (ok) memcpy(C, [cB contents], cBytes);
+    if (ok) copyBackLocked(cB, C, cBytes);
     releaseLocked(aB); releaseLocked(wB); releaseLocked(cB);
     if (biasB) releaseLocked(biasB);
     return ok ? 1 : 0;

@@ -59,7 +59,7 @@ else
     bad "flint emits a main-less library object"; sed -n '1,8p' "$WORK/la.log"; fi
 
 if command -v llvm-nm >/dev/null 2>&1; then
-    if llvm-nm "$WORK/lib_add.o" 2>/dev/null | grep -qE '^[0-9a-f]+ T add$'; then
+    if llvm-nm "$WORK/lib_add.o" 2>/dev/null | grep -qE '^[0-9a-f]+ T _?add$'; then
         ok "flint object exports unmangled 'add'"
     else
         bad "flint object exports unmangled 'add'"

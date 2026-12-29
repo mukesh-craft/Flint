@@ -39,15 +39,21 @@ compare() { # $1=label $2=rust-src $3=flint-src $4=expected-line
     fi
     local rout fout
     rout="$("$WORK/$label.rs.bin" 2>&1)"; local rrc=$?
-    fout="$(with_timeout 600 "$FLINTC" "$fsrc" 2>&1 | head -n 1)"; local frc=${PIPESTATUS[0]}
+    # Flint's print() terminates each call, so "sum: " and the value land
+    # on separate lines. Normalize whitespace and take the leading tokens
+    # (as many as the expected line has) from the full Flint output.
+    local fout_full; fout_full="$(with_timeout 600 "$FLINTC" "$fsrc" 2>&1)"; local frc=$?
+    local ntok; ntok=$(printf '%s' "$want" | wc -w | tr -d ' ')
+    fout="$(printf '%s' "$fout_full" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ *$//' | cut -d' ' -f"1-$ntok")"
+    rout="$(printf '%s' "$rout" | tr '\n' ' ' | sed 's/  */ /g; s/^ //; s/ *$//')"
     if [ "$rrc" -ne 0 ]; then
         echo "FAIL $label (rust exit $rrc): $rout"; fail=$((fail+1)); return
     fi
     if [ "$fout" != "$want" ]; then
         echo "FAIL $label (flint line '$fout' != expected '$want')"; fail=$((fail+1)); return
     fi
-    if [ "$rout" != "$fout" ]; then
-        echo "FAIL $label (rust '$rout' != flint '$fout')"; fail=$((fail+1)); return
+    if [ "$rout" != "$want" ]; then
+        echo "FAIL $label (rust '$rout' != expected '$want')"; fail=$((fail+1)); return
     fi
     pass=$((pass+1)); echo "PASS $label ($fout)"
 }

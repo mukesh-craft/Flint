@@ -1,0 +1,62 @@
+struct Pt {
+    x: i64,
+    y: i64
+}
+enum Opt {
+    None,
+    Some(i64)
+}
+enum Color {
+    Red,
+    Green
+}
+
+fn helper(n: i64) -> i64 {
+    helper2 = n * 2
+    helper2 + 1
+}
+fn main() -> i64 {
+    mut v1: i64 = (42 - ((10 / 1) == (5 + 3)))
+    mut s3: i64 = 0
+    for i2 in 0..3 {
+        s3 = s3 + i2
+    }
+    mut v4: i64 = v1
+    print((v4 != (v4 < (1 + 5))))
+    mut v5: i64 = 100
+    mut w6: i64 = 0
+    while w6 < 3 {
+        w6 = w6 + 1
+    }
+    if (v4 || ((10 + v5) != (v5 || 100))) > 3 {
+    p7 = Pt { x: ((v1 % 5) + (v5 / 2)), y: ((v5 != 42) % 1) }
+    print(p7.x + p7.y)
+    m8 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m8)
+    mut s10: i64 = 0
+    for i9 in 1..5 {
+        s10 = s10 + i9
+    }
+    } else {
+    mut v11: [i64] = [10, 7, 0]
+    mut v12: [i64] = [42, 0, 3]
+    }
+    mut s14: i64 = 0
+    for i13 in 5..7 {
+        s14 = s14 + i13
+    }
+    m15 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m15)
+    p16 = Pt { x: ((42 || 3) % 1), y: 2 }
+    print(p16.x + p16.y)
+    v1 += v4
+    print(helper(((m15 - (3 % 1)) < ((v1 + m15) > (10 / 5)))))
+    print(helper(21))
+    0
+}

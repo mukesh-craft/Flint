@@ -28,7 +28,7 @@ static char g_dir[256] = "";
 static char g_mdir[300] = "";
 static const char* kFiles[] = {
     "in.csv", "in.jsonl", "in.txt", "in.parquet", "in.bin",
-    "model.safetensors", "model.gguf", "input.onnx", NULL
+    "model.safetensors", "model.gguf", "model.pt", "input.onnx", NULL
 };
 
 static void cleanup_tmp(void) {
@@ -106,7 +106,7 @@ static void run_one(const char* fmt, const uint8_t* data, size_t len) {
         if (!copy) return;
         if (len) memcpy(copy, data, len);
         copy[len] = '\0';
-        JVal* dom = json_parse(copy, len);
+        JVal* dom = flint_json_parse_dom(copy, len);
         if (dom) json_free(dom);
         free(copy);
     } else if (strcmp(fmt, "image") == 0) {
@@ -120,8 +120,11 @@ static void run_one(const char* fmt, const uint8_t* data, size_t len) {
         int64_t n = 0, rate = 0;
         float* s = kx_load_wav(path, &n, &rate);
         free(s);
-    } else if (strcmp(fmt, "safetensors") == 0 || strcmp(fmt, "gguf") == 0) {
-        const char* name = strcmp(fmt, "gguf") == 0 ? "model.gguf" : "model.safetensors";
+    } else if (strcmp(fmt, "safetensors") == 0 || strcmp(fmt, "gguf") == 0 ||
+               strcmp(fmt, "pytorch") == 0) {
+        const char* name = strcmp(fmt, "gguf") == 0 ? "model.gguf"
+                         : strcmp(fmt, "pytorch") == 0 ? "model.pt"
+                         : "model.safetensors";
         snprintf(path, sizeof(path), "%s/%s", g_mdir, name);
         if (!write_file(path, data, len)) return;
         char errbuf[256];
@@ -146,9 +149,9 @@ static void run_one(const char* fmt, const uint8_t* data, size_t len) {
 
 static const char* kFormats[] = {
     "csv", "jsonl", "text", "parquet", "json",
-    "image", "wav", "safetensors", "gguf", "model", "onnx"
+    "image", "wav", "safetensors", "gguf", "model", "onnx", "pytorch"
 };
-#define NFORMATS 11
+#define NFORMATS 12
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (size < 1) return 0;

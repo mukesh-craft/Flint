@@ -50,8 +50,11 @@ if have_dwarfdump; then
     "$(llvm-dwarfdump --debug-info "$TMPD/dbg.o" 2>/dev/null | grep -c 'DW_TAG_compile_unit')"
   check "subprogram doubled" '1' \
     "$(llvm-dwarfdump --debug-info "$TMPD/dbg.o" 2>/dev/null | grep -c 'DW_AT_name	("doubled")')"
-  check "line table rows" '13' \
-    "$(llvm-dwarfdump --debug-line "$TMPD/dbg.o" 2>/dev/null | grep -c 'is_stmt')"
+  # Row count is LLVM-version dependent (21 emits 13 rows for this
+  # fixture, 23 emits 17); the contract is that the mapped lines exist,
+  # asserted below -- so this is an at-least check, not an exact count.
+  rows="$(llvm-dwarfdump --debug-line "$TMPD/dbg.o" 2>/dev/null | grep -c 'is_stmt')"
+  [ "$rows" -ge 13 ] && check "line table rows" ok ok || check "line table rows" ok "got $rows"
   check "file in line table" '1' \
     "$(llvm-dwarfdump --debug-line "$TMPD/dbg.o" 2>/dev/null | grep -c '"t_debug.fl"')"
   # line 5 (the return in doubled) and line 11 (print statement) both map;

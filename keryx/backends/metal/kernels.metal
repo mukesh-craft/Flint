@@ -671,6 +671,84 @@ kernel void kx_matmul_tiled_f16in_transb_f32out(
 
 struct AttnParams { uint S; uint D; float scale; uint causal; uint pad0; uint pad1; uint pad2; };
 
+// Batch 12: 2-D SDPA for the tape attention op. Q/O are (Tq,Dq), K/V
+// are (Tk,Dk) with head_dim splitting both (GQA: rep = Hq/Hk kv-head
+// repeat). Optional additive mask (Tq,Tk). One threadgroup per
+// (query row, head); online softmax over 64-key blocks.
+struct Sdpa2dParams { uint Tq; uint Tk; uint Dq; uint Dk; uint hd; uint rep; float scale; uint has_mask; };
+
+kernel void kx_sdpa2d_f32(
+        device const float* Q [[buffer(0)]],
+        device const float* K [[buffer(1)]],
+        device const float* V [[buffer(2)]],
+        device const float* Mask [[buffer(3)]],
+        device float* O [[buffer(4)]],
+        constant Sdpa2dParams& p [[buffer(5)]],
+        uint2 tid [[thread_position_in_threadgroup]],
+        uint2 tg [[threadgroup_position_in_grid]]) {
+    const uint lane = tid.x;
+    const uint qpos = tg.x;
+    const uint h = tg.y;
+    const uint hk = h / p.rep;
+    device const float* qrow = Q + (size_t)qpos * p.Dq + h * p.hd;
+    device const float* kbase = K + hk * p.hd;
+    device const float* vbase = V + hk * p.hd;
+
+    threadgroup float scores[64];
+
+    float acc0 = 0, acc1 = 0, acc2 = 0, acc3 = 0;
+    float m = -INFINITY;
+    float l = 0.0f;
+
+    for (uint k0 = 0; k0 < p.Tk; k0 += 64) {
+        uint kend = min(k0 + 64, p.Tk);
+        uint blk = kend - k0;
+        for (uint idx = lane; idx < blk; idx += 32) {
+            uint key = k0 + idx;
+            device const float* krow = kbase + (size_t)key * p.Dk;
+            float s = 0;
+            for (uint d = 0; d < p.hd; d++) s += qrow[d] * krow[d];
+            s *= p.scale;
+            if (p.has_mask) s += Mask[(size_t)qpos * p.Tk + key];
+            scores[idx] = s;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float localMax = -INFINITY;
+        for (uint idx = lane; idx < blk; idx += 32) localMax = max(localMax, scores[idx]);
+        float blockMax = simd_max(localMax);
+        float mNew = max(m, blockMax);
+        float alpha = (m == -INFINITY) ? 0.0f : exp(m - mNew);
+        acc0 *= alpha; acc1 *= alpha; acc2 *= alpha; acc3 *= alpha;
+
+        float localSum = 0;
+        for (uint idx = lane; idx < blk; idx += 32) localSum += exp(scores[idx] - mNew);
+        float blockSum = simd_sum(localSum);
+        l = l * alpha + blockSum;
+
+        for (uint idx = 0; idx < blk; idx++) {
+            float w = exp(scores[idx] - mNew);
+            device const float* vrow = vbase + (size_t)(k0 + idx) * p.Dk;
+            uint d0 = lane;
+            if (d0 < p.hd) acc0 += w * vrow[d0];
+            if (d0 + 32 < p.hd) acc1 += w * vrow[d0 + 32];
+            if (d0 + 64 < p.hd) acc2 += w * vrow[d0 + 64];
+            if (d0 + 96 < p.hd) acc3 += w * vrow[d0 + 96];
+        }
+        m = mNew;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    device float* orow = O + (size_t)qpos * p.Dq + h * p.hd;
+    float inv = (l > 0.0f) ? (1.0f / l) : 0.0f;
+    uint d0 = lane;
+    if (d0 < p.hd) orow[d0] = acc0 * inv;
+    if (d0 + 32 < p.hd) orow[d0 + 32] = acc1 * inv;
+    if (d0 + 64 < p.hd) orow[d0 + 64] = acc2 * inv;
+    if (d0 + 96 < p.hd) orow[d0 + 96] = acc3 * inv;
+}
+
+
 kernel void kx_attention_f32(
         device const float* Q [[buffer(0)]],
         device const float* K [[buffer(1)]],

@@ -20,7 +20,25 @@ with_timeout() {
   fi
 }
 FLINTC="${1:-./flintc}"
-LLVM_AS_BIN="$(command -v llvm-as-20 || command -v llvm-as)"
+# Match the LLVM the compiler was built with: bare llvm-as/opt/clang may be an
+# older default that cannot parse current IR (e.g. Apple clang 21 vs the
+# LLVM 23 attribute groups flintc emits). Mirror build.sh: honor
+# $LLVM_CONFIG, else probe newest llvm-config, else versioned PATH names.
+LLVM_BIN=""
+for _lc in "${LLVM_CONFIG:-}" llvm-config-23 llvm-config-22 llvm-config-21 llvm-config-20 llvm-config-19 llvm-config; do
+  [ -n "$_lc" ] || continue
+  if command -v "$_lc" >/dev/null 2>&1; then LLVM_BIN="$("$_lc" --bindir 2>/dev/null)"; break; fi
+done
+if [ -z "$LLVM_BIN" ]; then
+  for _d in /opt/homebrew/opt/llvm@23/bin /opt/homebrew/opt/llvm@22/bin /opt/homebrew/opt/llvm@21/bin /opt/homebrew/opt/llvm@20/bin /opt/homebrew/opt/llvm@19/bin /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin; do
+    if [ -x "$_d/llvm-as" ]; then LLVM_BIN="$_d"; break; fi
+  done
+fi
+pick_llvm() {
+  if [ -n "$LLVM_BIN" ] && [ -x "$LLVM_BIN/$1" ]; then printf '%s' "$LLVM_BIN/$1";
+  else command -v "$1-23" || command -v "$1-22" || command -v "$1-21" || command -v "$1-20" || command -v "$1" || printf '%s' "$1"; fi
+}
+LLVM_AS_BIN="$(pick_llvm llvm-as)"
 _TMPBASE="${TMPDIR:-/tmp}"
 SELF_DIR="${SELF_DIR:-$_TMPBASE/slipstream/self}"
 TMPD="$_TMPBASE/slipstream/driver"

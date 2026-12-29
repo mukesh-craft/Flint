@@ -1,0 +1,181 @@
+struct Pt {
+    x: i64,
+    y: i64
+}
+enum Opt {
+    None,
+    Some(i64)
+}
+enum Color {
+    Red,
+    Green
+}
+
+fn helper(n: i64) -> i64 {
+    helper2 = n * 2
+    helper2 + 1
+}
+fn main() -> i64 {
+    if (0 > ((5 / 2) || (5 || 3))) > 3 {
+    mut w1: i64 = 0
+    while w1 < 3 {
+        w1 = w1 + 1
+    }
+    mut v2: str = "{{q}}".upper()
+    if ((1 < 10) % 2) > 3 {
+    mut v3: [i64] = [5, 0]
+    mut v4: i64 = 0
+    print(v3[2])
+    } else {
+    mut v5: i64 = (42 - 0)
+    if (v5 + 42) > 3 {
+    print(7)
+    mut v6: i64 = 7
+    if 1 > 3 {
+    mut v7: str = v2
+    mut v8: [i64] = [0, 10]
+    mut s10: i64 = 0
+    for i9 in 0..1 {
+        s10 = s10 + i9
+    }
+    } else {
+    mut w11: i64 = 0
+    while w11 < 3 {
+        w11 = w11 + 1
+    }
+    print("x")
+    }
+    } else {
+    mut v12: str = "a"
+    mut v13: [i64] = [1]
+    }
+    }
+    } else {
+    print(helper(42))
+    m14 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m14)
+    }
+    if 0 > 3 {
+    mut v15: i64 = 5
+    mut w16: i64 = 0
+    while w16 < 3 {
+        w16 = w16 + 1
+    }
+    mut v17: [i64] = [3]
+    } else {
+    mut v18: i64 = ((3 * 2) % 1)
+    m19 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m19)
+    }
+    if 2 > 3 {
+    if ((42 / 5) * 5) > 3 {
+    mut w20: i64 = 0
+    while w20 < 3 {
+        w20 = w20 + 1
+    }
+    m21 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m21)
+    print("a")
+    } else {
+    mut v22: [i64] = [3, 42, 100, 2]
+    print(v22[2])
+    }
+    mut v23: i64 = 42
+    print(undefined_xyz)
+    # INVALID
+    } else {
+    mut v24: i64 = 7
+    if ((v24 + v24) / 2) > 3 {
+    mut w25: i64 = 0
+    while w25 < 3 {
+        w25 = w25 + 1
+    }
+    mut v26: i64 = (v24 * 100)
+    print(helper((3 && v24)))
+    } else {
+    print((v24 - 1))
+    mut v27: i64 = 1
+    }
+    }
+    print("{{q}}")
+    if 1 > 3 {
+    if (2 && (7 > 10)) > 3 {
+    if 10 > 3 {
+    mut s29: i64 = 0
+    for i28 in 2..6 {
+        s29 = s29 + i28
+    }
+    if 3 > 3 {
+    p30 = Pt { x: 10, y: 0 }
+    print(p30.x + p30.y)
+    mut s32: i64 = 0
+    for i31 in 3..6 {
+        s32 = s32 + i31
+    }
+    mut v33: i64 = 7
+    } else {
+    mut v34: i64 = 3
+    mut w35: i64 = 0
+    while w35 < 3 {
+        w35 = w35 + 1
+    }
+    }
+    mut v36: i64 = 0
+    } else {
+    m37 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m37)
+    mut s39: i64 = 0
+    for i38 in 3..4 {
+        s39 = s39 + i38
+    }
+    }
+    mut v40: i64 = (3 * 5)
+    mut s42: i64 = 0
+    for i41 in 5..9 {
+        s42 = s42 + i41
+    }
+    } else {
+    mut w43: i64 = 0
+    while w43 < 3 {
+        w43 = w43 + 1
+    }
+    mut v44: i64 = 100
+    }
+    p45 = Pt { x: 2, y: 1 }
+    print(p45.x + p45.y)
+    mut s47: i64 = 0
+    for i46 in 2..6 {
+        s47 = s47 + i46
+    }
+    } else {
+    mut v48: i64 = ((5 * 42) % 5)
+    mut w49: i64 = 0
+    while w49 < 3 {
+        w49 = w49 + 1
+    }
+    }
+    mut v50: i64 = (5 || ((7 + 10) && 42))
+    v50 -= (((7 * 5) / 1) == (v50 + (v50 < v50)))
+    mut v51: str = "{{q}}"
+    mut v52: i64 = (v50 % 2)
+    mut v53: i64 = (((v50 == v50) < 7) % 5)
+    mut w54: i64 = 0
+    while w54 < 3 {
+        w54 = w54 + 1
+    }
+    mut v55: i64 = (((v52 % 3) || (v50 > v50)) * ((v50 > v50) != v50))
+    print(helper(21))
+    0
+}

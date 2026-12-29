@@ -152,7 +152,7 @@ printf 'flint-signatures 2\n'                                                   
 printf 'flint-signatures 1\nfn show () (str) i64\n'                             > "$TMPD/e0286.sig"
 printf 'flint-signatures 1\nfn show () () -> i64\nfn main () () -> i64\n'       > "$TMPD/e0287.sig"
 printf 'flint-signatures 1\nfn show (T) (str) -> i64\nfn main () () -> i64\n'   > "$TMPD/e0288.sig"
-printf 'flint-signatures 1\nfn show () ([f64]) -> i64\nfn main () () -> i64\n'  > "$TMPD/e0289.sig"
+printf 'flint-signatures 1\nfn show () (ref) -> i64\nfn main () () -> i64\n'  > "$TMPD/e0289.sig"
 err_case() { # code sigfile
   out="$("$E" "$TMPD/err.sexp" "$TMPD/err.ll" --signatures "$2" 2>&1)"
   rc=$?

@@ -13,8 +13,9 @@ note_fail() { echo "FAIL $1"; fail=1; }
 python3 tests/fixtures/gen_data_fixtures.py tests/fixtures >/dev/null || note_fail "gen_data_fixtures"
 python3 tests/fixtures/gen_models_fixtures.py tests/fixtures >/dev/null 2>&1 || note_fail "gen_models_fixtures"
 python3 tests/fixtures/gen_infer_fixtures.py tests/fixtures >/dev/null 2>&1 || note_fail "gen_infer_fixtures"
+python3 tests/fixtures/gen_pt_fixture.py tests/fixtures >/dev/null 2>&1 || note_fail "gen_pt_fixture"
 
-SRCS="runtime/flint_tensor.c runtime/flint_blas.c runtime/flint_metal.c runtime/flint_graph.c runtime/flint_nn.c runtime/runtime.c runtime/flint_aegis.c runtime/flint_json.c runtime/flint_data.c runtime/flint_media.c runtime/flint_parquet.c runtime/flint_bpe.c runtime/flint_sched.c runtime/flint_crypto.c runtime/flint_models.c runtime/flint_formats.c runtime/flint_infer.c"
+SRCS="runtime/flint_tensor.c runtime/flint_blas.c runtime/flint_metal.c runtime/flint_graph.c runtime/flint_nn.c runtime/runtime.c runtime/flint_aegis.c runtime/flint_json.c runtime/flint_data.c runtime/flint_media.c runtime/flint_parquet.c runtime/flint_bpe.c runtime/flint_sched.c runtime/flint_crypto.c runtime/flint_models.c runtime/flint_formats.c runtime/flint_value.c runtime/flint_infer.c"
 
 # ---- fuzz harness (ASan+UBSan): deterministic mutation replay ----
 echo "== fuzz replay (binary parsers) =="
@@ -79,7 +80,7 @@ rm -rf "$B9_DIR"
 
 # ---- source audits: no python / shell in Batch 7-9 runtime libs ----
 echo "== source audits =="
-AUDIT_FILES="runtime/flint_data.c runtime/flint_media.c runtime/flint_parquet.c runtime/flint_bpe.c runtime/flint_sched.c runtime/flint_models.c runtime/flint_infer.c runtime/flint_formats.c runtime/flint_crypto.c"
+AUDIT_FILES="runtime/flint_data.c runtime/flint_media.c runtime/flint_parquet.c runtime/flint_bpe.c runtime/flint_sched.c runtime/flint_models.c runtime/flint_infer.c runtime/flint_formats.c runtime/flint_value.c runtime/flint_crypto.c"
 if grep -nE '"python|python3|popen\(|system\(' $AUDIT_FILES; then
   note_fail "python/shell usage in Batch 7-9 runtime"
 else

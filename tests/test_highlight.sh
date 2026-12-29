@@ -48,7 +48,7 @@ if ! hl "$WORK/does-not-exist-$$.fl" >/dev/null 2>&1; then ok "missing file fail
 [ -f editors/vim/ftdetect/flint.vim ] && ok "vim filetype detection" || bad "vim filetype detection"
 grep -q "vim.lsp.start" editors/neovim/flint.lua && ok "neovim LSP setup" || bad "neovim LSP setup"
 if command -v nano >/dev/null 2>&1; then
-    if nano -f editors/nano/flint.nanorc -z 2>/dev/null | grep -q Flint; then
+    if TERM=xterm nano -f editors/nano/flint.nanorc -z 2>/dev/null | grep -q Flint; then
         ok "nano parses the Flint syntax"
     else
         bad "nano parses the Flint syntax"

@@ -27,6 +27,9 @@ SEED_FILES = [
     ("model", "tiny_whisper/model.safetensors"),
     ("model", "tiny_unet/model.safetensors"),
     ("onnx", "tiny_gemm.onnx"),
+    ("pytorch", "tiny_pt_small.pt"),
+    ("pytorch", "tiny_pt_small_deflated.pt"),
+    ("pytorch", "tiny_llama_pt/model.pt"),
 ]
 
 def mutations(data):

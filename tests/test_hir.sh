@@ -145,5 +145,71 @@ DOUT_HIR="$(FLINT_TRACE_HIR_EMIT=1 "$FLINTC" examples/destructure_demo.fl 2>/dev
 DOUT_AST="$("$FLINTC" --no-type-check examples/destructure_demo.fl 2>/dev/null)"
 if [ "$DOUT_HIR" = "$DOUT_AST" ]; then pass=$((pass+1));
 else echo "FAIL destructure HIR/AST output drift"; fail=$((fail+1)); fi
+# Dominance (COMP-0001): temps are "%$tN", so a variable named t0 (place
+# %t0) cannot collide with its initializer temp; a place defined on both
+# arms of a branch is must-defined at the join; a loop-carried place stays
+# must-defined in the condition, body and after the loop.
+COLSRC="$TMPD/collide.fl"
+cat > "$COLSRC" <<'FL'
+fn pick(c: bool) -> i64 {
+    mut x = 0;
+    if c { x = 1; } else { x = 2; }
+    return x;
+}
+fn main() {
+    let t0 = 5;
+    mut i = 0;
+    while i < 3 { i = i + 1; }
+    print(t0 + i + pick(true) + pick(false));
+}
+FL
+CMIR="$("$FLINTC" --emit-mir "$COLSRC" 2>&1)"; rc=$?
+if [ $rc -ne 0 ]; then echo "FAIL emit-mir collide exit $rc"; fail=$((fail+1));
+elif printf '%s\n' "$CMIR" | grep -Fq -- "let %t0 = %\$t0"; then pass=$((pass+1));
+else echo "FAIL temp/place collision (let %t0 = %\$t0 missing)"; fail=$((fail+1)); fi
+VER="$("$FLINTC" --verify-mir "$COLSRC" 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && printf '%s\n' "$VER" | grep -Fq "mir verify: ok"; then pass=$((pass+1));
+else echo "FAIL verify-mir dominance/collision program"; fail=$((fail+1)); fi
+OUT="$("$FLINTC" "$COLSRC" 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && printf '%s\n' "$OUT" | grep -Fxq "11"; then pass=$((pass+1));
+else echo "FAIL collide program output (expected 11)"; fail=$((fail+1)); fi
+# SSA typing (COMP-0001): typed temps/places must be used at their type.
+# The sweep files exercise field/struct.new/call/index/ref/deref/array
+# typing and the bool-as-i64 + numeric-promotion equivalences.
+for f in tests/differential/t_typed_arrays.fl tests/t_containers.fl tests/t_strings.fl benchmarks/pi.fl prism/main.fl; do
+    VER="$("$FLINTC" --verify-mir "$f" 2>&1)"; rc=$?
+    if [ $rc -ne 0 ]; then echo "FAIL verify-mir typing $f"; echo "$VER" | tail -3; fail=$((fail+1));
+    else pass=$((pass+1)); fi
+done
+# Negative: a float index used to slip the checker (and crash codegen
+# with an LLVM assertion). The checker now rejects it with E0009 before
+# MIR/codegen; accept the MIR typing message too for unknown-base shapes.
+NEGSRC="$TMPD/negidx.fl"
+printf 'fn main() { a = [1, 2]; print(a[1.5]) }\n' > "$NEGSRC"
+VER="$("$FLINTC" --verify-mir "$NEGSRC" 2>&1)"; rc=$?
+if [ $rc -ne 0 ] && { printf '%s\n' "$VER" | grep -Fq "error[E0009]" || printf '%s\n' "$VER" | grep -Fq "index operand"; }; then pass=$((pass+1));
+else echo "FAIL verify-mir typing negative (float index)"; fail=$((fail+1)); fi
+# The same float index must be a clean E0009 in normal JIT too -- never
+# an LLVM assertion abort (SIGABRT) from the bounds-check ICmp.
+for spec in read assign slice unchecked; do
+    case $spec in
+        read)    SRCF="fn main() { a = [1, 2]; print(a[1.5]) }" ;;
+        assign)  SRCF="fn main() { a = [1, 2]; a[1.5] = 9; print(a[1]) }" ;;
+        slice)   SRCF="fn main() { a = [1, 2, 3]; print(a[0.5:2]) }" ;;
+        unchecked) SRCF="fn main() { a = [1, 2]; print(a[1.5]!) }" ;;
+    esac
+    printf '%s\n' "$SRCF" > "$TMPD/neg_$spec.fl"
+    OUT="$("$FLINTC" "$TMPD/neg_$spec.fl" 2>&1)"; rc=$?
+    if [ $rc -eq 1 ] && printf '%s\n' "$OUT" | grep -Fq "error[E0009]" &&
+       ! printf '%s\n' "$OUT" | grep -Fq "Assertion"; then pass=$((pass+1));
+    else echo "FAIL float-index clean rejection ($spec, rc=$rc)"; echo "$OUT" | head -3; fail=$((fail+1)); fi
+done
+# Valid index types still work: i64 variable, bool (i64-backed), cast.
+printf '%s\n' 'fn main() { a = [10, 20, 30]; i = 1; print(a[i]); print(a[true]); print(a[(1.9 as i64)]) }' > "$TMPD/ok_idx.fl"
+OUT="$("$FLINTC" "$TMPD/ok_idx.fl" 2>&1)"; rc=$?
+if [ $rc -eq 0 ] && [ "$OUT" = "20
+20
+20" ]; then pass=$((pass+1));
+else echo "FAIL valid index types (rc=$rc, out=$OUT)"; fail=$((fail+1)); fi
 echo "hir-gate: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

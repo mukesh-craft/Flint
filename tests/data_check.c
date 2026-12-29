@@ -649,7 +649,7 @@ int main(int argc, char** argv) {
         join(p, sizeof(p), dir, "data.csv");
         char ep[1024];
         join(ep, sizeof(ep), dir, "expected_sha256.txt");
-        int64_t en = 0;
+        size_t en = 0;
         double* dummy = NULL;
         (void)dummy;
         char* expected = read_whole(ep, &en);

@@ -121,7 +121,11 @@ fi
 if out="$(with_timeout 600 "$FLINTC" tests/t_stdlib_ext.fl 2>&1)"; then
     expect_all "JIT: encoders, Argon2id, system info" "$out" \
         "3808858755" "MZXW6YTBOI======" "hello%20world" \
-        "\$argon2id\$" "android" "stdlib-ok"
+        "\$argon2id\$" "stdlib-ok"
+    case "$out" in
+        *android*|*linux*|*macos*) ok "JIT: system platform named" ;;
+        *) bad "JIT: system platform named" "no platform token in output" ;;
+    esac
 else
     bad "JIT: tests/t_stdlib_ext.fl exits 0" "$(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
 fi

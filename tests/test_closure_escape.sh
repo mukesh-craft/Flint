@@ -42,8 +42,8 @@ emit() { # $1=file $2=out.ll
 }
 
 if emit tests_manual/t_capturing_escape.fl "$T/escape.ll"; then
-    if grep -q "flint_malloc" "$T/escape.ll"; then pass=$((pass+1));
-    else echo "FAIL escaped closure: no flint_malloc in the emitted IR"; fail=$((fail+1)); fi
+    if grep -q "flint_lambox_alloc" "$T/escape.ll"; then pass=$((pass+1));
+    else echo "FAIL escaped closure: no flint_lambox_alloc in the emitted IR"; fail=$((fail+1)); fi
 else
     echo "FAIL tests_manual/t_capturing_escape.fl (could not emit IR)"; fail=$((fail+1))
 fi
@@ -65,6 +65,93 @@ if emit "$T/inside.fl" "$T/inside.ll"; then
 else
     echo "FAIL non-escaping closure (could not emit IR)"; fail=$((fail+1))
 fi
+
+# SAFE-0002: an owned escaped box is freed when its binding dies or is
+# overwritten, so a loop creating escaping closures stays bounded.
+# Each case also pins flint_lambox_free in the emitted IR.
+check_free() { # $1=file $2=expected stdout $3=label
+    check_out "$1" "$2"
+    local ll="$T/$3.ll"
+    if emit "$1" "$ll" && grep -q "flint_lambox_free" "$ll"; then pass=$((pass+1));
+    else echo "FAIL $3: no flint_lambox_free in the emitted IR"; fail=$((fail+1)); fi
+}
+
+cat > "$T/loop_body.fl" <<'EOF'
+fn make(k: i64) -> fn(i64) -> i64 { return |x: i64| x + k }
+fn main() {
+    mut i = 0
+    mut s = 0
+    while i < 1000 {
+        f = make(i)
+        s = s + f(0)
+        i = i + 1
+    }
+    print(s)
+}
+EOF
+check_free "$T/loop_body.fl" "499500" loop_body
+
+cat > "$T/loop_global.fl" <<'EOF'
+fn make(k: i64) -> fn(i64) -> i64 { return |x: i64| x + k }
+mut g: fn(i64) -> i64 = |x: i64| x
+fn main() {
+    mut i = 0
+    while i < 1000 {
+        g = make(i)
+        i = i + 1
+    }
+    print(g(7))
+}
+EOF
+check_free "$T/loop_global.fl" "1006" loop_global
+
+cat > "$T/discarded.fl" <<'EOF'
+fn make(k: i64) -> fn(i64) -> i64 { return |x: i64| x + k }
+fn main() {
+    mut i = 0
+    while i < 1000 {
+        make(i)
+        i = i + 1
+    }
+    print(i)
+}
+EOF
+check_free "$T/discarded.fl" "1000" discarded
+
+cat > "$T/return_other.fl" <<'EOF'
+fn make(k: i64) -> fn(i64) -> i64 { return |x: i64| x + k }
+fn use(k: i64) -> i64 {
+    f = make(k)
+    return f(7)
+}
+fn main() {
+    mut i = 0
+    mut s = 0
+    while i < 1000 {
+        s = s + use(i)
+        i = i + 1
+    }
+    print(s)
+}
+EOF
+check_free "$T/return_other.fl" "506500" return_other
+
+# A capture-less (static) box freed through the same path must be a no-op:
+# the registry only releases pointers it allocated.
+cat > "$T/static_box.fl" <<'EOF'
+fn make0() -> fn(i64) -> i64 { return |x: i64| x + 1 }
+fn main() {
+    mut i = 0
+    mut s = 0
+    while i < 1000 {
+        f = make0()
+        s = s + f(i)
+        i = i + 1
+    }
+    print(s)
+}
+EOF
+check_free "$T/static_box.fl" "500500" static_box
 
 echo "closure-escape: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

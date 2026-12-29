@@ -393,6 +393,107 @@ all Flint gates pass):**
 - No-python/no-shell audit: Batch 7-9 runtime libs spawn only
   argv-exec ffmpeg/ffprobe (media) - grep gate enforces it.
 
+### Batch 10 - Tape completeness, Module/fit, DataFrame bridges, .pt + native serialization (DONE)
+- Dropout tape op (AG_DROPOUT): forward draws the mask once from the
+  runtime RNG and records it in the node extra; backward scales by
+  the same mask and checkpoint replay reuses it (seeded runs
+  reproduce bit-exactly). Conv tape (AG_CONV2D): dInput (transposed
+  conv), dWeight and dBias from operand snapshots, stride/padding
+  and no-bias supported. MAE and Huber (delta) tape losses join
+  MSE/CE/BCE (MSE also gained a tape op). All finite-difference
+  verified in tests/gradcheck.c run_batch10 (282 checks).
+- Module/fit API (keryx/api/module.fl): kx_mlp2_new/forward/fit over
+  tracked params + generic kx_model_fit(fwd: fn(ptr)->ptr, ...) for
+  custom modules written as closures - Flint's idiom for the
+  section-2 Module/fit shape (codegen still targets the real tape).
+- Optimizer-state checkpoints: versioned KXAD/KXSG files (moments,
+  velocities, hyperparams, step counter; count/size validated on
+  load before any mutation) + kx_checkpoint_save_adam/sgd in
+  train.fl. Resume is bit-identical (gradchecked). Also fixed SGD
+  add_param wiping earlier velocities, and registered the existing
+  ag_sub/ag_sum/ag_mean C wrappers for Flint.
+- DataFrame bridges (std/dataframe.fl): df_read_jsonl/df_read_parquet
+  stream the native C readers (JSONL gained first-object schema
+  alignment + header accessors in flint_data.c) with CSV-parity type
+  inference; df_train_test_split/df_split_stratified (seeded),
+  df_scale_minmax/standard/robust, df_date_features (ISO dates,
+  dow/doy). test_dataframe regression green.
+- External inference: PyTorch .pt (zip torch.save) is a tensor
+  source - STORE+DEFLATE (own inflate), bounded pickle-subset VM
+  (no callable execution), storage persistent-ids, strided tensors
+  de-interleaved, unaligned storage copied owned. tiny_llama_pt
+  logits match the safetensors oracle exactly; malformed files are
+  clean errors and ASan-fuzzed via the Batch 9 harness (pt seeds).
+  Legacy non-zip .pt and TF SavedModel remain clean errors.
+- Native model serialization: kx_save_native4 (named tensors +
+  embedded config, atomic KXCF via kx_write_native) exposed to
+  Flint (train.fl kx_model_save_native4, module.fl
+  kx_mlp2_save_native); single-file KXCF loads standalone (embedded
+  architectures[]/dims resolved from meta, KXCF record alignment
+  copied owned). pt->KXCF conversion and logits verified in gate.
+- Gate tests/test_batch10.sh PASS (ASan+UBSan C harness, gradcheck,
+  module/DataFrame/.pt/KXCF Flint demos, dataframe regression).
+### Batch 11 - Transformer training primitives + parameter registry (DONE)
+- Attention tape op (AG_ATTENTION): 2-D projections with internal
+  head split (GQA repeat supported), optional additive mask operand,
+  full dQ/dK/dV backward; RoPE tape op (AG_ROPE, interleaved pairs).
+  Graph capture rejects >3-input nodes to eager fallback (GXNode
+  in[3] bound). Finite-difference verified incl. masked/GQA/rope.
+- nn.fl: kx_attention/kx_rope/kx_causal_mask/kx_rope_tables +
+  kx_transformer_block{,_rope} (pre-norm). module.fl: kx_params
+  registry (new/add/track/zero/clip/register_adam/sgd) so custom
+  architectures scale past the fixed-4 fit slots.
+- Tiny GPT (tests/t_transformer.fl): 1 block, RoPE, tied vocab head
+  trained by next-token CE overfits an 11-token sequence (loss
+  3.34 -> 0.00018, 250 full-batch Adam steps). Gate
+  tests/test_transformer.sh PASS.
+- Root-cause bug found via the fixture: flt_srand seeded only C
+  rand(), leaving the runtime xorshift (flint_rand_f64) at its zero
+  fixed point - xavier/he fills were constant and dropout dropped
+  every element. flt_srand now seeds both streams; runtime RNG
+  default state is nonzero and zero-guarded. All gates re-run green.
+- Next candidates (not started): pooling tape op + recurrent
+  (RNN/GRU/LSTM) tape ops for full PyTorch-layer parity; named
+  registry (kx_params_add_named) feeding KXCF state_dict save/load;
+  minibatch fit helper over kx_tensor_rows; train/eval mode plumbing
+  for dropout. LibTorch backend evaluated and deferred: ATen CPU
+  matmul is BLAS underneath (already linked), while the C++ ABI pin,
+  binary size, and AOT/JIT link surface cost more than they return
+  today; revisit only behind a measured op-coverage gap. Metal
+  investment stays targeted: large fp32 GEMM already routes to BLAS
+  at the measured crossover; next gains are a fused SDPA kernel and
+  compiled-mode command batching for small-op launch overhead.
+### Batch 12 - PyTorch parity gaps + Metal SDPA/session batching (DONE)
+- Pooling tape ops (AG_MAXPOOL2D/AG_AVGPOOL2D): argmax-routed and
+  uniform backward, overlap supported, finite-difference verified.
+- Recurrent cells in nn.fl composed from tape primitives (no new C
+  ops needed): kx_rnn_cell, kx_gru_cell (PyTorch gate convention),
+  kx_lstm_cell returning [h,c]. C oracle finite differences sweep
+  every parameter element (gradcheck 801 checks). Flint BPTT smoke
+  trains all three cell types in t_batch12.fl.
+- Named registry → KXCF state_dict: kx_named_params_* in module.fl
+  over C kx_save_state_dict/kx_load_state_dict (strict by-name load
+  with shape checks and dtype conversion, duplicate-name rejection).
+- Minibatch fit: kx_model_fit_minibatch (per-batch step, grads scaled
+  1/bs, deterministic per-epoch LCG shuffle).
+- Train/eval modes: kx_train_mode/kx_eval_mode/kx_is_training
+  (process-global, fit helpers save/restore); kx_mlp2 dropout now
+  mode-aware via kx_mlp2_set_dropout + kx_mlp2_train/eval.
+- Metal fused SDPA: new kx_sdpa2d_f32 kernel (online softmax,
+  GQA-aware, additive mask) behind flint_metal_attention; tape
+  attention forward uses it for all-f32 operands, CPU fallback and
+  CPU tape backward unchanged. Verified vs CPU oracle in
+  batch12_check (f32 tolerance 2e-3).
+- Metal session command batching: kx_metal_batch_begin/end route a
+  run of host-pointer ops onto one retained command buffer with
+  deferred copybacks and held (non-pooled) buffers - one commit+wait
+  total. All 21 copyback sites converted to copyBackLocked. Proven
+  in batch12_check (16 independent matmuls, results exact vs CPU).
+  Remaining: graph executor slot tensors are host tensors, so
+  dependent-chain batching there still needs device-resident slots
+  (executor rewrite); session API is the enabling layer and is
+  correct today for independent-op runs.
+- Gate tests/test_batch12.sh PASS.
 ## Section 11 structure mapping
 api/->B3/B5, core/{tensor,autograd,graph,types}->B3/B4/B6,
 compiler/->B6, runtime/{scheduler,executor,memory}->B3/B6,

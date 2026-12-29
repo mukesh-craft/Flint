@@ -1,0 +1,48 @@
+struct Pt {
+    x: i64,
+    y: i64
+}
+enum Opt {
+    None,
+    Some(i64)
+}
+enum Color {
+    Red,
+    Green
+}
+
+fn helper(n: i64) -> i64 {
+    helper2 = n * 2
+    helper2 + 1
+}
+fn main() -> i64 {
+    print((7 != ((7 - 1) % 2)))
+    print("{{q}}")
+    mut v1: str = "a"
+    mut v2: i64 = ((10 > (5 > 100)) - ((10 / 1) || 2))
+    mut s4: i64 = 0
+    for i3 in 0..4 {
+        s4 = s4 + i3
+    }
+    mut v5: i64 = (((v2 != v2) != (5 == v2)) == ((v2 % 3) * 10))
+    mut v6: i64 = v2
+    mut v7: i64 = (v5 - (v6 - (0 > 5)))
+    mut w8: i64 = 0
+    while w8 < 3 {
+        w8 = w8 + 1
+    }
+    mut w9: i64 = 0
+    while w9 < 3 {
+        w9 = w9 + 1
+    }
+    mut s11: i64 = 0
+    for i10 in 5..8 {
+        s11 = s11 + i10
+    }
+    mut w12: i64 = 0
+    while w12 < 3 {
+        w12 = w12 + 1
+    }
+    print(helper(21))
+    0
+}

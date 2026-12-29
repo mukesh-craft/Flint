@@ -191,9 +191,21 @@ def pipeline_run(doc_path, tag):
     if rc != 0: return -1, "merge failed"
     rc, out = run([os.path.join(SELF, "emit.0"), mg, ll], timeout=600)
     if rc != 0: return -1, f"emit failed: {out[:200]!r}"
-    rc, out = run(["clang", "-O2", ll, "runtime/runtime.c", "runtime/flint_aegis.c",
-                   "flint_value.o", "flint_math.o", "flint_tensor.o", "flint_blas.o", "flint_std.o",
-                   "-lsqlite3", "-lcurl", "-lm", "-o", binp], timeout=300)
+    link_cmd = ["clang", "-O2", ll, "runtime/runtime.c", "runtime/flint_aegis.c",
+                "flint_value.o", "flint_math.o", "flint_tensor.o", "flint_blas.o", "flint_nn.o", "flint_std.o",
+                "-lsqlite3", "-lcurl", "-lm", "-o", binp]
+    if sys.platform == "darwin":
+        # flint_blas.o probes cblas via Accelerate and flint_tensor.o
+        # references the Metal backend entry points; the Linux shapes
+        # (-lopenblas / weak symbols resolved by the C++ link logic) do
+        # not exist here, so name the objects and frameworks directly.
+        link_cmd[5:5] = ["flint_metal.o", "kx_metal.o"]
+        # kx_metal.o is Objective-C++: resolve its std:: symbols from
+        # libc++ without switching the driver (clang++ would recompile
+        # the .c runtime files as C++).
+        link_cmd += ["-framework", "Accelerate", "-framework", "Metal",
+                     "-framework", "Foundation", "-lc++"]
+    rc, out = run(link_cmd, timeout=300)
     if rc != 0: return -1, f"link failed: {out[:200]!r}"
     return run([binp, doc_path], timeout=60)
 

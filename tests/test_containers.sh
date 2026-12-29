@@ -143,8 +143,8 @@ rc=$?
 if [ "$rc" -eq 0 ]; then
     fail=$((fail+1)); echo "FAIL: i64 assigned into [str] accepted (expected compile-time rejection)"
 else
-    check "i64 into [str] rejected with E0010" "yes" \
-        "$(grep -q 'E0010' "$T/bad2.err" && echo yes || echo no)"
+    check "i64 into [str] rejected with E0330" "yes" \
+        "$(grep -q 'E0330' "$T/bad2.err" && echo yes || echo no)"
 fi
 
 echo "containers: $pass passed, $fail failed"

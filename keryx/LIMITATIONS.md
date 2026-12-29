@@ -7,9 +7,12 @@ the batch/section where each was recorded. Wording follows PLAN.md.
 
 ## API contract (section 2)
 
-- The section-2 API (import keryx as kx; kx.nn/kx.optim/kx.data/
-  kx.models/kx.quant/kx.infer, model.fit/generate, custom
-  kx.nn.Module subclasses) is a target, not yet existing.
+- The section-2 namespace form (import keryx as kx; kx.nn/kx.optim/
+  kx.data/kx.models/kx.quant/kx.infer, model.generate) is a target,
+  not yet existing. Batch 10 landed the Module/fit half in Flint
+  idiom (keryx/api/module.fl: kx_mlp2_new/kx_mlp2_fit and generic
+  kx_model_fit over fn(ptr)->ptr forwards); Flint has no classes or
+  methods, so custom modules are closures over tracked tensors.
 
 ## Batch 1 - Metal foundation
 
@@ -56,14 +59,15 @@ the batch/section where each was recorded. Wording follows PLAN.md.
 
 ## Batch 5 - NN, optimizers, training
 
-- Documented gaps: dropout tape op and conv tape backward (forwards
-  exist non-tape in flint_nn; tape versions land with Batch 6/8),
-  activation checkpointing (Batch 6 graph/memory), optimizer-state
-  checkpointing (weights-only resume is the documented behaviour),
-  Metal LN backward kernel (Batch 9 perf), recurrent/attention module
-  compositions (Batch 8 model builds over these primitives).
-  LN/RMSNorm/softmax/CE backward rules are CPU tape rules; their f32
-  forwards already run on Metal kernels from Batch 1/2.
+- Remaining gaps: Metal LN backward kernel (Batch 9 perf). Pooling
+  tape ops, recurrent cells (RNN/GRU/LSTM), named state_dict
+  save/load, minibatch fit, and train/eval modes all landed in
+  Batch 12. Graph-executor command batching for dependent chains
+  still needs device-resident executor slots (Metal session batching
+  API landed in Batch 12 for independent-op runs). LN/RMSNorm/softmax/CE backward rules are CPU
+  tape rules; their f32 forwards already run on Metal kernels from
+  Batch 1/2. (Resolved in Batch 10: dropout tape op, conv tape
+  backward, MAE/Huber/MSE tape losses, optimizer-state checkpoints.)
 
 ## Batch 6 - Compiler + memory planner
 
@@ -86,6 +90,10 @@ the batch/section where each was recorded. Wording follows PLAN.md.
   - device= param is validated but Metal is auto-selected when present
     (FLINT_DEVICE env governs Flint tensor dispatch).
 - DeepSeek (MLA) and GGUF stacked-expert MoE are clear errors.
+- PyTorch .pt is supported only as zip torch.save (STORE/DEFLATE,
+  pickle-subset VM, typed storages); legacy non-zip .pt, TorchScript
+  archives, quantized/meta/sparse tensors, and TensorFlow SavedModel
+  checkpoints are clean errors (convert to safetensors/ONNX first).
 - ASan harness runs with leak check off for intentional process caches.
 
 ## Batch 8 - Data, tokenizers, model ecosystem

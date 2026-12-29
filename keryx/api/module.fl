@@ -1,0 +1,546 @@
+# keryx/api/module.fl - Keryx Module / fit API (Batch 10).
+#
+# Import as: import "keryx.api.module"   (also imports nothing itself:
+# pair with keryx.api.nn / .train / .optim in user code as needed).
+#
+# Flint has no classes or methods, so the section-2 Module/fit shape is
+# expressed in the language's own idioms, over the same eager tape:
+#
+#   * A module is a handle (ptr): a FlintValue array of parameter-tensor
+#     handles [w1, b1, w2, b2] built by kx_mlp2_new. Accessors
+#     kx_mlp2_w1(h) ... return the tensors; register them with an
+#     optimizer via ag_grad_id (kx_mlp2_new tracks them).
+#   * forward is a plain function: kx_mlp2_forward(h, x) for the
+#     built-in 2-layer MLP, or any user fn(ptr) -> ptr (a lambda
+#     capturing the parameters works and is the custom-module form):
+#
+#       fwd = |x: ptr| kx_mlp2(x, w1, b1, w2, b2)
+#       loss = kx_model_fit(fwd, xs, ys, 200, 0, 1.0,
+#                           w1, b1, w2, b2, opt, 0)
+#
+#   * fit loops epochs x rows, zeroing grads, differentiating the
+#     chosen loss (0 mse, 1 mae, 2 huber(delta), 3 cross_entropy),
+#     and stepping Adam (opt_kind 0) or SGD (1). It returns the mean
+#     loss of the final epoch. Unused parameter slots take 0.
+#
+# Dropout: kx_mlp2_fit applies ag_dropout after the hidden activation
+# when dropout_p > 0 (training only); kx_mlp2_predict never drops.
+
+# Batch 12: train/eval mode (process-global, like torch's module
+# flag). fit helpers set training mode on entry and restore the
+# previous mode on exit. Dropout-aware forwards consult kx_is_training.
+mut _kx_training: i64 = 1
+
+fn kx_is_training() -> i64 {
+    _kx_training
+}
+
+fn kx_train_mode() -> i64 {
+    prev = _kx_training
+    _kx_training = 1
+    prev
+}
+
+fn kx_eval_mode() -> i64 {
+    prev = _kx_training
+    _kx_training = 0
+    prev
+}
+
+fn _kx_track4(p1: ptr, p2: ptr, p3: ptr, p4: ptr) -> i64 {
+    if p1 != 0 {
+        ag_track_tensor(p1)
+    }
+    if p2 != 0 {
+        ag_track_tensor(p2)
+    }
+    if p3 != 0 {
+        ag_track_tensor(p3)
+    }
+    if p4 != 0 {
+        ag_track_tensor(p4)
+    }
+    0
+}
+
+fn _kx_zero4(p1: ptr, p2: ptr, p3: ptr, p4: ptr) -> i64 {
+    if p1 != 0 {
+        ag_zero_grad(ag_grad_id(p1))
+    }
+    if p2 != 0 {
+        ag_zero_grad(ag_grad_id(p2))
+    }
+    if p3 != 0 {
+        ag_zero_grad(ag_grad_id(p3))
+    }
+    if p4 != 0 {
+        ag_zero_grad(ag_grad_id(p4))
+    }
+    0
+}
+
+fn _kx_step(opt: ptr, opt_kind: i64) -> i64 {
+    if opt_kind == 0 {
+        adam_step(opt)
+    } elif opt_kind == 1 {
+        sgd_step(opt)
+    } else {
+        panic("kx fit: opt_kind must be 0 (adam) or 1 (sgd)")
+    }
+    0
+}
+
+fn _kx_loss(pred: ptr, target: ptr, loss_kind: i64, delta: f64) -> ptr {
+    if loss_kind == 0 {
+        return ag_mse(pred, target)
+    } elif loss_kind == 1 {
+        return ag_mae(pred, target)
+    } elif loss_kind == 2 {
+        return ag_huber(pred, target, delta)
+    } elif loss_kind == 3 {
+        return ag_cross_entropy(pred, target)
+    }
+    panic("kx fit: loss_kind must be 0 mse, 1 mae, 2 huber, 3 cross_entropy")
+    pred
+}
+
+fn _kx_row(t: ptr, row: i64, cols: i64) -> ptr {
+    r = flt_create_2d(1, cols)
+    mut j: i64 = 0
+    while j < cols {
+        flt_set(r, j, flt_get(t, row * cols + j))
+        j = j + 1
+    }
+    r
+}
+
+# Generic fit over a user forward fn(ptr) -> ptr. xs is (n, in), ys is
+# (n, out); rows are fed one at a time. Returns the final-epoch mean
+# loss. p1..p4 are the parameters to zero each step (0 = unused); the
+# forward fn must close over (or otherwise use) the tracked tensors.
+fn kx_model_fit(fwd: fn(ptr) -> ptr, xs: ptr, ys: ptr, epochs: i64, loss_kind: i64, delta: f64, p1: ptr, p2: ptr, p3: ptr, p4: ptr, opt: ptr, opt_kind: i64) -> f64 {
+    if xs == 0 || ys == 0 || epochs < 1 {
+        panic("kx_model_fit: bad xs/ys/epochs")
+    }
+    prev_mode = kx_train_mode()
+    n = flt_shape(xs, 0)
+    n_in = flt_shape(xs, 1)
+    n_out = flt_shape(ys, 1)
+    mut mean_loss: f64 = 0.0
+    mut ep: i64 = 0
+    while ep < epochs {
+        mut epoch_loss: f64 = 0.0
+        mut i: i64 = 0
+        while i < n {
+            _kx_zero4(p1, p2, p3, p4)
+            x = _kx_row(xs, i, n_in)
+            y = _kx_row(ys, i, n_out)
+            pred = fwd(x)
+            loss = _kx_loss(pred, y, loss_kind, delta)
+            epoch_loss = epoch_loss + flt_get(loss, 0)
+            ag_backward(ag_grad_id(loss))
+            _kx_step(opt, opt_kind)
+            i = i + 1
+        }
+        mean_loss = epoch_loss / (n * 1.0)
+        ep = ep + 1
+    }
+    if prev_mode == 1 {
+        kx_train_mode()
+    } else {
+        kx_eval_mode()
+    }
+    mean_loss
+}
+
+# ---- built-in 2-layer MLP module -------------------------------------------
+
+# Creates Xavier-initialised parameters (in->hid->out), tracks them
+# with the tape, and returns the module handle. Register the handle's
+# tensors with your optimizer (ag_grad_id(kx_mlp2_w1(h)) etc.).
+fn kx_mlp2_new(n_in: i64, n_hid: i64, n_out: i64) -> ptr {
+    w1 = flt_create_2d(n_in, n_hid)
+    b1 = flt_create_2d(1, n_hid)
+    w2 = flt_create_2d(n_hid, n_out)
+    b2 = flt_create_2d(1, n_out)
+    flt_xavier_uniform(w1, 1.0)
+    flt_xavier_uniform(w2, 1.0)
+    flt_fill(b1, 0.0)
+    flt_fill(b2, 0.0)
+    _kx_track4(w1, b1, w2, b2)
+    h = value_arr()
+    value_arr_add(h, value_i64(ptr_to_int(w1)))
+    value_arr_add(h, value_i64(ptr_to_int(b1)))
+    value_arr_add(h, value_i64(ptr_to_int(w2)))
+    value_arr_add(h, value_i64(ptr_to_int(b2)))
+    value_arr_add(h, value_f64(0.0))
+    h
+}
+
+fn kx_mlp2_w1(h: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(h, 0), 0))
+}
+
+fn kx_mlp2_b1(h: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(h, 1), 0))
+}
+
+fn kx_mlp2_w2(h: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(h, 2), 0))
+}
+
+fn kx_mlp2_b2(h: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(h, 3), 0))
+}
+
+fn kx_mlp2_dropout(h: ptr) -> f64 {
+    value_as_f64(value_at(h, 4), 0.0)
+}
+
+fn kx_mlp2_set_dropout(h: ptr, p: f64) -> ptr {
+    value_arr_set(h, 4, value_f64(p))
+    h
+}
+
+fn kx_mlp2_train(h: ptr) -> ptr {
+    kx_train_mode()
+    h
+}
+
+fn kx_mlp2_eval(h: ptr) -> ptr {
+    kx_eval_mode()
+    h
+}
+
+fn kx_mlp2_forward(h: ptr, x: ptr) -> ptr {
+    mut hidden = ag_gelu(ag_add(ag_matmul(x, kx_mlp2_w1(h)), kx_mlp2_b1(h)))
+    dp = kx_mlp2_dropout(h)
+    if kx_is_training() == 1 && dp > 0.0 {
+        hidden = ag_dropout(hidden, dp)
+    }
+    ag_add(ag_matmul(hidden, kx_mlp2_w2(h)), kx_mlp2_b2(h))
+}
+
+# Forward with training-time dropout on the hidden layer (dropped when
+# dropout_p <= 0). kx_mlp2_forward above is the eval-mode prediction.
+fn kx_mlp2_forward_train(h: ptr, x: ptr, dropout_p: f64) -> ptr {
+    mut hidden = ag_gelu(ag_add(ag_matmul(x, kx_mlp2_w1(h)), kx_mlp2_b1(h)))
+    if dropout_p > 0.0 {
+        hidden = ag_dropout(hidden, dropout_p)
+    }
+    ag_add(ag_matmul(hidden, kx_mlp2_w2(h)), kx_mlp2_b2(h))
+}
+
+fn kx_mlp2_predict(h: ptr, x: ptr) -> ptr {
+    kx_mlp2_forward(h, x)
+}
+
+# fit for the built-in MLP handle. Returns the final-epoch mean loss.
+fn kx_mlp2_fit(h: ptr, xs: ptr, ys: ptr, epochs: i64, loss_kind: i64, delta: f64, dropout_p: f64, opt: ptr, opt_kind: i64) -> f64 {
+    if xs == 0 || ys == 0 || epochs < 1 {
+        panic("kx_mlp2_fit: bad xs/ys/epochs")
+    }
+    w1 = kx_mlp2_w1(h)
+    b1 = kx_mlp2_b1(h)
+    w2 = kx_mlp2_w2(h)
+    b2 = kx_mlp2_b2(h)
+    n = flt_shape(xs, 0)
+    n_in = flt_shape(xs, 1)
+    n_out = flt_shape(ys, 1)
+    mut mean_loss: f64 = 0.0
+    mut ep: i64 = 0
+    while ep < epochs {
+        mut epoch_loss: f64 = 0.0
+        mut i: i64 = 0
+        while i < n {
+            _kx_zero4(w1, b1, w2, b2)
+            x = _kx_row(xs, i, n_in)
+            y = _kx_row(ys, i, n_out)
+            pred = kx_mlp2_forward_train(h, x, dropout_p)
+            loss = _kx_loss(pred, y, loss_kind, delta)
+            epoch_loss = epoch_loss + flt_get(loss, 0)
+            ag_backward(ag_grad_id(loss))
+            _kx_step(opt, opt_kind)
+            i = i + 1
+        }
+        mean_loss = epoch_loss / (n * 1.0)
+        ep = ep + 1
+    }
+    mean_loss
+}
+
+# Save the MLP as a native KXCF model package (named w1/b1/w2/b2 +
+# embedded config JSON) loadable via kx_load. Returns 1 on success.
+fn kx_mlp2_save_native(h: ptr, path: str, config_json: str) -> i64 {
+    kx_save_native4(path, config_json, "w1", kx_mlp2_w1(h), "b1", kx_mlp2_b1(h), "w2", kx_mlp2_w2(h), "b2", kx_mlp2_b2(h))
+}
+
+# Release the module handle's FlintValue tree (parameters are NOT
+# destroyed: they may be shared or checkpoint-saved afterwards).
+fn kx_mlp2_handle_free(h: ptr) -> void {
+    value_free(h)
+}
+
+# ---- parameter registry (Batch 11) ---------------------------------------
+# Arbitrary architectures have arbitrary parameter counts; the fit
+# helpers above take fixed slots for their common cases. A registry
+# is a FlintValue array of parameter tensor handles with bulk
+# track/zero/clip/register operations, so custom modules (transformer
+# blocks, user architectures) scale past 4 parameters:
+#
+#   reg = kx_params_new()
+#   kx_params_add(reg, wq)
+#   kx_params_add(reg, wk)
+#   ...
+#   kx_params_track(reg)
+#   kx_params_register_adam(reg, opt)
+#   ... in the loop: kx_params_zero(reg), backward,
+#       kx_params_clip(reg, 1.0), adam_step(opt)
+
+fn kx_params_new() -> ptr {
+    value_arr()
+}
+
+fn kx_params_add(reg: ptr, t: ptr) -> ptr {
+    value_arr_add(reg, value_i64(ptr_to_int(t)))
+    reg
+}
+
+fn kx_params_count(reg: ptr) -> i64 {
+    value_len(reg)
+}
+
+fn kx_params_at(reg: ptr, i: i64) -> ptr {
+    int_to_ptr(value_as_i64(value_at(reg, i), 0))
+}
+
+fn kx_params_track(reg: ptr) -> i64 {
+    mut i: i64 = 0
+    while i < value_len(reg) {
+        t = kx_params_at(reg, i)
+        if ag_grad_id(t) < 0 {
+            ag_track_tensor(t)
+        }
+        i = i + 1
+    }
+    value_len(reg)
+}
+
+fn kx_params_zero(reg: ptr) -> i64 {
+    mut i: i64 = 0
+    while i < value_len(reg) {
+        ag_zero_grad(ag_grad_id(kx_params_at(reg, i)))
+        i = i + 1
+    }
+    0
+}
+
+# Global-norm clipping over the whole registry. Returns pre-clip norm.
+fn kx_params_clip(reg: ptr, max_norm: f64) -> f64 {
+    mut total: f64 = 0.0
+    mut i: i64 = 0
+    while i < value_len(reg) {
+        n = ag_grad_norm(kx_params_at(reg, i))
+        total = total + n * n
+        i = i + 1
+    }
+    total = sqrt(total)
+    if total > max_norm {
+        s = max_norm / total
+        mut j: i64 = 0
+        while j < value_len(reg) {
+            ag_grad_scale(kx_params_at(reg, j), s)
+            j = j + 1
+        }
+    }
+    total
+}
+
+fn kx_params_register_adam(reg: ptr, opt: ptr) -> i64 {
+    mut i: i64 = 0
+    while i < value_len(reg) {
+        t = kx_params_at(reg, i)
+        adam_add_param(opt, ag_grad_id(t), flt_size(t))
+        i = i + 1
+    }
+    0
+}
+
+fn kx_params_register_sgd(reg: ptr, opt: ptr) -> i64 {
+    mut i: i64 = 0
+    while i < value_len(reg) {
+        t = kx_params_at(reg, i)
+        sgd_add_param(opt, ag_grad_id(t), flt_size(t))
+        i = i + 1
+    }
+    0
+}
+
+# Release the registry array (parameter tensors are NOT destroyed).
+fn kx_params_free(reg: ptr) -> void {
+    value_free(reg)
+}
+
+# ---- named registry + state_dict (Batch 12) ------------------------------
+# A named registry is [names_arr, tensors_arr]: parallel FlintValue
+# arrays. Track/zero/clip/register delegate to the tensor array;
+# save/load go through the KXCF state_dict C API (strict by name).
+
+fn kx_named_params_new() -> ptr {
+    out = value_arr()
+    value_arr_add(out, value_arr())
+    value_arr_add(out, value_arr())
+    out
+}
+
+fn kx_named_names(reg: ptr) -> ptr {
+    value_at(reg, 0)
+}
+
+fn kx_named_tensors(reg: ptr) -> ptr {
+    value_at(reg, 1)
+}
+
+fn kx_named_add(reg: ptr, name: str, t: ptr) -> ptr {
+    value_arr_add(kx_named_names(reg), value_str(name))
+    value_arr_add(kx_named_tensors(reg), value_i64(ptr_to_int(t)))
+    reg
+}
+
+fn kx_named_count(reg: ptr) -> i64 {
+    value_len(kx_named_tensors(reg))
+}
+
+fn kx_named_at(reg: ptr, i: i64) -> ptr {
+    kx_params_at(kx_named_tensors(reg), i)
+}
+
+fn kx_named_name_at(reg: ptr, i: i64) -> str {
+    value_as_str(value_at(kx_named_names(reg), i), "")
+}
+
+fn kx_named_track(reg: ptr) -> i64 {
+    kx_params_track(kx_named_tensors(reg))
+}
+
+fn kx_named_zero(reg: ptr) -> i64 {
+    kx_params_zero(kx_named_tensors(reg))
+}
+
+fn kx_named_clip(reg: ptr, max_norm: f64) -> f64 {
+    kx_params_clip(kx_named_tensors(reg), max_norm)
+}
+
+fn kx_named_register_adam(reg: ptr, opt: ptr) -> i64 {
+    kx_params_register_adam(kx_named_tensors(reg), opt)
+}
+
+fn kx_named_register_sgd(reg: ptr, opt: ptr) -> i64 {
+    kx_params_register_sgd(kx_named_tensors(reg), opt)
+}
+
+fn kx_params_save_state_dict(reg: ptr, path: str, config_json: str) -> i64 {
+    kx_save_state_dict(path, config_json, kx_named_names(reg), kx_named_tensors(reg))
+}
+
+# Returns loaded count, or -1 on any mismatch (strict, like torch).
+fn kx_params_load_state_dict(reg: ptr, path: str) -> i64 {
+    kx_load_state_dict(path, kx_named_names(reg), kx_named_tensors(reg))
+}
+
+fn kx_named_params_free(reg: ptr) -> void {
+    value_free(reg)
+}
+
+# ---- minibatch fit (Batch 12) ---------------------------------------------
+# Like kx_model_fit but steps once per mini-batch: gradients
+# accumulate over the batch (scaled by 1/batch_size), then one
+# clip-free step. Rows are reshuffled each epoch (deterministic
+# LCG, same sequence every run for a given shuffle_seed).
+
+fn _kx_shuffle_idx(n: i64, seed: i64) -> ptr {
+    v = vec_new()
+    mut i: i64 = 0
+    while i < n {
+        vec_push(v, i)
+        i = i + 1
+    }
+    mut st: i64 = seed % 2147483648
+    if st <= 0 {
+        st = st + 2147483647
+    }
+    mut a: i64 = n - 1
+    while a > 0 {
+        st = (st * 1103515245 + 12345) % 2147483648
+        if st < 0 {
+            st = st + 2147483648
+        }
+        j = st % (a + 1)
+        tmp = vec_get(v, a)
+        vec_set(v, a, vec_get(v, j))
+        vec_set(v, j, tmp)
+        a = a - 1
+    }
+    v
+}
+
+fn kx_model_fit_minibatch(fwd: fn(ptr) -> ptr, xs: ptr, ys: ptr, epochs: i64, batch_size: i64, loss_kind: i64, delta: f64, shuffle_seed: i64, p1: ptr, p2: ptr, p3: ptr, p4: ptr, opt: ptr, opt_kind: i64) -> f64 {
+    if xs == 0 || ys == 0 || epochs < 1 || batch_size < 1 {
+        panic("kx_model_fit_minibatch: bad xs/ys/epochs/batch_size")
+    }
+    prev_mode = kx_train_mode()
+    n = flt_shape(xs, 0)
+    n_in = flt_shape(xs, 1)
+    n_out = flt_shape(ys, 1)
+    mut mean_loss: f64 = 0.0
+    mut ep: i64 = 0
+    while ep < epochs {
+        idxs = _kx_shuffle_idx(n, shuffle_seed + ep * 7919)
+        mut epoch_loss: f64 = 0.0
+        mut start: i64 = 0
+        while start < n {
+            mut bs: i64 = batch_size
+            if start + bs > n {
+                bs = n - start
+            }
+            _kx_zero4(p1, p2, p3, p4)
+            mut bi: i64 = 0
+            while bi < bs {
+                row = vec_get(idxs, start + bi)
+                x = _kx_row(xs, row, n_in)
+                y = _kx_row(ys, row, n_out)
+                pred = fwd(x)
+                loss = _kx_loss(pred, y, loss_kind, delta)
+                epoch_loss = epoch_loss + flt_get(loss, 0)
+                ag_backward(ag_grad_id(loss))
+                bi = bi + 1
+            }
+            scale = 1.0 / (bs * 1.0)
+            if p1 != 0 {
+                ag_grad_scale(p1, scale)
+            }
+            if p2 != 0 {
+                ag_grad_scale(p2, scale)
+            }
+            if p3 != 0 {
+                ag_grad_scale(p3, scale)
+            }
+            if p4 != 0 {
+                ag_grad_scale(p4, scale)
+            }
+            _kx_step(opt, opt_kind)
+            start = start + bs
+        }
+        mean_loss = epoch_loss / (n * 1.0)
+        vec_free(idxs)
+        ep = ep + 1
+    }
+    if prev_mode == 1 {
+        kx_train_mode()
+    } else {
+        kx_eval_mode()
+    }
+    mean_loss
+}
+
+

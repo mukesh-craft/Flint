@@ -8,8 +8,11 @@
 # lists are fixed-arity (Flint has no variadic tensor lists); pass 0 for
 # unused slots. Checkpoints use the FLWT weight format (flt_weights_*):
 # save writes path.tmp then renames atomically; resume loads by index.
-# Optimizer moments are NOT part of a checkpoint (weights-only resume);
-# fresh optimizer state on resume is the documented behaviour.
+# Batch 10: full checkpoints also persist optimizer state to
+# path + ".opt" (Adam "KXAD" / SGD "KXSG" via kx_*_save_state in
+# optim.fl) alongside the FLWT weights, so resume continues the
+# moment estimates and step counter instead of restarting them.
+# Load validates parameter count/sizes before restoring anything.
 
 fn kx_zero_grads4(p1: ptr, p2: ptr, p3: ptr, p4: ptr) -> i64 {
     if p1 != 0 {
@@ -88,3 +91,38 @@ fn kx_checkpoint_load(path: str, index: i64) -> ptr {
 fn kx_checkpoint_count(path: str) -> i64 {
     flt_weights_count(path)
 }
+
+# Full checkpoint: FLWT weights at path plus Adam state at
+# path + ".opt". Returns 1 only if both writes succeed. The caller
+# must track/register the same parameters (same order) on resume.
+fn kx_checkpoint_save_adam(path: str, a: ptr, b: ptr, c: ptr, d: ptr, opt: ptr) -> i64 {
+    if kx_checkpoint_save4(path, a, b, c, d) != 1 {
+        return 0
+    }
+    adam_save_state(path + ".opt", opt)
+}
+
+fn kx_checkpoint_load_adam_opt(path: str, opt: ptr) -> i64 {
+    adam_load_state(path + ".opt", opt)
+}
+
+# Full checkpoint with SGD state (path + ".opt").
+fn kx_checkpoint_save_sgd(path: str, a: ptr, b: ptr, c: ptr, d: ptr, opt: ptr) -> i64 {
+    if kx_checkpoint_save4(path, a, b, c, d) != 1 {
+        return 0
+    }
+    sgd_save_state(path + ".opt", opt)
+}
+
+fn kx_checkpoint_load_sgd_opt(path: str, opt: ptr) -> i64 {
+    sgd_load_state(path + ".opt", opt)
+}
+
+# Native model serialization (Batch 10): one atomic KXCF file with
+# named tensors + embedded config JSON - the package kx_load reads
+# back standalone (no sidecar config.json needed). Fixed 4 slots
+# like the checkpoint helpers; an empty name slot is skipped.
+fn kx_model_save_native4(path: str, config_json: str, n1: str, t1: ptr, n2: str, t2: ptr, n3: str, t3: ptr, n4: str, t4: ptr) -> i64 {
+    kx_save_native4(path, config_json, n1, t1, n2, t2, n3, t3, n4, t4)
+}
+

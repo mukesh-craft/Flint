@@ -89,6 +89,13 @@ int kx_metal_matmul_f16(uint32_t M, uint32_t K, uint32_t N,
 
 // Flash-style attention. Q/K/V/O: [BH, S, D] contiguous. scale<=0 means
 // 1/sqrt(D). D must be <= 128 (returns 0 otherwise, caller falls back).
+// Batch 12: 2-D SDPA matching the tape attention op. Q/O (Tq,Dq),
+// K/V (Tk,Dk), head_dim splits both (GQA repeat), optional additive
+// mask (Tq,Tk) or NULL. head_dim <= 128. Fused flash-style online
+// softmax in a single dispatch (vs the CPU multi-loop forward).
+int kx_metal_sdpa2d_f32(uint32_t Tq, uint32_t Tk, uint32_t Dq, uint32_t Dk, uint32_t hd,
+                        const float* Q, const float* K, const float* V,
+                        const float* Mask, float* O);
 int kx_metal_attention_f32(uint32_t BH, uint32_t S, uint32_t D,
                            const float* Q, const float* K, const float* V,
                            float* O, float scale, int causal);
@@ -111,6 +118,13 @@ int kx_batch_matmul(uint64_t batch, uint32_t M, uint32_t K, uint32_t N,
 int kx_batch_act(uint64_t batch, uint32_t n, const float* a, float* o, int act);
 int kx_batch_commit(uint64_t batch);  // waits, copies results back, frees batch
 void kx_batch_cancel(uint64_t batch); // waits, discards results, frees batch
+
+// Batch 12 session batching: routes subsequent host-pointer ops onto
+// one retained command buffer (one commit+wait total). Results are
+// not readable until kx_metal_batch_end returns 1 (copybacks defer).
+// For runs of independent ops; do not mix with kx_batch_* handles.
+int kx_metal_batch_begin(void);
+int kx_metal_batch_end(void);
 
 // ---- resident buffer handles -------------------------------------------------
 uint64_t kx_buf_new(size_t bytes);                       // 0 on failure

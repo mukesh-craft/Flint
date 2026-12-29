@@ -176,6 +176,49 @@ static void concurrent_unchecked_table_growth(void) {
     flint_aegis_free(g_stable);
 }
 
+static void lease_survives_quarantine_eviction(void) {
+    // SAFE-0006: lease validation is generation-based (slot table), not
+    // quarantine-based -- a stale lease must stay rejected even after the
+    // bounded quarantine ring has evicted everything.
+    int64_t a = flint_aegis_alloc(64);
+    flint_aegis_write_i64(a, 0, 7);
+    flint_aegis_free(a);
+    if (flint_aegis_check(a) != 0) _exit(1);
+    for (size_t total = 0; total < AEGIS_QUARANTINE_BYTES + (1024 * 1024);) {
+        void* p = malloc(4096);
+        if (!p) _exit(1);
+        flint_aegis_quarantine_free(p, 4096);
+        total += 4096;
+    }
+    if (!ring_invariants()) _exit(1);
+    if (flint_aegis_check(a) != 0) _exit(1);
+    // Slot reuse (ABA): a fresh lease may reuse a's slot with a bumped
+    // generation; the stale id must still not validate.
+    int64_t b = flint_aegis_alloc(64);
+    flint_aegis_write_i64(b, 0, 9);
+    if (flint_aegis_check(a) != 0) _exit(1);
+    if (flint_aegis_check(b) != 1) _exit(1);
+    if (flint_aegis_read_i64(b, 0) != 9) _exit(1);
+    flint_aegis_free(b);
+}
+
+static void quarantine_eviction_releases_oldest(void) {
+    // Pins the documented boundary for raw (non-lease) pointers: the
+    // bounded ring releases the oldest block once over budget, after
+    // which check_live no longer traps for it. One oversized push evicts
+    // deterministically (no intervening malloc can reuse the address).
+    if (aegis_quarantine_strict()) return; // strict mode never evicts
+    void* first = malloc(4096);
+    if (!first) _exit(1);
+    flint_aegis_quarantine_free(first, 4096);
+    if (!aegis_qset_has(first)) _exit(1);
+    void* big = malloc(AEGIS_QUARANTINE_BYTES + 4096);
+    if (!big) _exit(1);
+    flint_aegis_quarantine_free(big, AEGIS_QUARANTINE_BYTES + 4096);
+    if (aegis_qset_has(first)) _exit(1); // evicted and released
+    flint_aegis_check_live(first, "evicted"); // must not panic
+}
+
 static void strict_quarantine_survives_budget(void) {
     setenv("FLINT_AEGIS_QUARANTINE_STRICT", "1", 1);
     void* first = malloc(1024);
@@ -267,6 +310,8 @@ int main(void) {
     run_case("concurrent-quarantine", concurrent_quarantine, 0);
     run_case("concurrent-unchecked-table-growth", concurrent_unchecked_table_growth, 0);
     run_case("strict-quarantine-after-budget", strict_quarantine_survives_budget, 1);
+    run_case("lease-survives-quarantine-eviction", lease_survives_quarantine_eviction, 0);
+    run_case("quarantine-eviction-releases-oldest", quarantine_eviction_releases_oldest, 0);
     run_case("fuzz-lifecycle", fuzz_lifecycle, 0);
     printf("aegis-runtime: %d failed\n", failures);
     return failures ? 1 : 0;

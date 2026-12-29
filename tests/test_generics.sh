@@ -76,10 +76,18 @@ else
     bad "tests/t_generics.fl runs" "$(printf '%s' "$out" | tail -2 | tr '\n' ' ')"
 fi
 
-# --- negative: string arrays must be refused --------------------------------
-# A string element cannot be stored in an i64-backed array, and the compiler
-# now says so instead of reinterpreting the pointer as an integer.
-expect_clean_error "str array literal" 'fn main() { a = ["x", "y"] print(a[0]) }'
+# --- string arrays: element-typed storage -----------------------------------
+# ["x", "y"] infers [str] and reads the strings back (FF-2 element-typed
+# storage). This used to be a clean rejection because the array was
+# i64-backed; pin the new behaviour so it cannot silently regress to
+# pointer-as-integer reinterpretation.
+printf '%s' 'fn main() { a = ["x", "y"]; print(a[0]); print(a[1]) }' > "$WORK/case.fl"
+out="$(with_timeout 120 "$FLINTC" "$WORK/case.fl" 2>&1)"
+if [ "$out" = "$(printf 'x\ny')" ]; then
+    ok "str array literal reads back strings"
+else
+    bad "str array literal reads back strings" "got [$out]"
+fi
 
 # --- inference: type parameters matched to the right argument ---------------
 if out="$(with_timeout 120 "$FLINTC" tests/t_infer.fl 2>&1)"; then

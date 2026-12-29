@@ -41,6 +41,14 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS $1"; }
 bad() { fail=$((fail+1)); echo "FAIL $1${2:+ — $2}"; }
 
+# Dynamic-dependency listing: readelf on Linux/ELF, otool -L on macOS
+# (Mach-O has no NEEDED entries; the load commands are the equivalent).
+if command -v readelf >/dev/null 2>&1; then
+    dyn_deps() { readelf -d "$1" 2>/dev/null; }
+else
+    dyn_deps() { otool -L "$1" 2>/dev/null; }
+fi
+
 # The expected values, one per line, in fixture order.
 EXPECTED="5 1024 3 5050 44 3 1 1 1 1 42 1 1 1"
 
@@ -66,7 +74,7 @@ if with_timeout 120 "$FLINTC" tests/t_python.fl --no-run -o "$WORK/py.bin" > "$W
     else
         bad "AOT: python binary runs" "$(printf '%s' "$out" | tail -n 3 | tr '\n' ' ')"
     fi
-    if readelf -d "$WORK/py.bin" 2>/dev/null | grep -q libpython; then
+    if dyn_deps "$WORK/py.bin" | grep -qE 'libpython|Python3\.framework'; then
         ok "AOT: a program using python links libpython"
     else
         bad "AOT: python program links libpython" "no NEEDED entry for libpython"
@@ -82,9 +90,9 @@ fn main() {
 }
 FL
 if with_timeout 120 "$FLINTC" "$WORK/nopy.fl" --no-run -o "$WORK/nopy.bin" > "$WORK/nopy.log" 2>&1; then
-    if readelf -d "$WORK/nopy.bin" 2>/dev/null | grep -q libpython; then
+    if dyn_deps "$WORK/nopy.bin" | grep -qE 'libpython|Python3\.framework'; then
         bad "AOT: a Python-free program does not link libpython" \
-            "$(readelf -d "$WORK/nopy.bin" 2>/dev/null | grep libpython | tr -s ' ' | cut -d' ' -f2)"
+            "$(dyn_deps "$WORK/nopy.bin" | grep libpython | tr -s ' ' | cut -d' ' -f2)"
     else
         ok "AOT: a Python-free program does not link libpython"
     fi

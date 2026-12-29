@@ -65,6 +65,178 @@ fn kx_bce(pred: ptr, target: ptr) -> ptr {
     ag_bce(pred, target)
 }
 
+# Batch 10 losses on the tape (mean reductions; targets are not
+# differentiable). huber delta is the quadratic/linear crossover.
+fn kx_mse(pred: ptr, target: ptr) -> ptr {
+    ag_mse(pred, target)
+}
+
+fn kx_mae(pred: ptr, target: ptr) -> ptr {
+    ag_mae(pred, target)
+}
+
+fn kx_huber(pred: ptr, target: ptr, delta: f64) -> ptr {
+    ag_huber(pred, target, delta)
+}
+
+# Inverted dropout on the tape: the mask drawn in forward is recorded,
+# so backward scales by the same mask (and checkpoint replay reuses
+# it). p must be in [0,1). Eval path: use the plain tensor instead.
+fn kx_dropout(x: ptr, p: f64) -> ptr {
+    ag_dropout(x, p)
+}
+
+# Conv2d on the tape (NCHW, weight (OC,IC,KH,KW), bias (OC) or 0).
+# Backward yields dInput, dWeight and dBias.
+fn kx_conv2d(x: ptr, w: ptr, b: ptr, stride: i64, padding: i64) -> ptr {
+    ag_conv2d(x, w, b, stride, padding)
+}
+
+# Batch 11: multi-head attention + RoPE (tape ops, 2-D projections).
+# q/k/v are (T,D) already projected; head_dim splits D into heads
+# (kv heads may be fewer: GQA). mask is an additive (Tq,Tk) bias
+# tensor or 0 for none. Backward computes dQ/dK/dV.
+fn kx_attention(q: ptr, k: ptr, v: ptr, mask: ptr, head_dim: i64) -> ptr {
+    ag_attention(q, k, v, mask, head_dim)
+}
+
+fn kx_rope(x: ptr, cos_t: ptr, sin_t: ptr, head_dim: i64) -> ptr {
+    ag_rope(x, cos_t, sin_t, head_dim)
+}
+
+# Causal additive mask (T,T): 0 on/below diagonal, -1e9 above.
+fn kx_causal_mask(t: i64) -> ptr {
+    m = flt_create_2d(t, t)
+    mut i: i64 = 0
+    while i < t {
+        mut j: i64 = 0
+        while j < t {
+            if j > i {
+                flt_set(m, i * t + j, -1000000000.0)
+            } else {
+                flt_set(m, i * t + j, 0.0)
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    m
+}
+
+# RoPE cos/sin tables (T, head_dim/2), freq = theta^(-2i/head_dim).
+# Returns a 2-element array [cos, sin] of tensors (borrow via
+# kx_rope_cos(tables) / kx_rope_sin(tables)).
+fn kx_rope_tables(t: i64, head_dim: i64, theta: f64) -> ptr {
+    half = head_dim / 2
+    cos_t = flt_create_2d(t, half)
+    sin_t = flt_create_2d(t, half)
+    mut pos: i64 = 0
+    while pos < t {
+        mut i: i64 = 0
+        while i < half {
+            freq = pow(theta, (0.0 - 2.0 * (i * 1.0)) / (head_dim * 1.0))
+            ang = (pos * 1.0) * freq
+            flt_set(cos_t, pos * half + i, cos(ang))
+            flt_set(sin_t, pos * half + i, sin(ang))
+            i = i + 1
+        }
+        pos = pos + 1
+    }
+    out = value_arr()
+    value_arr_add(out, value_i64(ptr_to_int(cos_t)))
+    value_arr_add(out, value_i64(ptr_to_int(sin_t)))
+    out
+}
+
+fn kx_rope_cos(tables: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(tables, 0), 0))
+}
+
+fn kx_rope_sin(tables: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(tables, 1), 0))
+}
+
+# Pre-norm transformer block: x + MHA(LN(x)) then x + MLP(LN(x)).
+# Projections are (D,D) weights with (1,D) biases; ff is (D,FF),(FF)
+# bias,(FF,D),(D) bias. mask is an additive attention mask or 0.
+# Experts compose this fn; register every tensor in a kx_params
+# registry (keryx.api.module) for zero/clip/optimizer plumbing.
+# RoPE variant: q/k rotated by cos/sin (T, head_dim/2) tables before
+# attention. Same parameter layout as kx_transformer_block.
+fn kx_transformer_block_rope(x: ptr, wq: ptr, bq: ptr, wk: ptr, bk: ptr, wv: ptr, bv: ptr, wo: ptr, bo: ptr, lg1: ptr, lb1: ptr, fw1: ptr, fb1: ptr, fw2: ptr, fb2: ptr, lg2: ptr, lb2: ptr, cos_t: ptr, sin_t: ptr, mask: ptr, head_dim: i64) -> ptr {
+    h = ag_layernorm(x, lg1, lb1, 0.00001)
+    q = ag_rope(ag_add(ag_matmul(h, wq), bq), cos_t, sin_t, head_dim)
+    k = ag_rope(ag_add(ag_matmul(h, wk), bk), cos_t, sin_t, head_dim)
+    v = ag_add(ag_matmul(h, wv), bv)
+    a = ag_attention(q, k, v, mask, head_dim)
+    x2 = ag_add(x, ag_add(ag_matmul(a, wo), bo))
+    h2 = ag_layernorm(x2, lg2, lb2, 0.00001)
+    ff = ag_add(ag_matmul(ag_gelu(ag_add(ag_matmul(h2, fw1), fb1)), fw2), fb2)
+    ag_add(x2, ff)
+}
+
+# Batch 12: pooling + recurrent cells (composed from tape primitives;
+# unroll over time in user code: h = kx_rnn_cell(x_t, h, ...) per step).
+fn kx_maxpool2d(x: ptr, k: i64, stride: i64) -> ptr {
+    ag_maxpool2d(x, k, stride)
+}
+
+fn kx_avgpool2d(x: ptr, k: i64, stride: i64) -> ptr {
+    ag_avgpool2d(x, k, stride)
+}
+
+# h_t = tanh(x@Wx + h@Wh + b). x:(1,In) h:(1,H) Wx:(In,H) Wh:(H,H) b:(1,H).
+fn kx_rnn_cell(x: ptr, h: ptr, wx: ptr, wh: ptr, b: ptr) -> ptr {
+    ag_tanh(ag_add(ag_add(ag_matmul(x, wx), ag_matmul(h, wh)), b))
+}
+
+# GRU cell (PyTorch convention): r/z sigmoid gates, n candidate with
+# r*(h@Whn + bhn), h' = (1-z)*n + z*h. Per-gate weights, (In,H)/(H,H).
+fn kx_gru_cell(x: ptr, h: ptr, wir: ptr, wiz: ptr, win: ptr, whr: ptr, whz: ptr, whn: ptr, bir: ptr, biz: ptr, bin_: ptr, bhr: ptr, bhz: ptr, bhn: ptr) -> ptr {
+    r = ag_sigmoid(ag_add(ag_add(ag_add(ag_matmul(x, wir), bir), ag_matmul(h, whr)), bhr))
+    z = ag_sigmoid(ag_add(ag_add(ag_add(ag_matmul(x, wiz), biz), ag_matmul(h, whz)), bhz))
+    n = ag_tanh(ag_add(ag_add(ag_matmul(x, win), bin_), ag_mul(r, ag_add(ag_matmul(h, whn), bhn))))
+    ones = flt_create_2d(1, flt_shape(h, 1))
+    flt_fill(ones, 1.0)
+    ag_add(ag_mul(ag_sub(ones, z), n), ag_mul(z, h))
+}
+
+# LSTM cell: returns [h, c] array (kx_lstm_h / kx_lstm_c accessors).
+# i/f/o sigmoid gates, g tanh candidate; c' = f*c + i*g; h' = o*tanh(c').
+fn kx_lstm_cell(x: ptr, h: ptr, c: ptr, wxi: ptr, wxf: ptr, wxg: ptr, wxo: ptr, whi: ptr, whf: ptr, whg: ptr, who: ptr, bi: ptr, bf: ptr, bg: ptr, bo: ptr, bhi: ptr, bhf: ptr, bhg: ptr, bho: ptr) -> ptr {
+    gi = ag_sigmoid(ag_add(ag_add(ag_add(ag_matmul(x, wxi), bi), ag_matmul(h, whi)), bhi))
+    gf = ag_sigmoid(ag_add(ag_add(ag_add(ag_matmul(x, wxf), bf), ag_matmul(h, whf)), bhf))
+    gg = ag_tanh(ag_add(ag_add(ag_add(ag_matmul(x, wxg), bg), ag_matmul(h, whg)), bhg))
+    go = ag_sigmoid(ag_add(ag_add(ag_add(ag_matmul(x, wxo), bo), ag_matmul(h, who)), bho))
+    c2 = ag_add(ag_mul(gf, c), ag_mul(gi, gg))
+    h2 = ag_mul(go, ag_tanh(c2))
+    out = value_arr()
+    value_arr_add(out, value_i64(ptr_to_int(h2)))
+    value_arr_add(out, value_i64(ptr_to_int(c2)))
+    out
+}
+
+fn kx_lstm_h(parts: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(parts, 0), 0))
+}
+
+fn kx_lstm_c(parts: ptr) -> ptr {
+    int_to_ptr(value_as_i64(value_at(parts, 1), 0))
+}
+
+fn kx_transformer_block(x: ptr, wq: ptr, bq: ptr, wk: ptr, bk: ptr, wv: ptr, bv: ptr, wo: ptr, bo: ptr, lg1: ptr, lb1: ptr, fw1: ptr, fb1: ptr, fw2: ptr, fb2: ptr, lg2: ptr, lb2: ptr, mask: ptr, head_dim: i64) -> ptr {
+    h = ag_layernorm(x, lg1, lb1, 0.00001)
+    q = ag_add(ag_matmul(h, wq), bq)
+    k = ag_add(ag_matmul(h, wk), bk)
+    v = ag_add(ag_matmul(h, wv), bv)
+    a = ag_attention(q, k, v, mask, head_dim)
+    x2 = ag_add(x, ag_add(ag_matmul(a, wo), bo))
+    h2 = ag_layernorm(x2, lg2, lb2, 0.00001)
+    ff = ag_add(ag_matmul(ag_gelu(ag_add(ag_matmul(h2, fw1), fb1)), fw2), fb2)
+    ag_add(x2, ff)
+}
+
+
 # Two-layer MLP block: gelu(x @ w1 + b1) @ w2 + b2.
 fn kx_mlp2(x: ptr, w1: ptr, b1: ptr, w2: ptr, b2: ptr) -> ptr {
     h = ag_gelu(ag_add(ag_matmul(x, w1), b1))

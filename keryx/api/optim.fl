@@ -20,6 +20,26 @@ fn kx_sgd(lr: f64, momentum: f64) -> ptr {
     sgd_create(lr, momentum)
 }
 
+# Batch 10: optimizer-state checkpoints (pause/resume). Save writes
+# moments + hyperparams + step counter; load restores them into an
+# optimizer that already has the same parameters added in the same
+# order (count/sizes are validated, mismatches fail clean with 0).
+fn kx_adam_save_state(path: str, opt: ptr) -> i64 {
+    adam_save_state(path, opt)
+}
+
+fn kx_adam_load_state(path: str, opt: ptr) -> i64 {
+    adam_load_state(path, opt)
+}
+
+fn kx_sgd_save_state(path: str, opt: ptr) -> i64 {
+    sgd_save_state(path, opt)
+}
+
+fn kx_sgd_load_state(path: str, opt: ptr) -> i64 {
+    sgd_load_state(path, opt)
+}
+
 # Cosine decay to 0 over total steps: lr(step) for step in [0, total].
 fn kx_cosine_lr(base: f64, step: i64, total: i64) -> f64 {
     if total <= 0 {

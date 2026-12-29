@@ -22,6 +22,26 @@ with_timeout() {
   fi
 }
 FLINTC="${1:-./flintc}"
+# Match the LLVM the compiler was built with: bare llvm-as/clang may be an
+# older default that cannot parse current IR (e.g. Apple clang 21 vs the
+# LLVM 23 attribute groups flintc emits). Mirror build.sh: honor
+# $LLVM_CONFIG, else probe newest llvm-config, else versioned PATH names.
+LLVM_BIN=""
+for _lc in "${LLVM_CONFIG:-}" llvm-config-23 llvm-config-22 llvm-config-21 llvm-config-20 llvm-config-19 llvm-config; do
+  [ -n "$_lc" ] || continue
+  if command -v "$_lc" >/dev/null 2>&1; then LLVM_BIN="$("$_lc" --bindir 2>/dev/null)"; break; fi
+done
+if [ -z "$LLVM_BIN" ]; then
+  for _d in /opt/homebrew/opt/llvm@23/bin /opt/homebrew/opt/llvm@22/bin /opt/homebrew/opt/llvm@21/bin /opt/homebrew/opt/llvm@20/bin /opt/homebrew/opt/llvm@19/bin /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin; do
+    if [ -x "$_d/llvm-as" ]; then LLVM_BIN="$_d"; break; fi
+  done
+fi
+pick_llvm() {
+  if [ -n "$LLVM_BIN" ] && [ -x "$LLVM_BIN/$1" ]; then printf '%s' "$LLVM_BIN/$1";
+  else command -v "$1-23" || command -v "$1-22" || command -v "$1-21" || command -v "$1-20" || command -v "$1" || printf '%s' "$1"; fi
+}
+LLVM_AS_BIN="$(pick_llvm llvm-as)"
+CLANG_BIN="$(pick_llvm clang)"
 _TMPBASE="${TMPDIR:-/tmp}"
 if ! mkdir -p "$_TMPBASE/slipstream" 2>/dev/null; then _TMPBASE="$(mktemp -d)"; mkdir -p "$_TMPBASE/slipstream"; fi
 SELF_DIR="${SELF_DIR:-$_TMPBASE/slipstream/self}"
@@ -118,8 +138,8 @@ run_cpp() { # $1=src $2=outbase ; echoes "emit_ok run_exit"
   # link against runtime.c alone. This is the same object build.sh links, so
   # the gate tests the artifact that actually ships rather than a subset.
   if with_timeout 300 "$FLINTC" "$1" --emit-llvm -o "$TMPD/$base.cpp.ll" > /dev/null 2>&1 \
-     && llvm-as "$TMPD/$base.cpp.ll" -o "$TMPD/$base.cpp.bc" > /dev/null 2>&1 \
-     && clang -O2 "$TMPD/$base.cpp.ll" runtime/runtime.c runtime/flint_aegis.c flint_value.o flint_math.o flint_tensor.o flint_blas.o flint_std.o -lsqlite3 -lcurl -lm -o "$TMPD/$base.cpp" > /dev/null 2>&1; then
+     && "$LLVM_AS_BIN" "$TMPD/$base.cpp.ll" -o "$TMPD/$base.cpp.bc" > /dev/null 2>&1 \
+     && "$CLANG_BIN" -O2 "$TMPD/$base.cpp.ll" runtime/runtime.c runtime/flint_aegis.c flint_value.o flint_math.o flint_tensor.o flint_blas.o flint_std.o -lsqlite3 -lcurl -lm -o "$TMPD/$base.cpp" > /dev/null 2>&1; then
     "$TMPD/$base.cpp" > "$TMPD/$base.cpp.out" 2>&1
     echo "1 $?"
   else
@@ -158,8 +178,8 @@ run_self() { # $1=src $2=outbase ; echoes "emit_ok run_exit"
     srcsexp="$TMPD/$base.merged.sexp"
   fi
   if "${EMIT[@]}" "$srcsexp" "$TMPD/$base.self.ll" > /dev/null 2>&1 \
-     && llvm-as "$TMPD/$base.self.ll" -o "$TMPD/$base.self.bc" > /dev/null 2>&1 \
-     && clang -O2 "$TMPD/$base.self.ll" runtime/runtime.c runtime/flint_aegis.c flint_value.o flint_math.o flint_tensor.o flint_blas.o flint_std.o -lsqlite3 -lcurl -lm -o "$TMPD/$base.self" > /dev/null 2>&1; then
+     && "$LLVM_AS_BIN" "$TMPD/$base.self.ll" -o "$TMPD/$base.self.bc" > /dev/null 2>&1 \
+     && "$CLANG_BIN" -O2 "$TMPD/$base.self.ll" runtime/runtime.c runtime/flint_aegis.c flint_value.o flint_math.o flint_tensor.o flint_blas.o flint_std.o -lsqlite3 -lcurl -lm -o "$TMPD/$base.self" > /dev/null 2>&1; then
     "$TMPD/$base.self" > "$TMPD/$base.self.out" 2>&1
     echo "1 $?"
   else

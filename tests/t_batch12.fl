@@ -1,0 +1,406 @@
+# Batch 12 Flint fixture: pooling CNN train, RNN/GRU/LSTM BPTT smoke,
+# named state_dict round-trip, minibatch fit, train/eval modes.
+# Run: ./flintc --lib-path . tests/t_batch12.fl
+import "keryx.api.module"
+import "keryx.api.nn"
+
+fn kx_mk_w(r: i64, c: i64) -> ptr {
+    t = flt_create_2d(r, c)
+    flt_xavier_uniform(t, 1.0)
+    t
+}
+
+fn kx_mk_b(n: i64) -> ptr {
+    t = flt_create_2d(1, n)
+    flt_fill(t, 0.0)
+    t
+}
+
+fn kx_mk_g(n: i64) -> ptr {
+    t = flt_create_2d(1, n)
+    flt_fill(t, 1.0)
+    t
+}
+
+fn kx_seq_input(t: i64) -> ptr {
+    x = flt_create_2d(1, 3)
+    flt_set(x, 0, 0.3 * (t * 1.0) - 0.5)
+    flt_set(x, 1, 1.0 - 0.2 * (t * 1.0))
+    flt_set(x, 2, 0.1 * ((t * t) * 1.0) - 0.4)
+    x
+}
+
+fn main() -> i64 {
+    flt_srand(11)
+    mut ok = 1
+    # ---- pooling CNN smoke ----
+    {
+        x_s1 = flt_create_4d(1, 1, 4, 4)
+        mut i_s1: i64 = 0
+        while i_s1 < 16 {
+            flt_set(x_s1, i_s1, ((i_s1 * 37) % 9 - 4) * 0.3)
+            i_s1 = i_s1 + 1
+        }
+        cw = flt_create_4d(2, 1, 2, 2)
+        flt_xavier_uniform(cw, 1.0)
+        cb = flt_create_1d(2)
+        lw = kx_mk_w(8, 1)
+        lb = kx_mk_b(1)
+        reg_s1 = kx_params_new()
+        kx_params_add(reg_s1, cw)
+        kx_params_add(reg_s1, cb)
+        kx_params_add(reg_s1, lw)
+        kx_params_add(reg_s1, lb)
+        kx_params_track(reg_s1)
+        opt_s1 = adam_create(0.03)
+        kx_params_register_adam(reg_s1, opt_s1)
+        tgt_s1 = flt_create_2d(1, 1)
+        flt_set(tgt_s1, 0, 1.0)
+        mut first_s1: f64 = 0.0
+        mut last_s1: f64 = 0.0
+        mut ep_s1: i64 = 0
+        while ep_s1 < 80 {
+            kx_params_zero(reg_s1)
+            cv = kx_conv2d(x_s1, cw, cb, 1, 0)
+            pl = kx_maxpool2d(cv, 2, 1)
+            flat = ag_reshape2d(pl, 1, 8)
+            out_s1 = ag_add(ag_matmul(flat, lw), lb)
+            loss_s1 = ag_mse(out_s1, tgt_s1)
+            lv_s1 = flt_get(loss_s1, 0)
+            if ep_s1 == 0 {
+                first_s1 = lv_s1
+            }
+            last_s1 = lv_s1
+            ag_backward(ag_grad_id(loss_s1))
+            kx_params_clip(reg_s1, 1.0)
+            adam_step(opt_s1)
+            ep_s1 = ep_s1 + 1
+        }
+        print(first_s1)
+        print(last_s1)
+        if last_s1 > first_s1 * 0.5 {
+            ok = 0
+        }
+        ag_cleanup()
+        kx_params_free(reg_s1)
+    }
+    # ---- RNN smoke ----
+    {
+        wx = kx_mk_w(3, 4)
+        wh = kx_mk_w(4, 4)
+        bv = kx_mk_b(4)
+        hw_s2 = kx_mk_w(4, 1)
+        hb_s2 = kx_mk_b(1)
+        h0_s2 = kx_mk_b(4)
+        reg_s2 = kx_params_new()
+        kx_params_add(reg_s2, wx)
+        kx_params_add(reg_s2, wh)
+        kx_params_add(reg_s2, bv)
+        kx_params_add(reg_s2, hw_s2)
+        kx_params_add(reg_s2, hb_s2)
+        kx_params_add(reg_s2, h0_s2)
+        kx_params_track(reg_s2)
+        opt_s2 = adam_create(0.03)
+        kx_params_register_adam(reg_s2, opt_s2)
+        tgt_s2 = flt_create_2d(1, 1)
+        flt_set(tgt_s2, 0, 0.7)
+        mut first_s2: f64 = 0.0
+        mut last_s2: f64 = 0.0
+        mut ep_s2: i64 = 0
+        while ep_s2 < 120 {
+            kx_params_zero(reg_s2)
+            mut hh_s2 = kx_params_at(reg_s2, 5)
+            mut t_s2: i64 = 0
+            while t_s2 < 5 {
+                hh_s2 = kx_rnn_cell(kx_seq_input(t_s2), hh_s2, wx, wh, bv)
+                t_s2 = t_s2 + 1
+            }
+            out_s2 = ag_add(ag_matmul(hh_s2, hw_s2), hb_s2)
+            loss_s2 = ag_mse(out_s2, tgt_s2)
+            lv_s2 = flt_get(loss_s2, 0)
+            if ep_s2 == 0 {
+                first_s2 = lv_s2
+            }
+            last_s2 = lv_s2
+            ag_backward(ag_grad_id(loss_s2))
+            kx_params_clip(reg_s2, 1.0)
+            adam_step(opt_s2)
+            ep_s2 = ep_s2 + 1
+        }
+        print(first_s2)
+        print(last_s2)
+        if last_s2 > first_s2 * 0.5 {
+            ok = 0
+        }
+        ag_cleanup()
+        kx_params_free(reg_s2)
+    }
+    # ---- GRU smoke ----
+    {
+        wir = kx_mk_w(3, 4)
+        wiz = kx_mk_w(3, 4)
+        win = kx_mk_w(3, 4)
+        whr = kx_mk_w(4, 4)
+        whz = kx_mk_w(4, 4)
+        whn = kx_mk_w(4, 4)
+        bir = kx_mk_b(4)
+        biz = kx_mk_b(4)
+        bin_ = kx_mk_b(4)
+        bhr = kx_mk_b(4)
+        bhz = kx_mk_b(4)
+        bhn = kx_mk_b(4)
+        hw_s3 = kx_mk_w(4, 1)
+        hb_s3 = kx_mk_b(1)
+        h0_s3 = kx_mk_b(4)
+        reg_s3 = kx_params_new()
+        kx_params_add(reg_s3, wir)
+        kx_params_add(reg_s3, wiz)
+        kx_params_add(reg_s3, win)
+        kx_params_add(reg_s3, whr)
+        kx_params_add(reg_s3, whz)
+        kx_params_add(reg_s3, whn)
+        kx_params_add(reg_s3, bir)
+        kx_params_add(reg_s3, biz)
+        kx_params_add(reg_s3, bin_)
+        kx_params_add(reg_s3, bhr)
+        kx_params_add(reg_s3, bhz)
+        kx_params_add(reg_s3, bhn)
+        kx_params_add(reg_s3, hw_s3)
+        kx_params_add(reg_s3, hb_s3)
+        kx_params_add(reg_s3, h0_s3)
+        kx_params_track(reg_s3)
+        opt_s3 = adam_create(0.03)
+        kx_params_register_adam(reg_s3, opt_s3)
+        tgt_s3 = flt_create_2d(1, 1)
+        flt_set(tgt_s3, 0, -0.4)
+        mut first_s3: f64 = 0.0
+        mut last_s3: f64 = 0.0
+        mut ep_s3: i64 = 0
+        while ep_s3 < 120 {
+            kx_params_zero(reg_s3)
+            mut hh_s3 = kx_params_at(reg_s3, 14)
+            mut t_s3: i64 = 0
+            while t_s3 < 5 {
+                hh_s3 = kx_gru_cell(kx_seq_input(t_s3), hh_s3, wir, wiz, win, whr, whz, whn, bir, biz, bin_, bhr, bhz, bhn)
+                t_s3 = t_s3 + 1
+            }
+            out_s3 = ag_add(ag_matmul(hh_s3, hw_s3), hb_s3)
+            loss_s3 = ag_mse(out_s3, tgt_s3)
+            lv_s3 = flt_get(loss_s3, 0)
+            if ep_s3 == 0 {
+                first_s3 = lv_s3
+            }
+            last_s3 = lv_s3
+            ag_backward(ag_grad_id(loss_s3))
+            kx_params_clip(reg_s3, 1.0)
+            adam_step(opt_s3)
+            ep_s3 = ep_s3 + 1
+        }
+        print(first_s3)
+        print(last_s3)
+        if last_s3 > first_s3 * 0.5 {
+            ok = 0
+        }
+        ag_cleanup()
+        kx_params_free(reg_s3)
+    }
+    # ---- LSTM smoke ----
+    {
+        wxi = kx_mk_w(3, 4)
+        wxf = kx_mk_w(3, 4)
+        wxg = kx_mk_w(3, 4)
+        wxo = kx_mk_w(3, 4)
+        whi = kx_mk_w(4, 4)
+        whf = kx_mk_w(4, 4)
+        whg = kx_mk_w(4, 4)
+        who = kx_mk_w(4, 4)
+        bi_l = kx_mk_b(4)
+        bf_l = kx_mk_b(4)
+        bg_l = kx_mk_b(4)
+        bo_l = kx_mk_b(4)
+        bhi_l = kx_mk_b(4)
+        bhf_l = kx_mk_b(4)
+        bhg_l = kx_mk_b(4)
+        bho_l = kx_mk_b(4)
+        hw_s4 = kx_mk_w(4, 1)
+        hb_s4 = kx_mk_b(1)
+        h0_s4 = kx_mk_b(4)
+        c0_s4 = kx_mk_b(4)
+        reg_s4 = kx_params_new()
+        kx_params_add(reg_s4, wxi)
+        kx_params_add(reg_s4, wxf)
+        kx_params_add(reg_s4, wxg)
+        kx_params_add(reg_s4, wxo)
+        kx_params_add(reg_s4, whi)
+        kx_params_add(reg_s4, whf)
+        kx_params_add(reg_s4, whg)
+        kx_params_add(reg_s4, who)
+        kx_params_add(reg_s4, bi_l)
+        kx_params_add(reg_s4, bf_l)
+        kx_params_add(reg_s4, bg_l)
+        kx_params_add(reg_s4, bo_l)
+        kx_params_add(reg_s4, bhi_l)
+        kx_params_add(reg_s4, bhf_l)
+        kx_params_add(reg_s4, bhg_l)
+        kx_params_add(reg_s4, bho_l)
+        kx_params_add(reg_s4, hw_s4)
+        kx_params_add(reg_s4, hb_s4)
+        kx_params_add(reg_s4, h0_s4)
+        kx_params_add(reg_s4, c0_s4)
+        kx_params_track(reg_s4)
+        opt_s4 = adam_create(0.03)
+        kx_params_register_adam(reg_s4, opt_s4)
+        tgt_s4 = flt_create_2d(1, 1)
+        flt_set(tgt_s4, 0, 0.2)
+        mut first_s4: f64 = 0.0
+        mut last_s4: f64 = 0.0
+        mut ep_s4: i64 = 0
+        while ep_s4 < 120 {
+            kx_params_zero(reg_s4)
+            mut hh_s4 = kx_params_at(reg_s4, 18)
+            mut cc_s4 = kx_params_at(reg_s4, 19)
+            mut t_s4: i64 = 0
+            while t_s4 < 5 {
+                parts_s4 = kx_lstm_cell(kx_seq_input(t_s4), hh_s4, cc_s4, wxi, wxf, wxg, wxo, whi, whf, whg, who, bi_l, bf_l, bg_l, bo_l, bhi_l, bhf_l, bhg_l, bho_l)
+                hh_s4 = kx_lstm_h(parts_s4)
+                cc_s4 = kx_lstm_c(parts_s4)
+                value_free(parts_s4)
+                t_s4 = t_s4 + 1
+            }
+            out_s4 = ag_add(ag_matmul(hh_s4, hw_s4), hb_s4)
+            loss_s4 = ag_mse(out_s4, tgt_s4)
+            lv_s4 = flt_get(loss_s4, 0)
+            if ep_s4 == 0 {
+                first_s4 = lv_s4
+            }
+            last_s4 = lv_s4
+            ag_backward(ag_grad_id(loss_s4))
+            kx_params_clip(reg_s4, 1.0)
+            adam_step(opt_s4)
+            ep_s4 = ep_s4 + 1
+        }
+        print(first_s4)
+        print(last_s4)
+        if last_s4 > first_s4 * 0.5 {
+            ok = 0
+        }
+        ag_cleanup()
+        kx_params_free(reg_s4)
+    }
+    # ---- named state_dict + modes + minibatch ----
+    {
+        nreg = kx_named_params_new()
+        h = kx_mlp2_new(2, 4, 1)
+        kx_named_add(nreg, "w1", kx_mlp2_w1(h))
+        kx_named_add(nreg, "b1", kx_mlp2_b1(h))
+        kx_named_add(nreg, "w2", kx_mlp2_w2(h))
+        kx_named_add(nreg, "b2", kx_mlp2_b2(h))
+        x = flt_create_2d(1, 2)
+        flt_set(x, 0, 0.5)
+        flt_set(x, 1, -1.0)
+        before = flt_get(kx_mlp2_forward(h, x), 0)
+        rc = kx_params_save_state_dict(nreg, "/tmp/kx_b12_state.kx", "{{}}")
+        if rc != 1 {
+            ok = 0
+        }
+        flt_fill(kx_mlp2_w1(h), 0.0)
+        flt_fill(kx_mlp2_w2(h), 0.0)
+        loaded = kx_params_load_state_dict(nreg, "/tmp/kx_b12_state.kx")
+        after = flt_get(kx_mlp2_forward(h, x), 0)
+        print(loaded)
+        if loaded != 4 {
+            ok = 0
+        }
+        mut dd = after - before
+        if dd < 0.0 {
+            dd = 0.0 - dd
+        }
+        print(dd)
+        if dd > 0.000001 {
+            ok = 0
+        }
+        bad = kx_params_load_state_dict(nreg, "/tmp/kx_b12_missing.kx")
+        print(bad)
+        if bad != 0 - 1 {
+            ok = 0
+        }
+        # modes: eval forward deterministic under dropout
+        kx_mlp2_set_dropout(h, 0.5)
+        kx_eval_mode()
+        p1 = flt_get(kx_mlp2_forward(h, x), 0)
+        p2 = flt_get(kx_mlp2_forward(h, x), 0)
+        if p1 != p2 {
+            ok = 0
+        }
+        if kx_is_training() != 0 {
+            ok = 0
+        }
+        kx_train_mode()
+        if kx_is_training() != 1 {
+            ok = 0
+        }
+        # minibatch fit on the mlp2 handle params via registry zero/step
+        xs = flt_create_2d(4, 2)
+        ys = flt_create_2d(4, 1)
+        mut i: i64 = 0
+        while i < 4 {
+            xv = (i + 1) * 1.0
+            flt_set(xs, i * 2, xv)
+            flt_set(xs, i * 2 + 1, 0.0 - xv)
+            flt_set(ys, i, 2.0 * xv + 1.0)
+            i = i + 1
+        }
+        opt = adam_create(0.05)
+        kx_named_register_adam(nreg, opt)
+        mut ep2: i64 = 0
+        mut mb_first: f64 = 0.0
+        mut mb_last: f64 = 0.0
+        while ep2 < 30 {
+            kx_named_zero(nreg)
+            mut epoch_loss: f64 = 0.0
+            idxs = _kx_shuffle_idx(4, 5 + ep2 * 7919)
+            mut start: i64 = 0
+            while start < 4 {
+                mut bs: i64 = 2
+                if start + bs > 4 {
+                    bs = 4 - start
+                }
+                mut bi: i64 = 0
+                while bi < bs {
+                    row = vec_get(idxs, start + bi)
+                    xr = kx_tensor_rows(xs, row, row + 1)
+                    yr = kx_tensor_rows(ys, row, row + 1)
+                    pred = kx_mlp2_forward(h, xr)
+                    loss = ag_mse(pred, yr)
+                    epoch_loss = epoch_loss + flt_get(loss, 0)
+                    ag_backward(ag_grad_id(loss))
+                    bi = bi + 1
+                }
+                ag_grad_scale(kx_mlp2_w1(h), 1.0 / (bs * 1.0))
+                ag_grad_scale(kx_mlp2_b1(h), 1.0 / (bs * 1.0))
+                ag_grad_scale(kx_mlp2_w2(h), 1.0 / (bs * 1.0))
+                ag_grad_scale(kx_mlp2_b2(h), 1.0 / (bs * 1.0))
+                adam_step(opt)
+                start = start + bs
+            }
+            vec_free(idxs)
+            if ep2 == 0 {
+                mb_first = epoch_loss / 4.0
+            }
+            mb_last = epoch_loss / 4.0
+            ep2 = ep2 + 1
+        }
+        print(mb_first)
+        print(mb_last)
+        if mb_last > mb_first * 0.5 {
+            ok = 0
+        }
+        kx_named_params_free(nreg)
+    }
+    if ok == 1 {
+        println("batch12-ok")
+        return 0
+    }
+    println("batch12-FAIL")
+    return 1
+}

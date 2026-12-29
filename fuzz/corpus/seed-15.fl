@@ -1,0 +1,103 @@
+struct Pt {
+    x: i64,
+    y: i64
+}
+enum Opt {
+    None,
+    Some(i64)
+}
+enum Color {
+    Red,
+    Green
+}
+
+fn helper(n: i64) -> i64 {
+    helper2 = n * 2
+    helper2 + 1
+}
+fn main() -> i64 {
+    mut w1: i64 = 0
+    while w1 < 3 {
+        w1 = w1 + 1
+    }
+    mut v2: i64 = ((2 / 1) * (7 < (5 < 3)))
+    m3 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m3)
+    p4 = Pt { x: 100, y: (((m3 == 10) > (0 - v2)) && v2) }
+    print(p4.x + p4.y)
+    m5 = match Color.Red {
+        Color.Red => 1,
+        Color.Green => 2
+    }
+    print(m5)
+    if 100 > 3 {
+    v2 += ((7 / 3) != (v2 == 5))
+    if m3 > 3 {
+    mut v6: i64 = 1
+    v2 -= (v6 % 2)
+    mut v7: i64 = 42
+    } else {
+    mut v8: str = "a\nb".trim()
+    print(helper(10))
+    }
+    if 5 > 3 {
+    mut s10: i64 = 0
+    for i9 in 2..3 {
+        s10 = s10 + i9
+    }
+    p11 = Pt { x: (7 > 0), y: m5 }
+    print(p11.x + p11.y)
+    v2 *= (3 == v2)
+    } else {
+    print(helper((2 && m3)))
+    print("hi")
+    }
+    } else {
+    if (42 + (m5 || v2)) > 3 {
+    mut w12: i64 = 0
+    while w12 < 3 {
+        w12 = w12 + 1
+    }
+    print(helper((m5 || 10)))
+    mut v13: i64 = 7
+    } else {
+    mut w14: i64 = 0
+    while w14 < 3 {
+        w14 = w14 + 1
+    }
+    mut v15: i64 = (m5 && 1)
+    }
+    p16 = Pt { x: (7 != 0), y: ((m5 * 42) / 5) }
+    print(p16.x + p16.y)
+    }
+    if m3 > 3 {
+    mut w17: i64 = 0
+    while w17 < 3 {
+        w17 = w17 + 1
+    }
+    mut w18: i64 = 0
+    while w18 < 3 {
+        w18 = w18 + 1
+    }
+    mut v19: str = "hi"
+    } else {
+    v2 += ((m3 == m3) + (v2 > 42))
+    mut w20: i64 = 0
+    while w20 < 3 {
+        w20 = w20 + 1
+    }
+    }
+    v2 *= 2
+    print("a\nb")
+    print(helper(5))
+    mut w21: i64 = 0
+    while w21 < 3 {
+        w21 = w21 + 1
+    }
+    mut v22: i64 = (m3 / 3)
+    print(helper(21))
+    0
+}

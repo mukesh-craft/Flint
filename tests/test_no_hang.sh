@@ -95,11 +95,28 @@ known_ir_leak() {
     return 1
 }
 
+# Long-running by design: tiny_llm10m.fl trains a ~10M-parameter model for
+# 1200 steps (measured 2026-12-28 on macOS arm64: step 175, loss falling,
+# at the 200s kill). It cannot terminate inside the corpus 45s bound on
+# any host, so it is excluded here rather than reported as a hang;
+# verify it separately with an AOT build and a long timeout.
+known_long_running() {
+    case "$1" in
+        examples/tiny_llm10m.fl) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # --- 1. the corpus must compile and run -------------------------------------
 count=0
 skipped=0
 for f in examples/*.fl tests/*.fl; do
     [ -f "$f" ] || continue
+    if known_long_running "$f"; then
+        skipped=$((skipped+1))
+        echo "SKIP $f (long-running training example; see known_long_running)"
+        continue
+    fi
     if known_ir_leak "$f"; then
         skipped=$((skipped+1))
         bad "corpus $f terminates" "KNOWN pre-existing IR leak (see known_ir_leak)"

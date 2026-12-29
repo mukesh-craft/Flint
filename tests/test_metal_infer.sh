@@ -308,7 +308,7 @@ END{
 
 # ---- ASan harness over every load/generate/embed/onnx path ----
 ASAN_DIR=$(mktemp -d)
-for f in runtime/flint_tensor.c runtime/flint_blas.c runtime/flint_metal.c runtime/flint_graph.c runtime/flint_nn.c runtime/runtime.c runtime/flint_aegis.c runtime/flint_json.c runtime/flint_formats.c runtime/flint_infer.c tests/infer_check.c; do
+for f in runtime/flint_tensor.c runtime/flint_blas.c runtime/flint_metal.c runtime/flint_graph.c runtime/flint_nn.c runtime/runtime.c runtime/flint_aegis.c runtime/flint_json.c runtime/flint_formats.c runtime/flint_value.c runtime/flint_infer.c tests/infer_check.c; do
   clang -g -fsanitize=address -O1 -c "$f" -Iruntime -o "$ASAN_DIR/$(basename "$f" .c).o" || { echo "FAIL asan compile $f"; exit 1; }
 done
 clang++ -g -fsanitize=address -O1 -std=c++17 -c keryx/backends/metal/kx_metal.mm -o "$ASAN_DIR/kx_metal.o" || { echo "FAIL asan compile kx_metal.mm"; exit 1; }
