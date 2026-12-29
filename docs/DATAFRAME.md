@@ -129,6 +129,21 @@ other mix to `str`. Nested objects/arrays as cell values panic. Writing
 the same rules. Write functions return the `write_file` status
 (0 ok, −1 failed).
 
+Streaming readers (Batch 10): `df_read_jsonl(path)` /
+`df_read_jsonl_skip(path, skip_bad)` and `df_read_parquet(path)` stream the
+native C readers instead of loading whole files as text. JSONL objects are
+aligned to the first record's keys (missing = null); Parquet reads the
+native subset (flat schemas, DATA_PAGE_V1, PLAIN/dictionary, UNCOMPRESSED/
+SNAPPY). Type inference matches CSV. On top of these sit
+`df_train_test_split(df, frac, seed)` and `df_split_stratified(df, col,
+frac, seed)` (both return `[train, test]` FlintValue arrays; use
+`df_split_train`/`df_split_test`), the scalers `df_scale_minmax`,
+`df_scale_standard`, `df_scale_robust` (new f64 column, nulls preserved,
+constant columns scale to 0), and `df_date_features(df, col, prefix)`
+(parses `YYYY-MM-DD[ T]HH:MM[:SS]`, appends `prefix_year` … `prefix_doy`
+i64 columns including weekday Monday=0 and day-of-year; invalid/null stay
+null).
+
 ## Transforms
 
 All of these return new frames: `df_select(df, "a,b")`, `df_drop(df, "a,b")`,

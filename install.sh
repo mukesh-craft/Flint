@@ -27,7 +27,10 @@ case $PREFIX in
     *) PREFIX=$PWD/$PREFIX ;;
 esac
 
-RUNTIME_OBJECTS="runtime.o pyruntime.o ffi_helper.o flint_aegis.o flint_ai.o flint_ai_opt.o flint_blas.o flint_chan.o flint_coll.o flint_crypto.o flint_fmt.o flint_math.o flint_net.o flint_nn.o flint_serial.o flint_std.o flint_tensor.o flint_time.o flint_toml.o flint_util.o flint_value.o flint_yaml.o"
+# Keep in sync with the stdLibs[] list in spawnLinker (src/main.cpp):
+# a missing object here means installed-compiler AOT links fail with
+# undefined symbols for every program using that module.
+RUNTIME_OBJECTS="runtime.o pyruntime.o ffi_helper.o flint_tensor.o flint_blas.o flint_metal.o flint_graph.o flint_json.o flint_data.o flint_media.o flint_parquet.o flint_bpe.o flint_sched.o flint_models.o flint_formats.o flint_infer.o flint_ai.o flint_ai_opt.o flint_math.o flint_fmt.o flint_coll.o flint_nn.o flint_util.o flint_value.o flint_toml.o flint_yaml.o flint_time.o flint_serial.o flint_crypto.o flint_net.o flint_aegis.o flint_chan.o flint_std.o flintui_bridge.o kx_metal.o"
 
 if [ -x "$SRC/bin/flintc" ] && [ -f "$SRC/lib/flint/runtime.o" ]; then
     echo "install: release tree in $SRC"

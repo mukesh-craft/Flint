@@ -46,8 +46,8 @@ next action is. It is the first thing to read and the first thing to update.
 |---|---|
 | current phase | **Phase 2, steps 2A -> 2E** landed; **user-directed SAFE track (SAFE-18 … SAFE-32) is active**. 2026-11-16 status: SAFE-18, SAFE-10, SAFE-16, and SAFE-8 (D5 target) done; **SAFE-1/19 started** (typed HIR + MIR/CFG query modes); SAFE-4/5/7/12/17/22/24/25/27/28/30 partial; SAFE-1/2/3/6/11/14/15/19/20/21/23/26/29/31/32 still blocked on codegen HIR consumption, NLL, capabilities, package security, formal verification, or external audit |
 | last completed | 2A.0 the type audit (`b75e4c7`); 2A.1 the length fact (`42b3a04`, `2b45516`); 2A one inference engine + three bug fixes (`f0441df`); 2C the loop-range analysis (`a7c6e2b`); 2D capture-less escaping closures (`57db1a4`); 2B the safety policy (`37d9b8b`); 2E measured + specified (`66f85ae`); **2E.1 the pipeline rename** (`16adde0`); **2E.2 the monomorphizer** (`48c12d5`); **the optimizer / LSP surface review** (§4.7.1); **2E.3/2E.4 the trait form and its resolution**; **2A the type-checking phase + call facts**; **2E.5 the C++ query mode + the pipeline overlay** (`--emit-signatures`, `E0284`–`E0289`); **2D.2 escaping capturing closures** (heap promotion at return / global store / call argument, `tests/test_closure_escape.sh`); **2E.6 explicit `::<T>` call syntax** (`E0295`–`E0298`, `tests/test_explicit_targs.sh`, differential 14/14); **the secure line-input API** (`flint_input*`, 1 MiB cap + status codes, `tests/test_input.sh` 8/8); **the closed-world bounded-range analysis** (`BoundedRangeAnalysis`, `tests/test_range_facts.sh` 19/19, `fib(45)` at C speed); **the middle-end TargetMachine** (TTI, `tests/test_vectorize.sh` 3/3, `--unsafe` at C parity); **the pipeline `-O2` consumers** (driver + gates, self-hosted emitter 2.37× faster, fixed point byte-identical); **the corrected one-command CLI** (`-o` builds AND runs, `--no-run` is build-only, `tests/test_cli_run.sh` 52/52); **the scoped `bytes` type** (`tests/test_bytes.sh` 18/18); **native string methods** (`tests/test_string_methods.sh` 11/11); **Rust-style unused-variable warnings** (`W0001`/`W0002`, `tests/test_unused_warnings.sh` 20/20); **the high-level `flint` driver** (`flint run`/`flint build`, `tests/test_flint_cli.sh` 78/78); **the warning-free LLVM 21 build** (0 warnings); **45 gates (36 fast + 9 slow)**; **2026-10-31 borrow/AEGIS hardening**: loop-move revival removed, branch move joins, `&mut` + reborrows + place-level field/index borrows, AEGIS nested-branch isolation, loop effects in branches, branch/return/break/continue flow, interprocedural AEGIS summaries, field/index projections, TOCTOU rejection, thread-safety checker (`E0311`) + `thread_spawn` argument check (`E0312`), quarantine ring/qset/thread-safety + strict mode, 42-bit generations, rwlock-guarded table, unchecked guard race fixed, thread-pool/spawn fixes; `test_aegis.sh` 63/63, `test_borrowck.sh` 37/37, `test_thread_spawn.sh` 4/4, `test_data_races.sh` 9/9, `test_aegis_runtime.sh` 11/11 (50k-op fuzz oracle) + ASan clean, `test_security_audit.sh` green; **2026-11-02 security/status pass**: stage3/emitter.fl use-after-move fixes, self-host A/B/C/stable green, LSP/CLI diagnostic parity, fast v1 36/36, slow gates green; **2026-11-16 SAFE-8/D5 closure**: stage2 encodes `fn(...)` types, stage3 supports named function values and recursive struct/enum equality, differential 16/16; **2026-11-16 SAFE-1/19 start**: typed HIR + MIR/CFG query modes (`--emit-hir`, `--emit-mir`), then MIR places + a structural verifier (`--verify-mir`), and one codegen path now consumes checked types (`exprFlintType`, `inferGenericArgType`, `emitDeref`); `tests/test_hir.sh` 18/18, `tests_manual/t_hir_deref.fl`; **2026-11-17 statement/control-flow HIR consumption**: function bodies emit `block`/`if`/`while` from HIR nodes with `FLINT_TRACE_HIR_EMIT` audit and HIR-vs-AST output parity; `tests/test_hir.sh` 22/22; **2026-11-17 declaration HIR consumption**: `let` and destructuring bind through HIR name/type/mutability/pattern data (init expressions still checked-AST leaves); `tests/test_hir.sh` 25/25; all 46 gates green after the change (37 fast + 9 slow re-run individually) |
-| in flight | **SAFE-1/19 started, not closed.** `--emit-hir` prints a typed HIR from `TypeChecker::expressionTypes()`; `--emit-mir` prints a typed block CFG (not SSA) with explicit `let`/`store` places, and `--verify-mir` checks unique blocks, terminators, successors and `%` name resolution. Codegen now consumes checked types in three places: `exprFlintType`, `inferGenericArgType`, and `emitDeref` (so `id(*&f64)` loads/instantiates f64). Statement/control-flow and declaration emission now consume HIR nodes (`block`/`if`/`while`/`let`/`destructure`, `tests/test_hir.sh` 25/25); still open: expression HIR emission (init/RHS/value leaves are checked-AST backed), MIR dominance/SSA typing, and NLL region inference. SAFE-8 is closed (differential 16/16). SAFE-4 and the remaining rows are still blocked; the lambda-as-a-value parser row remains partial |
-| next action | Continue SAFE-1/19: move expression emission from the AST to HIR nodes (statement/control-flow/declaration consumption is landed), then add MIR dominance/type verification and NLL region inference over the CFG. Read §4.2 before touching it. Do not mark SAFE-1/2/3/6/11/14/15/19/20/21/23/26/29/31/32 done without their missing foundations. The security entry point is `bash tests/test_security_audit.sh ./flintc` |
+| in flight | **SAFE-1/19 started, not closed.** `--emit-hir` prints a typed HIR from `TypeChecker::expressionTypes()`; `--emit-mir` prints a typed block CFG (not SSA) with explicit `let`/`store` places, and `--verify-mir` checks unique blocks, terminators, successors and `%` name resolution. Codegen now consumes checked types in three places: `exprFlintType`, `inferGenericArgType`, and `emitDeref` (so `id(*&f64)` loads/instantiates f64). Statement/control-flow and declaration emission now consume HIR nodes (`block`/`if`/`while`/`let`/`destructure`, `tests/test_hir.sh` 25/25); SSA typing landed (`--verify-mir` checks operand/result types for bin/cmp/call/let/store/index/slice/ref/deref/cast/field/struct.new/enum.new/array.new/func.value plus br/case/ret, `tests/test_hir.sh` 53/53, tree sweep 260 pass / 3 deliberate undefined-name demos); NLL/CFG region inference landed under SAFE-0001 (Polonius origin-analysis remainder descoped, §4.4/§6.11). Found follow-up: a float index (`a[1.5]`) slips the checker and crashes codegen; MIR typing rejects it, a checker diagnostic is still owed. SAFE-8 is closed (differential 16/16). SAFE-4 and the remaining rows are still blocked; the lambda-as-a-value parser row remains partial |
+| next action | Continue SAFE-1/19: expression emission, MIR dominance and SSA typing are landed; SAFE-0001 CFG region inference landed (per-node liveness, loop fixpoint, break/continue/return edges, `tests/test_borrowck.sh` 74/74); SAFE-0001 is closed at CFG-liveness scope: the Polonius origin-analysis remainder is explicitly descoped (2026-12-29 decision, §6.11; name-based may-liveness is sound/conservative, lambda-interior and returned-reference modelling stay documented boundaries in `docs/SAFETY-GUARANTEES.md`); SAFE-0003 slices 1-5 all landed (leases/params E0339, typed channels+origins E0340, reductions E0341, atomics E0342, async executor E0343; residual boundaries in docs/SAFETY-GUARANTEES.md). Read §4.2 before touching it. Do not mark SAFE-1/2/3/6/11/14/15/19/20/21/23/26/29/31/32 done without their missing foundations. The security entry point is `bash tests/test_security_audit.sh ./flintc` |
 | build | `bash build.sh` — ~3 min warm on this device (measured 2026-10-25); 12–15 min is the worst case under load. Poll at 60–120 s, never with a long sleep |
 | gates | `bash tests/v1_gate_check.sh ./flintc --full` — 46 gates (37 fast + 9 slow), ~30–35 min; run it detached and poll |
 | invariant | the tree must be GREEN and COMMITTED at every step; if a step cannot be finished safely, leave it documented rather than half-done |
@@ -345,7 +345,7 @@ A red-team pass found that vague in a way that would have wasted weeks:
 |---|---|---|
 | **2A.0** | a **type checker** for the decidable subset (annotated declarations, function signatures, literal types), with `--type-audit` as its differential instrument | **landed**: `TypeChecker` runs as a phase, `E0290`–`E0294`, `--no-type-check`, 181/181 differential, 0 drift |
 | **2A.1** | **types carry facts**: an array's exact length, the resolved trait for a call, the instantiated type arguments | **landed**: length (`42b3a04`, `2b45516`); `resolvedImpl` + `instantiatedTypeArgs`, 82 facts corpus-wide |
-| **2A.2** | **typed HIR + side CFG**: expose the checker's expression types, print a typed tree, and print a block/terminator CFG | **started**: `--emit-hir`, `--emit-mir`, `--verify-mir`, MIR places, `tests/test_hir.sh` 25/25. Codegen consumes checked types in `exprFlintType`/`inferGenericArgType`/`emitDeref`; function bodies/control flow (`block`/`if`/`while`) and declarations (`let`/`destructure`) emit from HIR nodes; expression leaves still use the checked AST. Dominance/SSA typing and NLL remain |
+| **2A.2** | **typed HIR + side CFG**: expose the checker's expression types, print a typed tree, and print a block/terminator CFG | **started**: `--emit-hir`, `--emit-mir`, `--verify-mir`, MIR places, `tests/test_hir.sh` 25/25. Codegen consumes checked types in `exprFlintType`/`inferGenericArgType`/`emitDeref`; function bodies/control flow (`block`/`if`/`while`) and declarations (`let`/`destructure`) emit from HIR nodes; expression leaves emit from HIR (operand program: no AST fallback, `tests/test_hir.sh` 47/47). MIR dominance and SSA typing landed in `--verify-mir` (53/53, tree sweep 260 pass); NLL remains |
 | **2B** | **checks become IR-level operations** (bounds/overflow as explicit ops) | landed (`37d9b8b`): `SafetyPolicy`, counted and gated |
 | **2C** | **analyses**: loop-range facts, then escape analysis | loop-range landed (`a7c6e2b`); escape analysis landed as 2D.2 (intraprocedural, lazy heap promotion) |
 | **2D** | **regions** (NLL-style from the CFG) → escaping closures | **landed for escaping closures**: capture-less and capturing values may escape; a capturing box is promoted at the escape site (`tests/test_closure_escape.sh`). Full NLL region inference is still open |
@@ -421,7 +421,7 @@ names/pattern data; initializer expressions remain checked-AST leaves.
 `FLINT_TRACE_HIR_EMIT=1` audits which nodes were consumed;
 `tests/test_hir.sh` asserts block/if/while/let/destructure trace plus
 HIR-vs-`--no-type-check` output equality. All 46 gates are green.
-Expression emission and NLL are still open.
+Superseded: expression emission has since landed (every `hir-expr` op traced, operand program has no AST fallback; synthetic generic instantiations still fall back). MIR dominance has since landed in `--verify-mir` (SSA-temp dominance plus must-def places; temps renamed `%$tN` so a variable named `t0` cannot collide with temp `%$t0`). NLL remains open (SSA typing landed, see 2A.2 row).
 
 The query modes were the first
 safe slices of SAFE-1/19. `TypeChecker::expressionTypes()` is the new
@@ -429,12 +429,11 @@ compiler fact; the HIR builder and the MIR/CFG builder consume it. The MIR
 is deliberately **not SSA** (objection E): it has basic blocks, typed
 temporaries, explicit `let`/`store` places, and `br`/`jump`/`case`/`ret`
 terminators. `--verify-mir` checks block uniqueness, terminator shape,
-successor existence and `%` name resolution -- not dominance or SSA
-typing yet. Codegen now reads the checked facts in `exprFlintType`,
+successor existence, `%` name resolution, SSA-temp dominance and
+must-def places, and SSA typing (operand/result types; landed after the 2026-11-17 boundary). Codegen now reads the checked facts in `exprFlintType`,
 `inferGenericArgType` and `emitDeref`; this fixed a real rejected program
-(`id(*&f64)` used an i64 load). Closing SAFE-1/19 still requires (a)
-declaration/expression codegen to consume HIR nodes instead of the AST and
-(b) dominance/type verification plus NLL over the CFG.
+(`id(*&f64)` used an i64 load). Closing SAFE-1/19 still requires NLL over the CFG (SSA typing verification landed). Declaration/expression HIR consumption and MIR
+dominance have landed.
 
 ### 4.3 P1 — Range analysis → check elimination (roadmap Phase 3/5)
 
@@ -528,11 +527,30 @@ emitted IR for the heap call (and its absence in the local case).
 
 **Still open**:
 
-- **full NLL region inference** from the CFG (the current analysis is
-  intraprocedural and syntactic, not a region solver);
-- **freeing an escaped box**: there is no closure destructor yet, so an
-  escaped box is never freed. A loop that creates escaping closures grows
-  the heap; this is a known limitation, not a hidden one;
+- **CFG region inference** (landed): per-node live-in sets from
+  `Codegen::livenessOf` (loop fixpoint, break/continue/return edges,
+  alias closure) drive loan expiry in `BorrowChecker` + codegen
+  `SymbolTable`; textual last-use/segment rules are fallback only
+  (lambda interiors, single-pass path). **Polonius origin analysis
+descoped (2026-12-29, §6.11)**: name-based may-liveness keeps
+conditional-origin joins conservative (false rejects only, no
+soundness hole; boundary in `docs/SAFETY-GUARANTEES.md`). SAFE-0001
+is closed at CFG-liveness scope. Reopen only with MIR places
+(SAFE-19) plus a real-code false-reject corpus (SAFE-28);
+- **freeing an escaped box** (SAFE-0002, landed): heap boxes register
+  with `flint_lambox_alloc` (a pointer registry in `runtime/runtime.c`)
+  and codegen frees a box through
+  `flint_lambox_free` at the points where a binding's tracked ownership
+  ends -- overwrite of a local/global fn binding, block/loop scope exit,
+  return and fall-off (other locals), break/continue, and discarded
+  call results. Ownership is granted only to unnamed call-result and
+  alias-transfer bindings; any other read or call-argument escape clears
+  it (leak-safe). Static/stack boxes are never registered, so freeing
+  them is a no-op. Residual leaks by design: block/match-expression
+  locals, globals at program exit, parser single-pass breaks, and boxes
+  whose retention the compiler cannot see. `tests/test_closure_escape.sh`
+  17/17 pins loop-local, loop-global-overwrite, discarded, return-other,
+  and static-box shapes in IR and behavior;
 - the per-thread arena placement the roadmap originally proposed.
 
 **Done when** (met for the escape shapes): `let cb = |x| x + 1;
@@ -545,12 +563,21 @@ non-escaping case.
 (correctly — it captured by value across pthread workers).
 
 **Do, in order**: (1) marker capabilities on leases + a check where a value
-crosses a thread boundary; (2) typed channels as the safe way to share
-mutable state; (3) safe parallel loops as *reductions* with an explicit
-result channel and capability-checked closures (the shape `memory.md` B6
-already specifies: "capture-free builtins, not syntax sugar"); (4) atomics;
-(5) async/await **only after** (1)–(4), because async's safety depends on
-capabilities.
+crosses a thread boundary — **slice 1 landed**: leases (alloc/move/borrow
+results, lease-returning helpers, aliases) are `!Send` at
+`flint_thread_spawn`/`flint_thread_create`/`flint_chan_send` and lease
+globals are `!Sync` for workers (`E0339`, `ThreadSafetyChecker` in
+`src/main.cpp`; `tests/test_data_races.sh` 19/19); (2) typed channels as the safe way to share — **slice 2 landed**: payload recorded at `flint_chan_new` creation in `TypeChecker`, fixed by first send, checked on every send/recv (`E0340`); runtime slots are `i64`, so payloads are `i64`/`bool` only (name-based per binding; non-variable channels ununified) (`tests/test_data_races.sh` 28/28);
+mutable state; (3) safe parallel loops as *reductions* — **slice 3 landed**:
+`flint_parallel_reduce(n, &worker, op, threads)` (runtime fold in
+`runtime/runtime.c`, registered beside `flint_parallel_for`) folds a named
+capture-free `fn(i64) -> i64` worker over `[0, n)` with an explicit op
+literal (0=sum, 1=min, 2=max, 3=product, 4=and, 5=or, 6=xor); the worker is
+capability-checked like a thread target (mutable global E0311, lease global
+!Sync E0339 in `ThreadSafetyChecker`), lambdas/fn values/wrong signatures/
+non-literal ops are E0341, partials combine in thread order (deterministic;
+sum/product fold wraps, no signed-overflow UB in the runtime fold)
+(`tests/test_data_races.sh` 43/43); (4) atomics — **slice 4 landed**: typed `flint_atomic_new` cells (alias-tracked `VarInfo.isAtomic`; forged scalar handles and non-literal/out-of-range `*_ord` orderings E0342), swap/fetch_or/and/xor/min/max (previous-value semantics), explicit ordering codes 0=relaxed 1=acquire 2=release 3=acq_rel 4=seq_cst in `runtime/flint_util.c`, global cells `Sync` for workers, cell handles legal channel payloads (bitcast at call guard); (5) async — **slice 5 landed** as bounded-executor builtins (B6 form, not syntax): `flint_async_spawn(&named_fn, arg)`/`flint_await`/`flint_async_done` over a lazy 4-worker pthread pool in `runtime/runtime.c`, worker capability-checked like thread spawn (E0311/E0339, non-named E0343); dropping a handle is not cancellation, tasks never freed (repeatable await). Limitations lifted with 4-5: lease i64-parameter laundering (call-site fixpoint in `ThreadSafetyChecker`) and non-variable/helper channel unification (origin-keyed payloads + returns-chan summary in `TypeChecker`). Remaining documented boundaries: f64/str channel payloads, two-path channel aliasing, FFI-forged handles, async cancellation/queue bounds (`docs/SAFETY-GUARANTEES.md` residual risks).
 
 **Reference**: Rust's Polonius Alpha (nightly since 2026-08) is the current
 state of the art in flow-sensitive borrow analysis — the lesson for Flint
@@ -1217,6 +1244,7 @@ typed HIR/MIR"):
 | No second ownership system | leases are the user-facing model | borrow checker + leases |
 | Measure before optimizing; the 743 KB binary proved it | two regressions passed a green suite | optimize the latest compiler blindly |
 | One predicate for "is this a function value?" (`Symbol::isFunctionValue`) | three sites spelled it differently and a copy of a function value lost its type | keep the three ad-hoc rules |
+| SAFE-0001 closed at CFG-liveness scope; Polonius origin analysis descoped (2026-12-29) | name-based may-liveness is sound: conditional-origin joins can false-reject, never false-accept (pinned `cfg_cond_origin_*` in `tests/test_borrowck.sh`); true origin analysis needs per-value loan/origin identity on MIR places (SAFE-19) in one checker, not two duplicated name-based AST walkers, and lambda-interior CFG + returned-reference modelling are separate remainders origin liveness alone would not close | build a Polonius-class origin solver on `BorrowChecker`/`SymbolTable` now |
 
 ### 6.12 Three ideas from Zig, mapped onto Flint (2026-10-21)
 

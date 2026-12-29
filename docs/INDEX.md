@@ -23,6 +23,7 @@ the owning document; elsewhere, link.**
 | [`CREDITS.md`](../CREDITS.md) | the maintainer, the AI-assistance disclosure, third-party components | design rationale, status |
 | [`docs/DATAFRAME.md`](DATAFRAME.md) | the pure-Flint DataFrame/Series library (`std/dataframe.fl`): data model, API, semantics, limits | compiler/runtime design, status counts |
 | [`docs/SAFETY-GUARANTEES.md`](SAFETY-GUARANTEES.md) | the per-guarantee safety contract, its unsafe boundary, and residual risks | live status, measurements, or the full audit ledger |
+| [`docs/FLINTUI.md`](FLINTUI.md) | the Flint UI framework: `fui_*` bridge contract, public API, ownership | compiler/runtime design |
 | [`docs/errors-cpp.md`](errors-cpp.md) | the C++ compiler's diagnostic catalogue (patterns + codes) | the pipeline's messages |
 | [`docs/errors.md`](errors.md) | the self-hosted emitter's diagnostic catalogue | the C++ compiler's messages |
 | [`docs/error-codes.csv`](error-codes.csv), [`docs/error-codes-pipeline.csv`](error-codes-pipeline.csv) | the stable code → message tables, machine-readable | prose |
@@ -31,6 +32,7 @@ the owning document; elsewhere, link.**
 | [`docs/RESEARCH-PAPER-DRAFT.md`](RESEARCH-PAPER-DRAFT.md) | the paper draft (claims, evaluation, threats to validity) | user documentation |
 | [`CHANGELOG.md`](../CHANGELOG.md) | the released-version history (what changed, when) | finding when a feature landed |
 | [`REQUIREMENTS.md`](../REQUIREMENTS.md) | the build dependencies and the platform requirements | building on a new machine |
+| [`plan.md`](../plan.md) | finished-vs-remaining status after the 2026-12-28 audit/fix loops (single consolidated file) | the live work queue (`STATE.md §4`) |
 | [`docs/INDEX.md`](INDEX.md) (this file) | the documentation map and the anti-duplication rules | before adding or moving documentation |
 
 ## Rules for keeping it honest

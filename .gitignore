@@ -1,5 +1,8 @@
 *.o
 *.ll
+!stage3/00_return_const.ll
+!stage3/01_add.ll
+!stage3/02_if_phi.ll
 *.bc
 *.bin
 flintc
@@ -62,6 +65,11 @@ tools/__pycache__/
 /keryx/backends/metal/bench_metal
 /tests/fixtures/tiny_*/
 /tests/fixtures/*.bin
+# Rust-stdlib fixtures are hand-checked artifacts (see gen_rust_fixtures.py):
+!/tests/fixtures/png_ref.bin
+!/tests/fixtures/png_pixels.bin
+!/tests/fixtures/brotli_ref.bin
+!/tests/fixtures/brotli_junk.bin
 /tests/fixtures/*.parquet
 /tests/fixtures/*.mp4
 /tests/fixtures/*.onnx
@@ -77,4 +85,7 @@ tools/__pycache__/
 /tests/fixtures/data_bad.csv
 /tests/fixtures/expected_*.txt
 /tests/fixtures/bpe_*.txt
+/tests/fixtures/tiny_pt_small*.pt
+/tests/fixtures/b10_df.jsonl
+/kx_b10_*.opt
 

@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-test:
-    timeout-minutes: 40
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -95,6 +95,128 @@ jobs:
         run: bash tests/test_opt_identity.sh ./flintc
       - name: Fuzz corpus replay gate
         run: bash tests/test_fuzz_corpus.sh ./flintc
+      # TEST-0002: every suite under tests/ is wired in CI now (56 suites
+      # previously ran only locally). Metal/FlintUI/Reactive need macOS
+      # frameworks (Metal/AppKit) and run on the macOS leg only.
+      - name: aegis gate
+        run: bash tests/test_aegis.sh ./flintc
+      - name: aegis_flint gate
+        run: bash tests/test_aegis_flint.sh ./flintc
+      - name: aegis_runtime gate
+        run: bash tests/test_aegis_runtime.sh ./flintc
+      - name: ai gate
+        run: bash tests/test_ai.sh ./flintc
+      - name: batch9 gate
+        run: bash tests/test_batch9.sh ./flintc
+      - name: batch10 gate
+        run: bash tests/test_batch10.sh ./flintc
+      - name: batch12 gate
+        run: bash tests/test_batch12.sh ./flintc
+      - name: bitwise gate
+        run: bash tests/test_bitwise.sh ./flintc
+      - name: borrowck gate
+        run: bash tests/test_borrowck.sh ./flintc
+      - name: bytes gate
+        run: bash tests/test_bytes.sh ./flintc
+      - name: cli_run gate
+        run: bash tests/test_cli_run.sh ./flintc
+      - name: closure_escape gate
+        run: bash tests/test_closure_escape.sh ./flintc
+      - name: containers gate
+        run: bash tests/test_containers.sh ./flintc
+      - name: data gate
+        run: bash tests/test_data.sh ./flintc
+      - name: data_races gate
+        run: bash tests/test_data_races.sh ./flintc
+      - name: dataframe gate
+        run: bash tests/test_dataframe.sh ./flintc
+      - name: diagnostic_codes gate
+        run: bash tests/test_diagnostic_codes.sh ./flintc
+      - name: docs gate
+        run: bash tests/test_docs.sh ./flintc
+      - name: dwarf gate
+        run: bash tests/test_dwarf.sh ./flintc
+      - name: explicit_targs gate
+        run: bash tests/test_explicit_targs.sh ./flintc
+      - name: flint_cli gate
+        run: bash tests/test_flint_cli.sh ./flint ./flintc
+      - name: generics gate
+        run: bash tests/test_generics.sh ./flintc
+      - name: highlight gate
+        run: bash tests/test_highlight.sh ./flintc
+      - name: hir gate
+        run: bash tests/test_hir.sh ./flintc
+      - name: https gate
+        run: bash tests/test_https.sh ./flintc
+      - name: input gate
+        run: bash tests/test_input.sh ./flintc
+      - name: json_flint gate
+        run: bash tests/test_json_flint.sh ./flintc
+      - name: no_hang gate
+        run: bash tests/test_no_hang.sh ./flintc
+      - name: parallel_for gate
+        run: bash tests/test_parallel_for.sh ./flintc
+      - name: parser_fuzz gate
+        run: bash tests/test_parser_fuzz.sh ./flintc
+      - name: perf_audit gate
+        run: bash tests/test_perf_audit.sh ./flintc
+      - name: python gate
+        run: bash tests/test_python.sh ./flintc
+      - name: range_facts gate
+        run: bash tests/test_range_facts.sh ./flintc
+      - name: release_gate gate
+        run: bash tests/test_release_gate.sh ./flintc
+      - name: rust_ffi gate
+        run: bash tests/test_rust_ffi.sh ./flintc
+      - name: rust_oracle gate
+        run: bash tests/test_rust_oracle.sh ./flintc
+      - name: rust_stdlib gate
+        run: bash tests/test_rust_stdlib.sh ./flintc
+      - name: security_audit gate
+        run: bash tests/test_security_audit.sh ./flintc
+      - name: signatures gate
+        run: bash tests/test_signatures.sh ./flintc
+      - name: string_methods gate
+        run: bash tests/test_string_methods.sh ./flintc
+      - name: target gate
+        run: bash tests/test_target.sh ./flintc
+      - name: thread_spawn gate
+        run: bash tests/test_thread_spawn.sh ./flintc
+      - name: toml_flint gate
+        run: bash tests/test_toml_flint.sh ./flintc
+      - name: transformer gate
+        run: bash tests/test_transformer.sh ./flintc
+      - name: type_check gate
+        run: bash tests/test_type_check.sh ./flintc
+      - name: unused_warnings gate
+        run: bash tests/test_unused_warnings.sh ./flintc
+      - name: vectorize gate
+        run: bash tests/test_vectorize.sh ./flintc
+      - name: yaml_flint gate
+        run: bash tests/test_yaml_flint.sh ./flintc
+      - name: tools gate
+        run: bash tests/test_tools.sh
+      - name: metal gate
+        if: runner.os == 'macOS'
+        run: bash tests/test_metal.sh ./flintc
+      - name: metal_autograd gate
+        if: runner.os == 'macOS'
+        run: bash tests/test_metal_autograd.sh ./flintc
+      - name: metal_graph gate
+        if: runner.os == 'macOS'
+        run: bash tests/test_metal_graph.sh ./flintc
+      - name: metal_infer gate
+        if: runner.os == 'macOS'
+        run: bash tests/test_metal_infer.sh ./flintc
+      - name: metal_train gate
+        if: runner.os == 'macOS'
+        run: bash tests/test_metal_train.sh ./flintc
+      - name: flintui gate
+        if: runner.os == 'macOS'
+        run: bash tests/test_flintui.sh ./flintc
+      - name: reactive gate
+        if: runner.os == 'macOS'
+        run: bash tests/test_reactive.sh
 
   # Nightly: selfhost build + perf-ratio gate + differential fuzz + SBOM.
   # Schedule runs on ubuntu-24.04 (Tier 1); perf uses self-vs-C++ RATIO so

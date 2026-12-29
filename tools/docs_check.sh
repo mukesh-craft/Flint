@@ -37,7 +37,7 @@ check "fib_iter total" 122 "$(( $(lines benchmarks/fib_iter.fl) + $(lines benchm
 check "tutorial files" 8 "$(ls "$ROOT"/tutorial/0*.fl | wc -l | tr -d ' ')"
 check "tutorial lines" 211 "$(cat "$ROOT"/tutorial/0*.fl | wc -l | tr -d ' ')"
 check "agent-bench tasks" 409 "$(find "$ROOT"/agent-bench/task-* -path '*/.flint' -prune -o -type f -print | xargs cat | wc -l | tr -d ' ')"
-check "agent-bench total" 524 "$(find "$ROOT"/agent-bench -path '*/.flint' -prune -o -type f -print | xargs cat | wc -l | tr -d ' ')"
+check "agent-bench total" 528 "$(find "$ROOT"/agent-bench -path '*/.flint' -prune -o -type f -print | xargs cat | wc -l | tr -d ' ')"
 if compgen -G "$ROOT/stage3/ladder/*.ll" > /dev/null; then
   check "ladder goldens" 21 "$(ls "$ROOT"/stage3/ladder/*.ll | wc -l | tr -d ' ')"
 else

@@ -527,8 +527,9 @@ Where Flint stands at the December 2026 checkpoint, without the varnish:
   JSON/TOML/YAML parsers in `std/`, lambda-as-a-value, and compound
   index-assign (FF-5/FF-6).
 - **The gaps, stated so you do not have to find them the hard way** — escaped
-  closure boxes are `malloc`'d and **not freed** yet (there is no closure
-  destructor, and a loop creating escaping closures grows the heap);
+  closure boxes are heap-registered and freed when their owning binding
+  dies or is overwritten (SAFE-0002); boxes with untracked retention
+  (block/match-expression locals, globals at exit) still leak by design;
   `[T]` containers (M7) are deferred by decision; `--target` emits `.ll`/`.o`
   but cannot link or run a cross-target executable; Windows and macOS are not
   executed from the gate device; and the self-host pipeline is **not** at

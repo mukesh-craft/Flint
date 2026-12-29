@@ -61,7 +61,6 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 ## Complete message list
 
 - `E0001  ' <...> ' expects <...> <...> argument(s), got <...>`
-- `E0001  'flint_print' expects 1 argument(s), got <...>`
 - `E0002  ' <...> ' expects <...> type argument(s), got <...>`
 - `E0003  ' <...> ' is not defined for structs or enums; use == or !=`
 - `E0004  'parallel for' was removed: it could not capture variables and had no result channel. Use a plain 'for' loop, or move the work into a Rust runtime function such as flint_parallel_reduce`
@@ -69,7 +68,7 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0006  a fn type needs an explicit return type (fn(...) -> Ret); without it an indirect call cannot know what the callee returns`
 - `E0007  a lambda has no '-> Ret' form: write an expression body (|x| x + 1); use a named fn when you need a return annotation`
 - `E0008  argument <...> of ' <...> ' has type <...> <...> <...>`
-- `E0009  array index needs i64 (got str; map keys are strings)`
+- `E0009  array index needs i64 (got <...> )`
 - `E0010  array elements must all have the same type (element <...> is <...> , expected <...> )`
 - `E0011  as f64 needs an i64 or f64 value`
 - `E0012  as i64 needs an i64 or f64 value`
@@ -177,7 +176,6 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0118  trait ' <...> ' is already declared`
 - `E0119  trait method ' <...> ' is declared twice in ' <...> '`
 - `E0120  undefined function ' <...> '`
-- `E0121  empty interpolation '{}' in string literal (write {name} to interpolate a variable)`
 - `E0121  undefined var ' <...> '`
 - `E0122  undefined variable ' <...> '`
 - `E0123  unknown enum ' <...> '`
@@ -212,7 +210,6 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0308  flint_bytes_data needs a bytes value`
 - `E0309  index assignment requires an array, bytes or vec variable`
 - `E0310  cannot use ' <...> ' while mutably borrowed`
-- `E0311  thread target ' <...> ' accesses mutable global ' <...> '; use a channel or synchronization`
 - `E0312  flint_thread_spawn argument must be i64 (thread arguments are copied by value)`
 - `E0313  cannot mutably borrow a function`
 - `E0314  cannot mutably borrow immutable ' <...> '`
@@ -229,7 +226,11 @@ Regenerate: `python3 tools/errors_cpp.py --format md` (or
 - `E0334  <...> needs a raw data pointer`
 - `E0335  'extern \"C\"' is rejected under --strict-agent: declare the boundary in Flint instead`
 - `E0336  'python' blocks are rejected under --strict-agent: write the logic in Flint`
+- `E0337  'flint_print' expects 1 argument(s), got <...>`
+- `E0338  empty interpolation '{}' in string literal (write {name} to interpolate a variable)`
+- `E0340  typed channel ' <...> ' carries <...> values, but this send passes <...>`
+- `E0342  atomic operation rejected: <...> <...>`
 - `W0001  unused variable ' <...> '`
 - `W0002  variable ' <...> ' is assigned but never read`
 
-Total: 171 fixed-pattern diagnostics (177 stable codes; the other 6 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).
+Total: 172 fixed-pattern diagnostics (184 stable codes; the other 12 build their message at runtime and are listed as `<variable message>` in docs/error-codes.csv).

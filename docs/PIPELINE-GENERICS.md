@@ -225,9 +225,10 @@ error codes.
   (safe because the file is an overlay, but they can still drift when
   their own untyped parameters are resolved from cross-file calls). Run
   the query per file when that matters.
-- `ref` and first-class function types print as `ref`/`fn`, and an array
-  other than `[i64]` prints its element type: the pipeline rejects those
-  words with `E0289` because it cannot emit them. The file never lies to
+- `ref` and first-class function types print as `ref`/`fn`: the pipeline
+  rejects those words with `E0289` because it cannot emit them. Arrays
+  print their element type (`[i64]`/`[f64]`/`[str]`/`[bool]` are supported
+  since FF-2; any other `[T]` is likewise `E0289`). The file never lies to
   keep the consumer happy.
 - A `void` return maps back to the source's `-` marker, so the existing
   loud `E0241` (the pipeline cannot compile void helper functions) is

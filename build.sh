@@ -19,9 +19,17 @@ CC=${CC:-clang}
 # Pick the newest LLVM on PATH: the compiler needs >= 19 headers (Orc
 # AbsoluteSymbols), and several distros still default llvm-config to 18.
 if [ -z "${LLVM_CONFIG:-}" ]; then
-    for _lc in llvm-config-21 llvm-config-20 llvm-config-19 llvm-config; do
+    for _lc in llvm-config-23 llvm-config-22 llvm-config-21 llvm-config-20 llvm-config-19 llvm-config; do
         if command -v "$_lc" >/dev/null 2>&1; then LLVM_CONFIG="$_lc"; break; fi
     done
+    # Homebrew LLVM is keg-only and llvm-config is usually not on PATH
+    # (stock macOS): probe the opt prefixes before giving up, mirroring
+    # tests/test_emit.sh. Without this a bare macOS build fails outright.
+    if [ -z "${LLVM_CONFIG:-}" ] && [ "$OS" = "Darwin" ]; then
+        for _d in /opt/homebrew/opt/llvm@23/bin /opt/homebrew/opt/llvm@22/bin /opt/homebrew/opt/llvm@21/bin /opt/homebrew/opt/llvm@20/bin /opt/homebrew/opt/llvm@19/bin /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm@23/bin /usr/local/opt/llvm@22/bin /usr/local/opt/llvm@21/bin /usr/local/opt/llvm@20/bin /usr/local/opt/llvm@19/bin /usr/local/opt/llvm/bin; do
+            if [ -x "$_d/llvm-config" ]; then LLVM_CONFIG="$_d/llvm-config"; break; fi
+        done
+    fi
     LLVM_CONFIG="${LLVM_CONFIG:-llvm-config}"
 fi
 # -O2 for speed (llvm-config does not add an -O flag here, so the compiler was
@@ -342,6 +350,24 @@ if command -v cargo >/dev/null 2>&1; then
     rm -f "$_flint_cargo_log"
 else
     echo "  WARNING: cargo not found; skipping Rust stdlib modules (pkg install rust)" >&2
+fi
+
+echo "=== Building Flint language server (optional, needs cargo) ==="
+if command -v cargo >/dev/null 2>&1; then
+    _flint_lsp_log="$(mktemp)"
+    if (cd lsp && cargo build --release) >"$_flint_lsp_log" 2>&1 && [ -x lsp/target/release/flint-lsp ]; then
+        # The VS Code extension and install.sh launch editors/vscode/bin/
+        # flint-lsp; keep that copy in sync with the just-built server or
+        # the editor silently runs a stale binary forever (it did).
+        cp lsp/target/release/flint-lsp editors/vscode/bin/flint-lsp
+        echo "  language server: ./editors/vscode/bin/flint-lsp"
+    else
+        echo "  WARNING: language server build failed; keeping previous editors/vscode/bin/flint-lsp" >&2
+        tail -n 25 "$_flint_lsp_log" >&2 2>/dev/null || true
+    fi
+    rm -f "$_flint_lsp_log"
+else
+    echo "  language server: skipped (cargo not found)"
 fi
 
 echo "=== Build complete ==="
